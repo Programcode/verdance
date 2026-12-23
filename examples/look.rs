@@ -2,7 +2,7 @@
 //! cargo run --profile fast --example look -- DIR 1280x720 NAME=AHEAD,RIGHT,HEIGHT,YAW,PITCH ...
 //!
 //! Metres ahead (towards the summit) and right of the landing, and above the ground there. Degrees
-//! right of the summit, and up.
+//! right of the summit, and up. BARE=1 leaves the plants out, which is much quicker.
 
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ fn main() {
     let gpu = Gpu::new(&wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None);
     let planet = Arc::new(Planet::new(1));
     let mut renderer = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.bare = std::env::var_os("BARE").is_some();
     let readback = Readback::new(&gpu, size);
     let site = *planet.site();
     let time = trip::shot_time("landing").unwrap();
@@ -38,11 +39,13 @@ fn main() {
         let level = forward * yaw.cos() + forward.cross(dir) * yaw.sin();
         let look = level * pitch.cos() + dir * pitch.sin();
         let view = View { eye, rotation: View::look_at(eye, eye + look * 100.0, dir), fov_y: 0.95, sun_dir, time };
+        let start = std::time::Instant::now();
         settle(&gpu, &mut renderer, &view);
+        let loaded = start.elapsed();
         readback.draw(&gpu, &mut renderer, &view, 4).save(format!("{folder}/{name}.png")).unwrap();
         println!(
-            "{name}: ground {:.1} m, water {:.1}, bank {:.1}, rock {:.2}, forest {:.2}, moisture {:.2}, sand {:.2}",
-            s.height, s.water.max(-999.0), s.bank, s.rock, s.forest, s.moisture, s.sand
+            "{name}: loaded in {loaded:.1?}, drawn in {:.1?}, ground {:.1} m, water {:.1}, bank {:.1}, rock {:.2}, forest {:.2}, moisture {:.2}, sand {:.2}",
+            start.elapsed() - loaded, s.height, s.water.max(-999.0), s.bank, s.rock, s.forest, s.moisture, s.sand
         );
     }
 }

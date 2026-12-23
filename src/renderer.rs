@@ -80,6 +80,8 @@ pub struct Renderer {
     pub lander: Lander,
     pub shadow: Shadow,
     pub forest: Forest,
+    /// Leave plants out, for quick looks at the ground.
+    pub bare: bool,
     pub water: Water,
     pub sky: Sky,
     pub clouds: Clouds,
@@ -103,6 +105,7 @@ impl Renderer {
         let terrain = Terrain::new(gpu, &globals, &shadow, planet.clone());
         Self {
             lander: Lander::new(gpu, &globals, &shadow),
+            bare: false,
             forest: Forest::new(gpu, &globals, &shadow, planet.clone()),
             water: Water::new(gpu, &globals, &targets, &shadow, &terrain),
             terrain,
@@ -150,7 +153,7 @@ impl Renderer {
     /// Ask for everything this view needs. Returns true once nothing is left to load.
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
         let ground = self.terrain.update(gpu, view, self.targets.size);
-        let plants = self.forest.stream(gpu, view);
+        let plants = self.bare || self.forest.stream(gpu, view);
         ground && plants
     }
 

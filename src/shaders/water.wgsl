@@ -61,7 +61,7 @@ fn waves(p: vec2f, dx: vec2f, dy: vec2f, sea: f32, wind: f32) -> Waves {
     for (var i = 0; i < 4; i++) {
         let k = 1.0 / sizes[i].x;
         // Rivers and ponds lie calmer than open sea.
-        let steep = sizes[i].y * mix(select(0.22, 0.0, i > 1), wind, sea);
+        let steep = sizes[i].y * mix(select(0.09, 0.0, i > 1), wind, sea);
         let uv = (p + drift[i] * frame.time) * k;
         let s = textureSampleGrad(ripples, ripple_sampler, uv, dx * k, dy * k).xy * 2.0 - 1.0;
         let gone = smoothstep(sizes[i].x * 0.01, sizes[i].x * 0.12, footprint);
@@ -103,12 +103,12 @@ fn mirror(pos: vec3f, dir: vec3f, noise: f32) -> Mirror {
                 }
                 let c = frame.view_proj * vec4f(b, 1.0);
                 let at = c.xy / c.w * vec2f(0.5, -0.5) + 0.5;
-                let edge = smoothstep(0.0, 0.08, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
+                let edge = smoothstep(0.0, 0.03, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
                 return Mirror(textureSampleLevel(scene_color, scene_sampler, at, 0.0).rgb, edge);
             }
         }
         before = p;
-        reach *= 1.22;
+        reach *= 1.3;
         p += dir * reach;
     }
     return Mirror(vec3f(0.0), 0.0);
@@ -168,6 +168,11 @@ fn fs(in: Out) -> @location(0) vec4f {
     var dir = reflect(-v, n);
     dir = normalize(dir + up * max(0.02 - dot(dir, up), 0.0));
     var reflected = sky_radiance(dir);
+    if sea < 0.5 {
+        // Off the screen, a low ray most likely meets dark trees.
+        let trees = (1.0 - smoothstep(0.12, 0.42, dot(dir, up))) * (1.0 - sea);
+        reflected = mix(reflected, sky * vec3f(0.018, 0.030, 0.014), trees);
+    }
     if dist < 20000.0 && sqrt(rough2) < 0.09 {
         let found = mirror(in.pos, dir, hash12(in.clip.xy + f32(frame.frame_index % 16u) * 7.0));
         reflected = mix(reflected, found.color, found.found);
