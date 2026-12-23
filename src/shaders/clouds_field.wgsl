@@ -95,6 +95,9 @@ fn envelope(w: vec4f, h: f32) -> f32 {
 // How steeply the current ray crosses the layer, 1 straight down.
 var<private> steepness: f32 = 1.0;
 
+// Thin and thick places inside the last cloud looked at, felt when flying through.
+var<private> pocket: f32 = 1.0;
+
 // Density 0..1 without the fine edges. `blur` is the size of the smallest thing worth seeing, in metres.
 fn body(p: vec3f, w: vec4f, cover: f32, blur: f32) -> f32 {
     let lod = log2(max(blur, 1.0) * field.big.w * 128.0);
@@ -104,8 +107,8 @@ fn body(p: vec3f, w: vec4f, cover: f32, blur: f32) -> f32 {
     var n = clamp(a.r * 0.55 + b.r * 0.45 + (a.g - 0.5) * 0.12, 0.0, 1.0);
     // Sheets are gentler than heaps.
     n = mix(0.5 + (n - 0.5) * 0.55, n, smoothstep(0.15, 0.55, w.g));
-    // Thin and thick pockets, felt when flying through.
-    let sharp = clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0) * mix(0.18, 1.0, smoothstep(0.25, 0.75, a.b * 0.6 + b.b * 0.4));
+    pocket = mix(0.15, 1.0, smoothstep(0.25, 0.75, a.b * 0.6 + b.b * 0.4));
+    let sharp = clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0);
     // Too far to see single clouds: thin the layer until it hides as much as they would.
     let merged = smoothstep(0.7, 2.6, log2(max(blur, 1.0) / 450.0));
     if merged <= 0.0 { return sharp; }
@@ -130,5 +133,5 @@ fn carve(d: f32, p: vec3f, w: vec4f, y: f32, blur: f32) -> f32 {
         }
     }
     let depth = bite * mix(0.4, 0.75, w.a) * (1.0 - d * 0.7);
-    return clamp((d - depth) / (1.0 - depth), 0.0, 1.0);
+    return clamp((d - depth) / (1.0 - depth), 0.0, 1.0) * pocket;
 }
