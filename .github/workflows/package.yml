@@ -1,0 +1,40 @@
+# Builds the Mac and Windows downloads and draws the named shots on the Mac runner's Metal device.
+# Started by hand only. Standard runners cost nothing on a public repository.
+name: package
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, name: verdance-mac }
+          - { os: windows-2025, name: verdance-windows }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release
+      - name: Bundle for Mac
+        if: runner.os == 'macOS'
+        run: |
+          app=dist/Verdance.app/Contents
+          mkdir -p $app/MacOS
+          cp target/release/verdance $app/MacOS/
+          cp packaging/Info.plist $app/
+          codesign --force --sign - dist/Verdance.app
+          cd dist && ditto -c -k --keepParent Verdance.app Verdance.zip && rm -r Verdance.app
+      - name: Collect for Windows
+        if: runner.os == 'Windows'
+        run: mkdir dist; copy target/release/verdance.exe dist/
+      - uses: actions/upload-artifact@v7
+        with: { name: '${{ matrix.name }}', path: dist }
+      - name: Draw the shots
+        continue-on-error: true
+        timeout-minutes: 10
+        run: ./target/release/verdance capture --out shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: '${{ matrix.name }}-shots', path: shots, if-no-files-found: ignore }
