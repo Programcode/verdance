@@ -186,7 +186,7 @@ struct Surface {
 };
 
 // Alpha is the share of the light that is ambient, which screen-space occlusion darkens.
-fn shade(s: Surface, pos: vec3f, sun_reaches: f32, pixel: vec2f) -> vec4f {
+fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let to_eye = -normalize(pos);
     let sun_dir = frame.sun_dir;
     let up = up_at(pos);
@@ -251,7 +251,7 @@ fn fs_solid(in: Out) -> @location(0) vec4f {
     detail = mix(detail, moss_detail, grown);
     let n = bumped(normalize(in.normal.xyz), in.pos, in.uv, detail.xy * 2.0 - 1.0);
     return shade(Surface(albedo * in.color.rgb, n, detail.z, 0.0, in.color.a, in.sky), in.pos,
-        shadow_at(in.pos, normalize(in.normal.xyz)) * cloud_shadow(in.pos), in.clip.xy);
+        shadow_at(in.pos, normalize(in.normal.xyz)) * cloud_shadow(in.pos));
 }
 
 @fragment
@@ -264,7 +264,7 @@ fn fs_leaf(in: Out) -> @location(0) vec4f {
     }
     // Leaves are too small for soft edges to show: one tap, a little towards the sun.
     let lit = shadow_fast(in.pos + frame.sun_dir * 0.12) * cloud_shadow(in.pos);
-    var out = shade(Surface(albedo.rgb * in.color.rgb, n, detail.z, 1.0 - detail.w, in.color.a, in.sky), in.pos, lit, in.clip.xy);
+    var out = shade(Surface(albedo.rgb * in.color.rgb, n, detail.z, 1.0 - detail.w, in.color.a, in.sky), in.pos, lit);
     out += vec4f(albedo.rgb * in.color.rgb * max(in.normal.w, 0.0) * GLOW, 0.0);
     return out;
 }
@@ -413,7 +413,7 @@ fn fs_far(in: FarOut) -> @location(0) vec4f {
     let above = in.turn_y * (in.reach * 2.0 * (1.0 - saturate(in.up)) + 6.0) + frame.sun_dir * in.reach;
     let lit = shadow_fast(in.pos + above) * cloud_shadow(in.pos) * smoothstep(0.15, 0.95, deep);
     // A whole crown lets far less light through than one leaf, so it has a sunny and a dark side.
-    return shade(Surface(albedo * in.tint.rgb, n, 0.75, detail.w * 0.35, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit, in.clip.xy);
+    return shade(Surface(albedo * in.tint.rgb, n, 0.75, detail.w * 0.35, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit);
 }
 
 @fragment
