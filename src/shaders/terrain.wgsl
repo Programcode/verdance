@@ -298,10 +298,12 @@ fn fs(in: Out) -> @location(0) vec4f {
         g = blend_matter(g, r, saturate(tangle * 1.6 * smoothstep(0.25, 0.6, r.height + tangle * 0.35)));
     }
     // Moss takes the high spots and leaves the rest bare.
-    let green = saturate((small - 0.52) * 5.0 + (moisture - 0.5) * 0.9 + uneven * 0.8 - shore * 0.8 - hollow) * 0.92;
+    // Ragged at the edge: a last pattern a hand wide decides each tuft.
+    let tuft = blotches(s, 1.0) - 0.5;
+    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 - shore * 0.8 - hollow) * 0.9;
     if green > 0.0 {
         var moss = matter(s, MOSS, 2.0);
-        moss.color *= mix(vec3f(0.42, 0.44, 0.40), vec3f(0.85, 0.78, 0.62), broad);
+        moss.color *= mix(vec3f(0.34, 0.27, 0.42), vec3f(0.62, 0.48, 0.50), saturate(broad + tuft));
         g = cover_with(g, moss, green);
     }
     // Dry country bleaches to straw and dust.
