@@ -367,9 +367,10 @@ impl Life {
     /// Motes, leaves and fireflies close to the eye, over the finished air.
     pub fn draw_drift(&self, globals: &Globals, targets: &Targets, shadow: &Shadow, encoder: &mut wgpu::CommandEncoder) {
         let share = |i: usize, most: u32| (self.amount[i] * most as f32).ceil() as u32;
-        // Kinds have fixed places in the instance numbers, see life.wgsl.
-        let ranges = [(0, share(0, MOTES)), (100_000, share(1, LEAVES)), (200_000, share(2, FIREFLIES))];
-        if ranges.iter().all(|r| r.1 == 0) {
+        // Fireflies and leaves come first, all of them, and life.wgsl hides what is not out. Not every
+        // graphics driver can start counting instances anywhere but at 0.
+        let motes = share(0, MOTES);
+        if motes + share(1, LEAVES) + share(2, FIREFLIES) == 0 {
             return;
         }
         let keep = wgpu::StoreOp::Store;
@@ -392,9 +393,7 @@ impl Life {
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         pass.set_bind_group(2, &self.bind_group, &[]);
-        for (first, count) in ranges {
-            pass.draw(0..6, first..first + count);
-        }
+        pass.draw(0..6, 0..FIREFLIES + LEAVES + motes);
     }
 }
 

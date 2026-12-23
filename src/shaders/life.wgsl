@@ -92,8 +92,17 @@ fn hash3(i: u32, k: f32) -> vec3f {
 }
 
 @vertex
-fn drift_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> DriftOut {
-    let kind = i / 100000u;
+fn drift_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) instance: u32) -> DriftOut {
+    // Matches the counts in life.rs: 170 fireflies, 45 leaves, then motes.
+    var kind = 0u;
+    var i = instance - 215u;
+    if instance < 170u {
+        kind = 2u;
+        i = 200000u + instance;
+    } else if instance < 215u {
+        kind = 1u;
+        i = 100000u + instance - 170u;
+    }
     let a = hash3(i, 1.0);
     let b = hash3(i, 2.0);
     let t = frame.time;
@@ -154,7 +163,9 @@ fn drift_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> D
     let blink = pow(max(sin(t * (0.9 + b.y) + a.x * 60.0), 0.0), 5.0);
     out.info = vec4f(f32(kind), alpha, b.x, select(1.0, blink, kind == 2u));
     out.clip = frame.view_proj * vec4f(p + (x * corner.x + y * corner.y) * size, 1.0);
-    if alpha <= 0.002 || clip.w < 0.1 {
+    let out_there = ceil(drift.amount.zy * vec2f(170.0, 45.0));
+    let hidden = (kind == 2u && f32(instance) >= out_there.x) || (kind == 1u && f32(instance - 170u) >= out_there.y);
+    if hidden || alpha <= 0.002 || clip.w < 0.1 {
         out.clip = vec4f(2.0, 2.0, 2.0, 1.0);
     }
     return out;
