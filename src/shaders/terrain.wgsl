@@ -215,6 +215,40 @@ fn blotches(s: Spot, period: f32) -> f32 {
     return textureSampleGrad(ground_color, ground_sampler, s.p.xy * k, SNOW, s.dx.xy * k, s.dy.xy * k).a;
 }
 
+// The roof of a forest too far away to show its crowns. What is left to see are stands of trees.
+struct Roof {
+    // Which way it leans here, rise over run.
+    lean: vec2f,
+    // Pale to dark stands, around 0.
+    tone: f32,
+    // Gaps in the trees and stands in blossom, 0..1.
+    gap: f32,
+    blossom: f32,
+};
+
+// Noise of one size around 0, turned so that sizes never line up, and gone where it is too small to see.
+fn stand(p: vec2f, size: f32, footprint: f32) -> f32 {
+    let turned = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) + size * 31.0;
+    return (wide_noise(turned, size) - 0.5) * (1.0 - smoothstep(size * 0.25, size * 0.8, footprint));
+}
+
+fn forest_roof(p: vec2f, footprint: f32) -> Roof {
+    var roof: Roof;
+    let step = max(footprint, 14.0);
+    let bumps = vec3f(
+        stand(p, 75.0, footprint) * 13.0 + stand(p, 230.0, footprint) * 30.0,
+        stand(p + vec2f(step, 0.0), 75.0, footprint) * 13.0 + stand(p + vec2f(step, 0.0), 230.0, footprint) * 30.0,
+        stand(p + vec2f(0.0, step), 75.0, footprint) * 13.0 + stand(p + vec2f(0.0, step), 230.0, footprint) * 30.0);
+    roof.lean = (bumps.yz - bumps.x) / step;
+    let wide = stand(p, 1400.0, footprint);
+    let mid = stand(p, 420.0, footprint);
+    let fine = stand(p, 120.0, footprint);
+    roof.tone = wide * 0.8 + mid * 0.8 + fine * 0.7 + bumps.x * 0.02;
+    roof.gap = smoothstep(0.24, 0.42, stand(p + 5300.0, 310.0, footprint) * 0.75 + fine * 0.35 + stand(p + 900.0, 3100.0, footprint) * 0.45);
+    roof.blossom = smoothstep(0.30, 0.42, stand(p + 7900.0, 150.0, footprint) * 0.6 + stand(p + 2700.0, 900.0, footprint) * 0.7);
+    return roof;
+}
+
 fn specular(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: f32) -> f32 {
     let h = normalize(v + l);
     let a = max(rough * rough, 0.02);
@@ -364,7 +398,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         b.color *= layer.tint;
         if i <= 3 {
             // Dry country bleaches to straw and dust.
-            b.color = mix(b.color, vec3f(0.26, 0.235, 0.09) * (0.55 + 0.9 * b.height), dry * 0.85) * (0.75 + 0.5 * broad);
+            b.color = mix(b.color, vec3f(0.25, 0.245, 0.07) * (0.55 + 0.9 * b.height), dry * 0.85) * (0.75 + 0.5 * broad);
         }
         if i == first {
             g = b;
@@ -378,6 +412,20 @@ fn fs(in: Out) -> @location(0) vec4f {
             share = layer.amount;
         }
         g = blend_matter(g, b, share);
+    }
+    let open_grass = dry * (1.0 - crown) * (1.0 - bare);
+    if painted > 0.0 && crown + open_grass > 0.02 {
+        let roof = forest_roof(whole, footprint);
+        // From higher still, the lie of the land matters more than its trees.
+        let grain = mix(1.0, 0.42, smoothstep(30000.0, 80000.0, dist));
+        // Wet hollows are deep green, gaps let the grass through, and here and there a stand is in blossom.
+        var leaves = g.color * exp2(roof.tone * 1.7 * grain) * mix(1.0, 0.55, saturate(smoothstep(0.74, 0.95, moisture) * 0.6 + hollow * 1.5));
+        leaves = mix(leaves, vec3f(0.115, 0.135, 0.030), 0.65 * roof.gap * grain);
+        leaves = mix(leaves, vec3f(0.40, 0.25, 0.045), 0.6 * grain * roof.blossom * (1.0 - roof.gap));
+        g.color = mix(g.color, leaves, crown);
+        // Lone trees and thickets in the grass.
+        g.color *= 1.0 - 0.5 * open_grass * painted * grain * smoothstep(-0.10, 0.45, roof.tone);
+        g.n = normalize(g.n - vec3f(roof.lean * crown * grain, 0.0));
     }
     // Rock grown large is only a hint of shape.
     g.n = normalize(mix(g.n, s.n, bare * saturate(octave * 0.12)));
