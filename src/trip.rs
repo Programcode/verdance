@@ -95,14 +95,14 @@ const LOOKS: [LookKey; 19] = [
     look(94.0, Subject::Ridge, SIDE, 0.66, 1.08),
     look(101.0, Subject::Ridge, SIDE, 0.74, 1.12),
     look(107.0, Subject::Ridge, SIDE, 0.74, 1.12),
-    look(112.0, Subject::Path, 0.0, 0.10, 1.0),
-    look(123.0, Subject::Path, 0.0, 0.0, 1.0),
+    look(112.0, Subject::Path, 0.0, -0.10, 1.0),
+    look(123.0, Subject::Path, 0.0, -0.22, 1.0),
     look(129.0, Subject::Ridge, SIDE, 0.52, 1.18),
     look(134.0, Subject::Ridge, SIDE, 0.44, 1.18),
-    look(139.0, Subject::Path, 0.0, 0.12, 1.0),
-    look(147.0, Subject::Path, 0.0, 0.05, 1.0),
-    look(151.0, Subject::Ridge, SIDE, 0.60, 1.05),
-    look(156.0, Subject::Path, 0.0, 0.02, 0.92),
+    look(139.0, Subject::Path, 0.0, -0.10, 1.0),
+    look(146.0, Subject::Path, 0.0, -0.20, 1.0),
+    look(153.0, Subject::Ridge, SIDE, 0.60, 1.05),
+    look(158.5, Subject::Path, 0.0, 0.02, 0.92),
     look(164.0, Subject::Path, 0.0, -0.04, 0.92),
     look(172.0, Subject::Ridge, SIDE, 0.70, 1.08),
     look(DURATION, Subject::Ridge, 0.0, -0.18, 0.87),
@@ -253,7 +253,7 @@ impl<'a> Trip<'a> {
                 - level(trees, p)
                 - level(p, door)
         });
-        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, rough, 147.0, -1.2), (rough, 149.0, door, 166.5, 1.5)];
+        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, rough, 146.5, -1.2), (rough, 150.5, door, 166.5, 1.5)];
         let mut before = 0.0;
         for (from, start, to, end, bend) in stops {
             let mut leg = Leg { start, end, from, to, bend, before, level: Vec::new() };
@@ -497,9 +497,9 @@ impl Sun {
         let site = planet.site();
         let onward = tangent(site.landmark, site.landing);
         let right = onward.cross(site.landing);
-        // Low and warm from behind the right shoulder of someone facing the
+        // Low and warm, just behind the right shoulder of someone facing the
         // landmark. It rakes across the ribs of the wall and throws long shadows.
-        Self((site.landing * 0.38 + right * 0.88 - onward * 0.30).normalize())
+        Self((site.landing * 0.26 + right * 0.955 - onward * 0.13).normalize())
     }
 
     /// Direction to the sun, `seconds` into the trip.
@@ -588,7 +588,7 @@ mod tests {
                 let spin = (new_turn - turn).length() / DT;
                 if i > 2 {
                     assert!(jerk < 0.12, "speed jumps by {jerk} at {time}");
-                    assert!(spin < 0.08, "view kicks by {spin} at {time}");
+                    assert!(spin < 0.05, "view kicks by {spin} at {time}");
                 }
                 if spin > worst.1 {
                     worst = (time, spin);

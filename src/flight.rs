@@ -442,7 +442,14 @@ impl Player {
         self.guide = self.look;
         self.course = Some(match aim {
             Aim::Orbit => Course {
-                goal: Goal::Orbit { look_back: position + tangent(self.look, up) * 4_000.0 },
+                // Leaving the site, the ridge is what falls away below.
+                goal: Goal::Orbit {
+                    look_back: if arc(up, planet.site().landmark) < 40_000.0 {
+                        surface_point(planet, planet.site().landmark)
+                    } else {
+                        position + tangent(self.look, up) * 4_000.0
+                    },
+                },
                 time: 0.0,
                 range_rate: 0.0,
                 height_rate: 0.145,
@@ -500,7 +507,7 @@ impl Player {
                 let heading = tangent(self.look, up);
                 let horizon = heading - up * 0.42 * smooth((height - 40_000.0) / 250_000.0);
                 let back = look_back - position;
-                let w = smooth((clear - 1_200.0) / 9_000.0);
+                let w = smooth((clear - 6_000.0) / 90_000.0);
                 let target = back.normalize().lerp(horizon.normalize(), w).normalize();
                 (up * rise + heading * out, target, rise.max(4.0))
             }
