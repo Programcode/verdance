@@ -1,6 +1,6 @@
 //! Two nested height grids around the landmark: the country as seen from orbit, and the valley as seen on approach.
 
-use super::erosion::{self, Rock, SquareMesh, Work};
+use super::erosion::{self, Mesh, Rock, SquareMesh, Work};
 use super::globe::{self, Draft, Plan};
 use super::grid::{Cube, Square, double};
 use super::noise::{at, fbm, lerp, smoothstep};
@@ -223,6 +223,31 @@ pub fn hardness(seed: u32) -> Square {
     Square::new(n, VALLEY_CELL, hard, 1)
 }
 
+/// Ground kept wet by streams, 0 to 1: a belt along every one, wider where more land drains into it.
+/// Streams start where `spring` square kilometres have gathered. Each cell away from one loses `drying`.
+fn damp(height: &[f32], n: usize, cell: f64, spring: f32, drying: f32) -> Vec<f32> {
+    let mesh = SquareMesh { n, cell };
+    let fixed: Vec<bool> = (0..n * n).map(|i| height[i] <= 0.0 || rim(i, n)).collect();
+    let area = erosion::flow(&mesh, height, &fixed).area;
+    let mut wet: Vec<f32> = area.par_iter().map(|a| (0.55 + 0.32 * (a * 1e-6 / spring).log10()).clamp(0.0, 1.3) * smooth_start(a * 1e-6 / spring)).collect();
+    for _ in 0..6 {
+        wet = (0..n * n)
+            .into_par_iter()
+            .map(|i| {
+                let around = mesh.neighbours(i);
+                let reach = |k: usize, lost: f32| if around[k] == erosion::NONE { 0.0 } else { wet[around[k] as usize] - lost };
+                (0..8).fold(wet[i], |w, k| w.max(reach(k, if k < 4 { drying } else { drying * 1.41 })))
+            })
+            .collect();
+    }
+    wet.iter_mut().for_each(|w| *w = w.min(1.0));
+    wet
+}
+
+fn smooth_start(gathered: f32) -> f32 {
+    smoothstep(0.4, 1.2, gathered as f64) as f32
+}
+
 /// Every grid, finest detail in place, ready to keep on disk.
 pub struct Grids {
     pub globe: Vec<f32>,
@@ -230,6 +255,8 @@ pub struct Grids {
     pub rain: Vec<f32>,
     pub country: Vec<f32>,
     pub valley: Vec<f32>,
+    pub country_damp: Vec<f32>,
+    pub valley_damp: Vec<f32>,
 }
 
 /// Grows all grids at once. Each finer place starts as soon as its surroundings are half done.
@@ -259,25 +286,30 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
     });
     let fine = Square::new(COUNTRY_N, COUNTRY_CELL, country.clone(), 6);
     globe::adopt(&mut globe, local, |x, y| (weight(fine.half(), x, y), fine.sample(x, y, 5).0));
-    Grids { globe, relief, rain, country, valley }
+    let (country_damp, valley_damp) = rayon::join(|| damp(&country, COUNTRY_N, COUNTRY_CELL, 5.0, 0.34), || damp(&valley, VALLEY_N, VALLEY_CELL, 0.35, 0.15));
+    Grids { globe, relief, rain, country, valley, country_damp, valley_damp }
 }
 
 impl Grids {
     pub const LEN: usize = 6 * (globe::N * globe::N + globe::RELIEF_N * globe::RELIEF_N + globe::CLIMATE_N * globe::CLIMATE_N)
         + COUNTRY_N * COUNTRY_N
+        + VALLEY_N * VALLEY_N
+        + COUNTRY_N * COUNTRY_N
         + VALLEY_N * VALLEY_N;
 
     pub fn join(self) -> Vec<f32> {
-        [self.globe, self.relief, self.rain, self.country, self.valley].concat()
+        [self.globe, self.relief, self.rain, self.country, self.valley, self.country_damp, self.valley_damp].concat()
     }
 
     pub fn split(mut all: Vec<f32>) -> Self {
         let mut take = |n: usize| all.split_off(all.len() - n);
+        let valley_damp = take(VALLEY_N * VALLEY_N);
+        let country_damp = take(COUNTRY_N * COUNTRY_N);
         let valley = take(VALLEY_N * VALLEY_N);
         let country = take(COUNTRY_N * COUNTRY_N);
         let rain = take(6 * globe::CLIMATE_N * globe::CLIMATE_N);
         let relief = take(6 * globe::RELIEF_N * globe::RELIEF_N);
-        Self { globe: all, relief, rain, country, valley }
+        Self { globe: all, relief, rain, country, valley, country_damp, valley_damp }
     }
 }
 
