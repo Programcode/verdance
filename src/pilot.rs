@@ -193,8 +193,8 @@ impl MoonPilot {
         // Towards the planet along the ground, and to the left of that.
         let onward = tangent(to(list[PLANET].center()), up);
         let left = up.cross(onward);
-        // The ground falls away 15 m from the lander.
-        let edge = p.lander().0 + left * 7.0 + onward * 11.0 + up * 1.7;
+        // Just over the crest, where the whole crater opens up below.
+        let edge = p.lander().0 + left * 20.0 + onward * 34.0;
         let height = list[p.body()].altitude(eye);
         let gaze = match self.stage {
             FindMoon => Some(to(list[MOON].center())),
@@ -202,7 +202,8 @@ impl MoonPilot {
             Stroll => Some((left * 0.5 - onward - up * 0.08).normalize()),
             Regard => Some(to(p.lander().0 + up * 4.5)),
             Lope => Some((tangent(to(edge), up) - up * 0.08).normalize()),
-            LookBack => Some((onward + up * 0.2).normalize()),
+            // The planet left of the middle, the rim sweeping up to it from the right.
+            LookBack => Some((onward - left * 0.32 + up * 0.05).normalize()),
             Return => Some(tangent(to(p.lander().0), up)),
             FindHome => Some(to(list[PLANET].center())),
             _ => None,
@@ -225,9 +226,9 @@ impl MoonPilot {
             Lope => {
                 let there = (edge - eye).dot(onward) < 2.5;
                 let leap = Controls { fast: t > 4.0, jump: (6.0..6.2).contains(&t), ..walk };
-                (there || t > 25.0, if t > 1.5 && !there { leap } else { idle })
+                (there || t > 35.0, if t > 1.5 && !there { leap } else { idle })
             }
-            LookBack => (t > 9.0, idle),
+            LookBack => (t > 11.0, idle),
             Return => (p.near_lander(), if t > 2.5 { walk } else { idle }),
             GetIn => (p.parked(), tap),
             Rest => (t > 6.0, idle),

@@ -77,7 +77,7 @@ impl Script for MoonTrip {
             "crossing" => first(&|m| m.stage == Cross && height(m) > 1.15e7),
             "moonfall" => first(&|m| m.stage == Cross && m.body == MOON && height(m) < 90_000.0),
             "moonland" => first(&|m| m.stage == Regard).map(|t| t + 5.5),
-            "lookback" => first(&|m| m.stage == LookBack).map(|t| t + 7.0),
+            "lookback" => first(&|m| m.stage == LookBack).map(|t| t + 8.0),
             _ => None,
         }
     }
