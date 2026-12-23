@@ -636,7 +636,7 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         let settings = uniform(gpu, "weather", 64);
         let values = [
             up.as_vec3().extend(0.0),
-            east.as_vec3().extend(0.0),
+            east.as_vec3().extend((back.length() * PLANET_RADIUS / 1000.0) as f32),
             north.as_vec3().extend(SITE_REACH as f32),
             Vec4::new((layers == 1) as u32 as f32, PLANET_RADIUS as f32, along.x as f32, along.y as f32),
         ];

@@ -50,5 +50,18 @@ fn blend_frames(@builtin(global_invocation_id) id: vec3u) {
             now = mix(old, now, select(0.06, 0.3, fresh));
         }
     }
+    if field.pick.z < 0.5 && pattern == 1 {
+        // A lone frame has nothing to average with, so soften the grain inside clouds.
+        var sum = vec4f(0.0);
+        var thin = 0.0;
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let s = textureLoad(light_new, clamp(cell + vec2i(x, y), vec2i(0), traced - 1), 0);
+                sum += s * f32((2 - abs(x)) * (2 - abs(y))) / 16.0;
+                thin = max(thin, s.a);
+            }
+        }
+        now = mix(sum, now, smoothstep(0.9, 1.0, thin));
+    }
     textureStore(blend_out, vec2i(id.xy), now);
 }

@@ -25,7 +25,7 @@ fn cloud_depth_to_sun(pos: vec3f) -> f32 {
         let edge = max(abs(p.x), abs(p.y));
         if edge < 0.98 {
             let s = textureSampleLevel(cloud_shade_tex, cloud_shade_sampler, p * 0.5 + 0.5, i, 0.0);
-            let share = left * smoothstep(0.98, 0.8, edge);
+            let share = left * (1.0 - smoothstep(0.8, 0.98, edge));
             // Depth builds up steadily between the cloud's top and its base.
             sum += share * s.r * clamp((s.g - height) / max(s.g - s.b, 0.05), 0.0, 1.0);
             left -= share;
