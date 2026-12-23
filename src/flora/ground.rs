@@ -4,6 +4,12 @@ use super::paint::Canvas;
 use super::util::*;
 use glam::{Vec2, Vec3};
 
+/// Water runs in streaks and gathers in hollows: darker, and nearly smooth.
+fn wet(c: Vec3, rough: f32, film: f32) -> (Vec3, f32) {
+    let k = film.clamp(0.0, 1.0);
+    (c * mix(1.0, 0.55, k), mix(rough, 0.17, k))
+}
+
 const LICHEN: Vec3 = Vec3::new(0.30, 0.33, 0.24);
 
 /// Finroot bark: long cords that split and join, with cracked plates between them. About 2 m.
@@ -27,7 +33,9 @@ pub fn bark(s: u32) -> Canvas {
         c = c.lerp(Vec3::new(0.022, 0.014, 0.009), fissure * 0.85);
         let l = smooth(0.16, 0.34, tile_fbm(uv, (5, 5), 5, s + 5)) * (1.0 - fissure);
         c = c.lerp(LICHEN * (0.55 + fine), l * 0.42);
-        (c, h, 0.86 - 0.08 * plate)
+        let run = tile_fbm(q, (9, 1), 4, s + 7);
+        let (c, r) = wet(c, 0.80, smooth(0.02, 0.22, run + 0.25 * (fissure - 0.4)));
+        (c, h, r)
     })
 }
 
@@ -45,7 +53,9 @@ pub fn bark_smooth(s: u32) -> Canvas {
         c = c.lerp(Vec3::new(0.075, 0.085, 0.045), smooth(-0.05, -0.25, blotch) * 0.6);
         c = c.lerp(Vec3::new(0.05, 0.034, 0.022), pore * 0.8);
         let h = 0.004 * ring + 0.005 * pore + 0.003 * blotch + 0.001 * fine;
-        (c, h, 0.72 + 0.1 * pore)
+        let run = tile_fbm(uv, (8, 1), 4, s + 7);
+        let (c, r) = wet(c, 0.62, smooth(0.02, 0.25, run));
+        (c, h, r)
     })
 }
 
@@ -84,7 +94,8 @@ pub fn moss(s: u32) -> Canvas {
         let c = Vec3::new(0.013, 0.021, 0.006)
             .lerp(Vec3::new(0.072, 0.095, 0.018), light.min(1.4))
             .lerp(Vec3::new(0.080, 0.064, 0.025) * light, smooth(0.08, 0.32, old) * 0.6);
-        (c, h, 0.95)
+        // Dew beads on the tips.
+        (c, h, 0.92 - 0.45 * star * tid)
     })
 }
 
@@ -105,7 +116,8 @@ pub fn rock(s: u32) -> Canvas {
         let (d, _, lid) = tile_cells(uv + warp * 0.3, (13, 13), s + 5);
         let l = smooth(0.42, 0.30, d + 0.3 * pit) * (lid > 0.62) as u32 as f32;
         c = c.lerp(LICHEN * (0.8 + pit), l * 0.6);
-        (c, h, 0.88)
+        let (c, r) = wet(c, 0.80, smooth(0.02, 0.24, 0.8 * tile_fbm(uv, (4, 3), 4, s + 7) - base * 0.6));
+        (c, h, r)
     })
 }
 
@@ -120,6 +132,7 @@ pub fn wood(s: u32) -> Canvas {
         let mut c = Vec3::new(0.095, 0.052, 0.026) * (1.0 + 1.1 * fibre + 0.6 * block + 0.4 * fine);
         c = c.lerp(Vec3::new(0.17, 0.12, 0.07), smooth(0.12, 0.35, fibre + block) * 0.6);
         c = c.lerp(Vec3::new(0.012, 0.008, 0.005), split * 0.85);
-        (c, 0.018 * fibre - 0.03 * split + 0.006 * block, 0.88)
+        let (c, r) = wet(c, 0.82, smooth(0.0, 0.22, block - fibre * 0.4));
+        (c, 0.018 * fibre - 0.03 * split + 0.006 * block, r)
     })
 }

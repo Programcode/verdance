@@ -21,6 +21,7 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
         clumping: 0.3,
         patch: 20.0,
         align: 0.0,
+        light: [0.0; 3],
     };
     vec![
         (
@@ -180,10 +181,66 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
                 clumping: 0.85,
                 patch: 16.0,
                 align: 0.2,
+                light: [0.30, 0.11, 0.014],
                 ..base("ember crown", Kind::Accent)
             },
             ember_crown,
             3,
+        ),
+        (
+            Species {
+                max_slope: 3.0,
+                moisture: [0.3, 1.0],
+                density: 120.0,
+                clumping: 0.9,
+                patch: 9.0,
+                align: 0.5,
+                light: [0.010, 0.085, 0.075],
+                ..base("ghost trumpet", Kind::Fungus)
+            },
+            ghost_trumpet,
+            4,
+        ),
+        (
+            Species {
+                trunk_radius: 0.4,
+                scale: [0.9, 1.15],
+                max_slope: 0.7,
+                density: 0.4,
+                clumping: 0.0,
+                patch: 200.0,
+                light: [0.85, 0.31, 0.04],
+                ..base("beacon tree", Kind::Beacon)
+            },
+            tree::beacon,
+            2,
+        ),
+        (
+            Species {
+                trunk_radius: 1.6,
+                scale: [0.9, 1.1],
+                max_slope: 0.45,
+                density: 0.5,
+                clumping: 0.0,
+                patch: 150.0,
+                light: [0.012, 0.095, 0.085],
+                ..base("root giant", Kind::Giant)
+            },
+            giants::giant,
+            4,
+        ),
+        (
+            Species {
+                max_slope: 9.0,
+                moisture: [0.0, 1.0],
+                density: 700.0,
+                clumping: 0.8,
+                patch: 14.0,
+                light: [0.14, 0.04, 0.007],
+                ..base("water plant", Kind::Water)
+            },
+            giants::water_plant,
+            4,
         ),
     ]
 }
@@ -369,7 +426,7 @@ fn sword_fern(seed: u32, _variant: u32) -> Built {
         b.occlude(0.12, 0.35, true);
         lods.push((b, [7.0, 22.0, 60.0][lod]));
     }
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// Spiral of a young frond that has not opened yet.
@@ -456,7 +513,7 @@ fn tree_fern(seed: u32, _variant: u32) -> Built {
         b.occlude(0.3, 0.35, true);
         lods.push((b, [14.0, 45.0, 120.0][lod]));
     }
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// Even variants: elephant leaves on long stalks. Odd: tall paddles that arch over.
@@ -522,7 +579,7 @@ fn elephant_leaf(seed: u32, variant: u32) -> Built {
         b.occlude(0.22, 0.45, true);
         lods.push((b, [10.0, 30.0, 80.0][lod]));
     }
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// Whippy stems from one root, leafy from the knee up.
@@ -580,7 +637,7 @@ fn thicket(seed: u32, _variant: u32) -> Built {
             (b, [11.0, 34.0, 95.0][lod])
         })
         .collect();
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// Four kinds by variant: bare liana, leafy vine, root bundle, moss-hung liana.
@@ -644,7 +701,7 @@ fn hanging_vine(seed: u32, variant: u32) -> Built {
         }
         lods.push((b, [18.0, 60.0, 160.0][lod]));
     }
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// A low cushion with sprouts on it.
@@ -699,7 +756,7 @@ fn moss_clump(seed: u32, _variant: u32) -> Built {
             (b, [6.0, 18.0, 40.0][lod])
         })
         .collect();
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 fn forest_grass(seed: u32, _variant: u32) -> Built {
@@ -753,7 +810,7 @@ fn forest_grass(seed: u32, _variant: u32) -> Built {
             (b, [6.0, 20.0, 45.0][lod])
         })
         .collect();
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// Low herbs lying outwards over the soil.
@@ -791,7 +848,7 @@ fn carpet(seed: u32, variant: u32) -> Built {
             (b, [6.0, 18.0, 45.0][lod])
         })
         .collect();
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 fn fallen_log(seed: u32, _variant: u32) -> Built {
@@ -905,11 +962,11 @@ fn fallen_log(seed: u32, _variant: u32) -> Built {
         }
         lods.push((b, [14.0, 45.0, 120.0][lod]));
     }
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// Turns solid triangles so they face the way their normals point.
-fn orient(b: &mut Builder) {
+pub fn orient(b: &mut Builder) {
     for t in b.solid.chunks_mut(3) {
         let [p, q, r] = [t[0], t[1], t[2]].map(|i| b.verts[i as usize].p);
         let n: Vec3 = t.iter().map(|&i| b.verts[i as usize].n).sum();
@@ -1023,13 +1080,14 @@ fn mossy_boulder(seed: u32, _variant: u32) -> Built {
             (b, [16.0, 50.0, 140.0][lod])
         })
         .collect();
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
 /// A crimson rosette with a crook that carries amber lanterns.
 fn ember_crown(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let size = rng.range(0.7, 1.15);
+    let mut lamps = Vec::new();
     let crooks: Vec<_> = (0..1 + rng.below(3)).map(|i| (rng.angle() + i as f32 * 2.1, rng.range(1.3, 2.3) * size)).collect();
     let lods = (0..3usize)
         .map(|lod| {
@@ -1073,6 +1131,9 @@ fn ember_crown(seed: u32, _variant: u32) -> Built {
                             v.tint = Vec3::new(0.40, 0.13, 0.09);
                         });
                     }
+                    if lod == 0 && i == 1 {
+                        lamps.push((top - Vec3::Y * r * 1.5).extend(2.2 * size));
+                    }
                     lantern(&mut b, top, r, [10, 6, 4][lod], [7, 4, 2][lod], 0.6 * t * t, phase);
                 }
             }
@@ -1084,11 +1145,69 @@ fn ember_crown(seed: u32, _variant: u32) -> Built {
             (b, [9.0, 28.0, 90.0][lod])
         })
         .collect();
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps }
+}
+
+/// Pale trumpets in a huddle, tallest in the middle.
+pub fn trumpets(b: &mut Builder, seed: u32, base: Vec3, tall: f32, count: usize, lod: usize) {
+    let mut rng = Rng::new(seed, 1);
+    let (cols, rows) = [(12u32, 8u32), (7, 4), (4, 2)][lod];
+    for i in 0..count {
+        let q = ((i as f32 + 0.3) / count as f32).sqrt();
+        let a = i as f32 * 2.3999 + rng.signed() * 0.5;
+        let h = tall * mix(1.1, 0.35, q) * rng.range(0.75, 1.2);
+        let at = around(a) * q * tall * 0.9;
+        let up = (around(a) * q * 0.75 + Vec3::Y).normalize();
+        let phase = rng.f();
+        if lod == 2 && i % 2 == 1 {
+            continue;
+        }
+        let first = b.verts.len() as u32;
+        let side = perp(up);
+        let other = up.cross(side);
+        for r in 0..=rows {
+            let t = r as f32 / rows as f32;
+            // Thin stem, then a flare that rolls over at the rim.
+            let flare = smooth(0.45, 1.0, t);
+            let rad = h * (0.05 + 0.05 * (1.0 - t).powi(4) + 0.36 * flare.powf(1.6));
+            let y = h * (t - 0.12 * smooth(0.86, 1.0, t)) - 0.02;
+            for c in 0..=cols {
+                let a = c as f32 / cols as f32 * std::f32::consts::TAU;
+                let d = side * a.cos() + other * a.sin();
+                let frill = 1.0 + 0.10 * flare * (a * 5.0 + phase * 20.0).sin();
+                let lean = at.normalize_or_zero() * h * 0.18 * t * t;
+                b.push(V {
+                    p: base + at + up * y + d * rad * frill + lean,
+                    n: (d * (1.0 - 0.6 * flare) - up * flare).normalize(),
+                    uv: glam::Vec2::new(c as f32 / cols as f32, t * 0.98 + 0.01),
+                    glow: 0.03 + 0.80 * smooth(0.35, 0.95, t),
+                    flutter: 0.05 * t,
+                    phase,
+                    layer: layer::FUNGUS,
+                    ..V::default()
+                });
+            }
+        }
+        b.grid(first, cols, rows, true);
+    }
+}
+
+fn ghost_trumpet(seed: u32, variant: u32) -> Built {
+    let tall = [0.22, 0.34, 0.14, 0.50][variant as usize % 4];
+    let count = [11, 8, 17, 5][variant as usize % 4];
+    let lods = (0..3usize)
+        .map(|lod| {
+            let mut b = Builder::default();
+            trumpets(&mut b, seed, Vec3::ZERO, tall, count, lod);
+            (b, [5.0, 16.0, 50.0][lod])
+        })
+        .collect();
+    let lamps = vec![Vec3::new(0.0, tall * 0.8, 0.0).extend(1.2 + 2.0 * tall)];
+    Built { lods, attach: Vec::new(), lamps }
 }
 
 /// Ribbed paper bell, open at the bottom.
-fn lantern(b: &mut Builder, top: Vec3, r: f32, cols: u32, rows: u32, sway: f32, phase: f32) {
+pub fn lantern(b: &mut Builder, top: Vec3, r: f32, cols: u32, rows: u32, sway: f32, phase: f32) {
     let first = b.verts.len() as u32;
     for i in 0..=rows {
         let t = i as f32 / rows as f32;
@@ -1101,6 +1220,7 @@ fn lantern(b: &mut Builder, top: Vec3, r: f32, cols: u32, rows: u32, sway: f32, 
                 n: (d + Vec3::Y * (0.8 - 1.7 * t)).normalize(),
                 uv: Rect(0.52, 0.02, 0.46, 0.96).at(c as f32 / cols as f32, t),
                 tint: Vec3::splat(mix(0.85, 1.25, t)),
+                glow: mix(0.55, 1.0, t),
                 sway,
                 flutter: 0.5 * t,
                 phase,

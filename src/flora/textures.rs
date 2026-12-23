@@ -32,7 +32,10 @@ pub fn build(seed: u32) -> Textures {
                 layer::VINE => leaves::vine(s),
                 layer::ACCENT => leaves::accent(s),
                 layer::SPRAY_NARROW => leaves::spray_narrow(s),
-                _ => leaves::carpet(s),
+                layer::CARPET => leaves::carpet(s),
+                layer::SPRAY_EMBER => leaves::spray_ember(s),
+                layer::FUNGUS => leaves::fungus(s),
+                _ => leaves::pad(s),
             };
             pack(&canvas, solid)
         })

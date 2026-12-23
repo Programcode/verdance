@@ -45,7 +45,7 @@ fn sprig(
             l.half *= k * rng.range(0.75, 1.05);
             l.curve = -side * rng.range(0.02, 0.16);
             l.color = vary(leaf.color, rng, 0.22);
-            l.tilt = Vec2::new(rng.signed(), rng.signed()) * 0.42;
+            l.tilt = Vec2::new(rng.signed(), rng.signed()) * 0.62;
             l.fold = rng.range(0.1, 0.45);
             l.age = (rng.f() * 1.5 - 0.75).max(0.0);
             l.seed = rng.u32() >> 8;
@@ -69,7 +69,7 @@ pub fn spray(seed: u32) -> Canvas {
         len: 0.165,
         half: 0.034,
         veins: 9.0,
-        gloss: 0.42,
+        gloss: 0.27,
         ..Leaf::default()
     };
     let stem = |t: f32| Vec2::new(0.5 + 0.035 * (t * 5.0).sin(), 0.01 + t * 0.62);
@@ -95,16 +95,17 @@ pub fn clump(seed: u32) -> Canvas {
     let mut rng = Rng::new(seed, 0);
     let p = Paper::full(1.0);
     let leaf = Leaf {
-        len: 0.085,
-        half: 0.019,
+        len: 0.074,
+        half: 0.0155,
         veins: 0.0,
-        gloss: 0.5,
+        gloss: 0.32,
         ..Leaf::default()
     };
     boughs(&mut c, p, &mut rng, 64, |c, p, rng, at, a, depth| {
         let mut l = leaf;
         l.color *= mix(0.55, 1.25, depth);
-        sprig(c, p, rng, at, a, rng.clone().range(0.11, 0.17), 4, l);
+        let len = rng.range(0.12, 0.20);
+        sprig(c, p, rng, at, a, len, 4, l);
     });
     c
 }
@@ -124,8 +125,11 @@ fn boughs(
         tries += 1;
         let q = Vec2::new(rng.range(0.08, 0.92), rng.range(0.08, 0.90));
         let e = (q - Vec2::new(0.5, 0.48)) / Vec2::new(0.42, 0.42);
-        let edge = 1.0 + 0.35 * noise3(Vec3::new(e.y.atan2(e.x) * 1.5, 0.0, 3.0), 5);
-        if e.length() < edge && spots.iter().all(|s| s.distance(q) > 0.07) {
+        // Deep bays between a few long arms, so a card never reads as one big round leaf.
+        let way = e.normalize_or_zero();
+        let edge = 0.86 + 0.75 * noise3(Vec3::new(way.x * 2.6, way.y * 2.6, 3.0), 5);
+        let hole = noise3(q.extend(1.0) * 5.5, 8) > 0.34;
+        if e.length() < edge && !hole && spots.iter().all(|s| s.distance(q) > 0.066) {
             spots.push(q);
         }
     }
@@ -179,6 +183,15 @@ fn feather(
 
 /// Thicket: long narrow leaves along whippy twigs.
 pub fn spray_narrow(seed: u32) -> Canvas {
+    narrow(seed, Vec3::new(0.080, 0.130, 0.026), Vec3::new(0.13, 0.19, 0.055))
+}
+
+/// Beacon tree: the same habit in crimson, with amber ribs.
+pub fn spray_ember(seed: u32) -> Canvas {
+    narrow(seed, Vec3::new(0.200, 0.014, 0.010), Vec3::new(0.50, 0.13, 0.02))
+}
+
+fn narrow(seed: u32, color: Vec3, vein: Vec3) -> Canvas {
     let mut c = Canvas::new();
     let mut rng = Rng::new(seed, 0);
     let p = Paper::full(1.0);
@@ -197,11 +210,12 @@ pub fn spray_narrow(seed: u32) -> Canvas {
             half: 0.0155 * rng.range(0.85, 1.15),
             curve: side * rng.range(0.02, 0.24),
             shape: Shape::Lance,
-            color: vary(Vec3::new(0.080, 0.130, 0.026), &mut rng, 0.24) * mix(0.8, 1.2, t),
+            color: vary(color, &mut rng, 0.24) * mix(0.8, 1.2, t),
+            vein,
             veins: 0.0,
             tilt: Vec2::new(rng.signed(), rng.signed()) * 0.45,
             fold: 0.35,
-            gloss: 0.48,
+            gloss: 0.30,
             thick: 0.32,
             age: (rng.f() * 1.5 - 0.9).max(0.0),
             seed: rng.u32() >> 8,
@@ -428,7 +442,7 @@ pub fn broad(seed: u32) -> Canvas {
         veins: 8.0,
         lean: 0.55,
         fold: 0.22,
-        gloss: 0.44,
+        gloss: 0.24,
         thick: 0.38,
         ragged: 0.10,
         age: 0.25,
@@ -450,7 +464,7 @@ pub fn broad(seed: u32) -> Canvas {
         veins: 26.0,
         lean: 0.75,
         fold: 0.28,
-        gloss: 0.40,
+        gloss: 0.26,
         thick: 0.36,
         ragged: 0.12,
         age: 0.3,
@@ -540,7 +554,7 @@ pub fn vine(seed: u32) -> Canvas {
             color: vary(Vec3::new(0.060, 0.125, 0.022), &mut rng, 0.25),
             veins: 5.0,
             tilt: Vec2::new(rng.signed(), rng.signed()) * 0.5,
-            gloss: 0.42,
+            gloss: 0.27,
             age: (rng.f() * 1.4 - 0.8).max(0.0),
             seed: rng.u32() >> 8,
             ..Leaf::default()
@@ -581,6 +595,62 @@ pub fn vine(seed: u32) -> Canvas {
     c
 }
 
+/// Skin of a trumpet fungus. u runs around it, v from the foot of the stem to the rim.
+pub fn fungus(seed: u32) -> Canvas {
+    let mut c = Canvas::new();
+    let n = super::textures::SIZE;
+    for i in 0..n * n {
+        let uv = Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32;
+        let gill = tile_noise(Vec2::new(uv.x * 46.0, uv.y * 3.0), (46, 3), seed) * 0.5 + 0.5;
+        let ridge = smooth(0.35, 0.75, gill) * smooth(0.30, 0.60, uv.y);
+        let fleck = tile_fbm(uv, (14, 14), 4, seed + 3);
+        let stem = Vec3::new(0.10, 0.12, 0.13) * (1.0 + 0.8 * fleck);
+        let cap = Vec3::new(0.035, 0.26, 0.30).lerp(Vec3::new(0.16, 0.62, 0.52), smooth(0.70, 1.0, uv.y));
+        let mut rgb = stem.lerp(cap, smooth(0.25, 0.62, uv.y));
+        rgb *= mix(0.55, 1.15, ridge) * (1.0 + 0.5 * fleck);
+        c.color[i] = rgb.extend(1.0);
+        c.height[i] = 0.006 * ridge + 0.004 * fleck;
+        c.rough[i] = 0.32 + 0.2 * fleck.abs();
+        c.thick[i] = mix(0.8, 0.22, smooth(0.3, 0.8, uv.y));
+    }
+    c
+}
+
+/// Round floating leaf seen from above, with a cut to its stalk in the middle.
+pub fn pad(seed: u32) -> Canvas {
+    let mut c = Canvas::new();
+    let n = super::textures::SIZE;
+    for i in 0..n * n {
+        let uv = Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32;
+        let q = (uv - 0.5) * 2.0;
+        let (r, a) = (q.length(), q.y.atan2(q.x));
+        let wave = noise3(Vec3::new(a.cos() * 3.0, a.sin() * 3.0, 0.0), seed);
+        let rim = 0.955 + 0.035 * wave;
+        let notch = (a.abs() - 0.10 - 0.05 * wave) * r;
+        let gap = (rim - r).min(notch);
+        let alpha = (gap * n as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
+        // Ribs fork twice on the way out.
+        let rib = |k: f32, from: f32| {
+            let d = ((a * k / std::f32::consts::TAU + 0.02 * noise3(q.extend(0.0) * 6.0, seed + 2)).fract() - 0.5).abs();
+            let w = 0.010 * (1.25 - r) / r.max(0.05) * k / std::f32::consts::TAU + 0.02;
+            smooth(w * 1.8, w * 0.4, d) * smooth(from, from + 0.06, r)
+        };
+        let ribs = rib(9.0, 0.02).max(rib(18.0, 0.34)).max(0.7 * rib(36.0, 0.66));
+        let blotch = fbm3(q.extend(0.0) * 3.0, 4, seed + 3);
+        let fine = noise3(q.extend(1.0) * 60.0, seed + 4);
+        let mut rgb = Vec3::new(0.050, 0.105, 0.022) * (1.0 + 0.9 * blotch + 0.15 * fine);
+        rgb = rgb.lerp(Vec3::new(0.30, 0.22, 0.030), smooth(0.05, 0.40, blotch + (r - 0.7) * 0.8) * 0.85);
+        rgb = rgb.lerp(Vec3::new(0.30, 0.040, 0.015), smooth(0.10, 0.0, rim - r) * 0.8);
+        rgb = rgb.lerp(Vec3::new(0.20, 0.17, 0.05), ribs * 0.55);
+        rgb = rgb.lerp(Vec3::new(0.07, 0.035, 0.012), smooth(0.38, 0.50, fbm3(q.extend(5.0) * 7.0, 3, seed + 6)) * 0.8);
+        c.color[i] = rgb.extend(alpha);
+        c.height[i] = -0.006 * ribs + 0.004 * blotch;
+        c.rough[i] = 0.20 + 0.10 * fine.abs() + 0.1 * ribs;
+        c.thick[i] = 0.45 + 0.4 * ribs;
+    }
+    c
+}
+
 /// Two low herbs, each 0.5 wide for 1 long. Left: round hearts. Right: creeping feathers.
 pub fn carpet(seed: u32) -> Canvas {
     let mut c = Canvas::new();
@@ -607,7 +677,7 @@ pub fn carpet(seed: u32) -> Canvas {
             color: vary(Vec3::new(0.055, 0.115, 0.024), &mut rng, 0.28),
             veins: 5.0,
             tilt: Vec2::new(rng.signed(), rng.signed()) * 0.5,
-            gloss: 0.52,
+            gloss: 0.32,
             age: (rng.f() * 1.4 - 0.8).max(0.0),
             seed: rng.u32() >> 8,
             ..Leaf::default()
@@ -649,7 +719,7 @@ pub fn accent(seed: u32) -> Canvas {
         veins: 22.0,
         lean: 2.6,
         fold: 0.35,
-        gloss: 0.38,
+        gloss: 0.24,
         thick: 0.36,
         ragged: 0.08,
         seed,
