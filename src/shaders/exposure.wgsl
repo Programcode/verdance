@@ -25,7 +25,9 @@ fn cs() {
     // and from space, what is this dim stays black.
     let night = smoothstep(0.12, 0.25, -dot(frame.eye_up, frame.sun_dir))
         * (1.0 - smoothstep(12000.0, 40000.0, frame.eye_height));
-    let black = mix(-11.0, -16.0, night);
+    // Above the air only what the sun lights counts, not the glow around it or the stars.
+    let space = smoothstep(60000.0, 100000.0, frame.eye_height);
+    let black = mix(mix(-11.0, -16.0, night), -4.0, space);
     let size = vec2i(textureDimensions(source));
     var total = 0.0;
     for (var y = 0; y < size.y; y++) {
@@ -74,7 +76,8 @@ fn cs() {
     exposure[0] = exp2(now);
     exposure[1] = now;
     // Takes most of the veil away, so every picture has true darks.
-    let veil = min(exp2(dark) * 0.4, 0.04 / exposure[0]);
+    // Far from any air there is no veil, only faint light worth keeping.
+    let veil = min(exp2(dark) * 0.4, 0.04 / exposure[0]) * (1.0 - smoothstep(1.0e6, 4.0e6, frame.eye_height));
     exposure[2] = select(mix(exposure[2], veil, 1.0 - exp(-meter.step * 1.5)), veil, meter.snap > 0.5);
     exposure[3] = level;
 }

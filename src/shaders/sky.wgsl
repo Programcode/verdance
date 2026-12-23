@@ -54,11 +54,21 @@ fn stars(world: vec3f) -> vec3f {
     let dir = star_frame(world);
     let pixel = 2.0 / (frame.size.y * 2.0);
     var light = star_layer(dir, 48.0, 0.0, pixel) + star_layer(dir, 130.0, 7.0, pixel) * 0.35;
-    // The galaxy edge-on.
+    // Between bodies the eye is set for sunlight. Lift the stars so space is not empty.
+    let far_out = 0.3 * smoothstep(70.0, 110.0, eye_km()) + 0.7 * smoothstep(600.0, 3000.0, eye_km());
+    light *= 1.0 + 9.0 * far_out;
+    // The galaxy edge-on: a band of stars too faint to tell apart, torn by dust.
     let across = dot(dir, vec3f(0.42, 0.35, 0.837));
-    let band = exp(-across * across * 26.0);
-    let clumps = noise3(dir * 5.0) * 0.55 + noise3(dir * 13.0) * 0.3 + noise3(dir * 31.0) * 0.15;
-    light += band * smoothstep(0.35, 0.75, clumps) * vec3f(0.020, 0.018, 0.021);
+    let band = exp(-across * across * 38.0);
+    if band > 0.02 {
+        let warp = noise3(dir * 6.0) - 0.5;
+        let q = dir + warp * 0.12;
+        let cloud = noise3(q * 14.0) * 0.4 + noise3(q * 33.0) * 0.27 + noise3(q * 75.0) * 0.19 + noise3(q * 170.0) * 0.14;
+        let lane = 1.0 - 0.75 * exp(-pow((across + warp * 0.09) * 22.0, 2.0)) * smoothstep(0.35, 0.6, noise3(q * 9.0 + 3.0));
+        let dense = band * lane * smoothstep(0.32, 0.72, cloud);
+        light += dense * vec3f(0.0021, 0.0019, 0.0022) * (1.0 + 4.0 * far_out);
+        light += star_layer(dir, 330.0, 21.0, pixel) * dense * (0.9 + 8.0 * far_out);
+    }
     return light;
 }
 
@@ -152,7 +162,14 @@ fn paint(in: Screen) -> Air {
     if depth > 0.0 {
         let pos = position_at(in.uv, depth);
         let far = length(pos);
-        return in_shade(air_to(pos), pos / far, far * 1e-3, in.pos.xy);
+        var air = in_shade(air_to(pos), pos / far, far * 1e-3, in.pos.xy);
+        // From far off, the planet's night side glows just enough to show that it is round.
+        let away = smoothstep(1500.0, 6000.0, eye_km());
+        if away > 0.0 && air_place(pos).x < AIR_KM {
+            let rim = 1.0 - max(dot(up_at(pos), -pos / far), 0.0);
+            air.light += away * vec3f(0.005, 0.011, 0.022) * (0.6 + 2.4 * rim * rim * rim);
+        }
+        return air;
     }
     let dir = view_ray(in.uv);
     var air = in_shade(sky_air(dir), dir, 60.0, in.pos.xy);

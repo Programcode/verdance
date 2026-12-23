@@ -55,7 +55,7 @@ fn eye_km() -> f32 {
     return max(frame.eye_height * 1e-3, 0.001);
 }
 
-// Altitude in km and the sun's zenith cosine at a position.
+// Altitude in km and the sun's zenith cosine at a position. Out in space the altitude is far above AIR_KM.
 fn air_place(pos: vec3f) -> vec2f {
     let p = pos * 1e-3;
     let t = length(p);
@@ -63,7 +63,7 @@ fn air_place(pos: vec3f) -> vec2f {
     let h0 = frame.eye_height * 1e-3;
     let h = height_along(h0, mu, t);
     let sun = ((PLANET_KM + h0) * dot(frame.eye_up, frame.sun_dir) + dot(p, frame.sun_dir)) / (PLANET_KM + h);
-    return vec2f(clamp(h, 0.0, AIR_KM), clamp(sun, -1.0, 1.0));
+    return vec2f(max(h, 0.0), clamp(sun, -1.0, 1.0));
 }
 
 fn transmittance_uv(h: f32, mu: f32) -> vec2f {
@@ -87,9 +87,22 @@ fn sunlight_at(h: f32, mu: f32) -> vec3f {
     return textureSampleLevel(transmittance_lut, air_sampler, transmittance_uv(h, mu), 0.0).rgb * sun_above_horizon(h, mu);
 }
 
+// Above the air sunlight is white, unless it has to pass the planet's edge first.
+fn sunlight_in_space(h: f32, mu: f32) -> vec3f {
+    let r = PLANET_KM + h;
+    let low = r * sqrt(max(1.0 - mu * mu, 0.0)) - PLANET_KM;
+    if mu > 0.0 || low > AIR_KM { return vec3f(1.0); }
+    let across = (PLANET_KM + low) / (PLANET_KM + AIR_KM);
+    let enter = -sqrt(max(1.0 - across * across, 0.0));
+    let soft = 0.0047 * r * -mu + 1e-3;
+    return textureSampleLevel(transmittance_lut, air_sampler, transmittance_uv(AIR_KM, enter), 0.0).rgb
+        * smoothstep(-soft, soft, low);
+}
+
 // Sunlight colour reaching an eye-relative position, 0..1, before shadows.
 fn sun_transmittance(pos: vec3f) -> vec3f {
     let at = air_place(pos);
+    if at.x > AIR_KM { return sunlight_in_space(at.x, at.y); }
     return sunlight_at(at.x, at.y);
 }
 
@@ -109,10 +122,36 @@ fn moonlight(normal: vec3f) -> vec3f {
     return vec3f(5.5e-4, 6.0e-4, 6.8e-4) * full * full * (0.35 + 0.65 * max(dot(normal, to_moon), 0.0));
 }
 
+// What the planet's day side sends out into space, `h` km up along `up`. Real planetshine
+// far away is too dim to see beside sunlit dust, so it is helped along with distance.
+fn planetshine(up: vec3f, h: f32, normal: vec3f) -> vec3f {
+    let size = pow(PLANET_KM / (PLANET_KM + h), 2.0);
+    let seen = clamp(dot(up, frame.sun_dir), -1.0, 1.0);
+    let angle = acos(seen);
+    let day = (sqrt(1.0 - seen * seen) + (PI - angle) * seen) / PI;
+    let facing = dot(normal, -up);
+    let lit = mix(max(facing, 0.0), 0.5 + 0.5 * facing, sqrt(size));
+    return vec3f(0.11, 0.17, 0.27) * size * day * lit * mix(PLANETSHINE_FAR, 1.0, size);
+}
+const PLANETSHINE_FAR: f32 = 28.0;
+
+// Sunlit moon dust lights what stands on it from below.
+fn moon_bounce(pos: vec3f, normal: vec3f) -> vec3f {
+    let away = pos - frame.moon.xyz;
+    let far = length(away);
+    let up = away / far;
+    let size = min(pow(frame.moon.w / far, 2.0), 1.0);
+    return vec3f(0.20, 0.185, 0.165) * size * max(dot(up, frame.sun_dir), 0.0) * (0.5 - 0.5 * dot(normal, up));
+}
+
 // Light from the whole sky on a surface facing `normal`, including light bounced off the ground.
 fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let up = up_at(pos);
     let at = air_place(pos);
+    let space = smoothstep(AIR_KM, 3.0 * AIR_KM, at.x);
+    if space >= 1.0 {
+        return frame.sun_illuminance * (planetshine(up, at.x, normal) + moon_bounce(pos, normal));
+    }
     let uv = sun_table_uv(at.x, at.y, vec2f(64.0, 16.0));
     let even = textureSampleLevel(irradiance_lut, air_sampler, uv, 0, 0.0).rgb;
     let upward = textureSampleLevel(irradiance_lut, air_sampler, uv, 1, 0.0).rgb;
@@ -120,7 +159,9 @@ fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let side = frame.sun_dir - up * at.y;
     let toward = dot(normal, side) / max(length(side), 1e-3);
     let light = max(even + upward * dot(normal, up) + sunward * toward, even * 0.1);
-    return frame.sun_illuminance * (light + NIGHT + moonlight(normal));
+    let on_ground = light + NIGHT + moonlight(normal);
+    if space <= 0.0 { return frame.sun_illuminance * on_ground; }
+    return frame.sun_illuminance * mix(on_ground, planetshine(up, at.x, normal), space);
 }
 
 fn rayleigh_phase(mu: f32) -> f32 {

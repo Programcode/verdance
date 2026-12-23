@@ -180,17 +180,18 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
 
     let bump = normalize(cross(b, c)) * skin.slope.x + b * skin.slope.y + c * skin.slope.z;
     let tilt = east * bump.x + north * bump.y + home * bump.z;
-    // Stretch the relief so mountains show from the ground.
-    let relief = normalize(n - 1.6 * (tilt - n * dot(tilt, n)));
+    // Stretch the relief so mountains show from the planet. Close by it settles to the
+    // shape and shading of the ground in moon_ground.rs.
+    let near = 1.0 - smoothstep(3.0, 12.0, dist / radius);
+    let relief = normalize(n - mix(1.6, 1.0, near) * (tilt - n * dot(tilt, n)));
     let sun = dot(relief, frame.sun_dir);
     let edge = dot(n, frame.sun_dir);
     let toward_eye = max(dot(n, -dir), 0.02);
     // Dust sends light back the way it came, so the lit face stays bright to its rim, but
     // enough plain shading is left to see that it is round.
     let lit = max(sun, 0.0) * smoothstep(-0.05, 0.09, edge);
-    let light = 0.72 * mix(lit, 1.4 * lit / (lit + toward_eye), 0.4);
-    // Light from the planet's day side on the dark part.
-    let planet = max(dot(n, home), 0.0) * (0.5 - 0.5 * dot(home, frame.sun_dir)) * 0.0012;
-    let color = skin.albedo * frame.sun_illuminance / 3.14159 * (light * vec3f(1.0, 0.97, 0.92) + planet * vec3f(0.55, 0.8, 1.2));
+    let light = mix(0.72 * mix(lit, 1.4 * lit / (lit + toward_eye), 0.4), lit, near);
+    let shine = planetshine(-home, length(frame.moon.xyz - frame.planet_center) * 1e-3 - PLANET_KM, relief);
+    let color = skin.albedo * frame.sun_illuminance / 3.14159 * (light * mix(vec3f(1.0, 0.97, 0.92), vec3f(1.0), near) + shine * mix(0.2, 1.0, near));
     return vec4f(color, cover);
 }
