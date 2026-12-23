@@ -47,7 +47,7 @@ fn transmittance(@builtin(global_invocation_id) id: vec3u) {
 // Three colours of scattering come out short of red next to the full spectrum, which
 // turns blue skies violet. This puts it back.
 fn spectral(c: vec3f) -> vec3f {
-    return c + vec3f(0.045 * c.b, 0.0, 0.0);
+    return c + vec3f(0.02 * c.b, 0.0, 0.0);
 }
 
 struct Lit {

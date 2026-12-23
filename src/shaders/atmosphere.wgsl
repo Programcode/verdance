@@ -190,7 +190,7 @@ fn air_volume_span(h: f32, mu: f32, ground: bool) -> AirSpan {
 }
 
 // How much blue air to leave out looking down from high up. 0 is what physics says.
-const CLEAR_AIR: f32 = 0.45;
+const CLEAR_AIR: f32 = 0.25;
 
 struct Air {
     // Light the air adds in front.

@@ -120,7 +120,8 @@ fn shade_along(dir: vec3f, reach: f32, pixel: vec2f) -> Shade {
     var shaded = vec3f(0.0);
     var leaves = 0.0;
     var before = vec3f(0.0);
-    let steps = 6.0;
+    // Laptops take fewer shadow samples everywhere. The temporal filter hides the difference.
+    let steps = select(6.0, 4.0, shadow.params.y < 10.0);
     for (var i = 0.0; i < steps; i += 1.0) {
         let w = end * (i + 1.0) / steps;
         let sum = textureSampleLevel(air_lut, air_sampler, (texel + vec3f(0.0, 0.0, w * (AIR_SIZE.z - 1.0))) / size, 0.0).rgb;
