@@ -174,6 +174,32 @@ fn rock_matter(s: Spot, dist: f32) -> Matter {
     return out;
 }
 
+// How far beds of rock stand out at a height, metres, and how hard they are, 0..1.
+fn strata(bed: f32, grain: f32) -> vec2f {
+    var out = vec2f(0.0);
+    var sizes = array(vec3f(52.0, 11.0, 0.40), vec3f(15.0, 3.6, 0.30), vec3f(4.3, 1.2, 0.18), vec3f(1.1, 0.30, 0.12));
+    for (var i = 0; i < 4; i++) {
+        let size = sizes[i].x;
+        let seen = 1.0 - smoothstep(size * 0.12, size * 0.4, grain);
+        // Squared off, so ledges have an edge.
+        let n = smoothstep(0.32, 0.68, wide_noise(vec2f(bed + 9000.0, f32(i) * 17.0 + 0.5), size));
+        out += vec2f(n * sizes[i].y, mix(0.5, n, seen) * sizes[i].z) * vec2f(seen, 1.0);
+    }
+    return out;
+}
+
+// Upright cracks through each bed, staggered from one bed to the next.
+fn joints(s: Spot, bed: f32, grain: f32) -> f32 {
+    let layer = floor(bed / 7.0);
+    let shift = hash12(vec2f(layer + 500.0, 3.0));
+    let across = fract((select(s.p.x, s.p.y, abs(s.n.x) > abs(s.n.y)) / (6.0 + 9.0 * shift)) + shift * 7.0);
+    let gap = min(across, 1.0 - across) * 10.0;
+    let level = fract(bed / 7.0);
+    let seam = min(level, 1.0 - level) * 7.0;
+    let line = 1.0 - smoothstep(0.05, 0.35 + grain, min(gap, seam));
+    return line * (1.0 - smoothstep(0.8, 3.0, grain)) * smoothstep(0.35, 0.6, hash12(vec2f(layer, 71.0)) + 0.2);
+}
+
 // Soft blotches, 0..1, repeating every `period` metres.
 fn blotches(s: Spot, period: f32) -> f32 {
     let k = 1.0 / period;
@@ -284,12 +310,20 @@ fn fs(in: Out) -> @location(0) vec4f {
     let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17, 0.36, steep)) + uneven * 0.35 * step(0.02, cover.x + steep));
     if bare > 0.0 {
         var rock = rock_matter(s, dist);
-        // Layers in the cliff, bent a little, some hard and some soft.
-        let bed = s.p.z + (broad - 0.5) * 60.0 + patchy * 3.0;
-        let fade = 1.0 / (1.0 + fwidth(bed) * 0.25);
-        let beds = (wide_noise(vec2f(bed + 3000.0, 0.5), 43.0) + wide_noise(vec2f(bed + 3000.0, 9.5), 13.0) * 0.7
-            + mix(0.5, wide_noise(vec2f(bed + 3000.0, 5.5), 3.5), fade) * 0.4) * 1.9 - 2.0;
-        rock.color *= mix(vec3f(1.0), vec3f(1.0 + 0.34 * beds, 1.0 + 0.27 * beds, 1.0 + 0.20 * beds), smoothstep(0.1, 0.5, steep));
+        // The cliff is laid down in beds. Hard ones stand out as ledges, soft ones are cut back.
+        let bed = s.p.z + (broad - 0.5) * 50.0 + patchy * 2.0;
+        let grain = fwidth(bed);
+        let low = strata(bed, grain);
+        let high = strata(bed + max(grain, 0.05), grain);
+        let cut = (high.x - low.x) / max(grain, 0.05);
+        let wall = smoothstep(0.12, 0.45, steep);
+        rock.n = normalize(rock.n + vec3f(-0.25 * cut * normalize(s.n.xy + 1e-4), -cut) * wall);
+        rock.color *= mix(vec3f(1.0), mix(vec3f(0.66, 0.60, 0.58), vec3f(1.22, 1.10, 0.98), low.y), wall);
+        // Under a ledge it is dark, and joints split the hard beds into blocks.
+        rock.open *= 1.0 - 0.55 * saturate(-cut * 0.9) * wall;
+        let split = joints(s, bed, grain) * wall;
+        rock.color *= 1.0 - 0.6 * split;
+        rock.open *= 1.0 - 0.5 * split;
         // Water stains run down steep faces.
         let stain = blotches(Spot(vec3f(s.p.xy + s.p.z * 0.03, 0.0), s.dx, s.dy, s.n, s.eye, s.sun, 0.0), 32.0);
         let run = (1.0 - smoothstep(0.35, 0.55, stain)) * smoothstep(0.2, 0.5, steep) * saturate(moisture * 1.6);

@@ -35,12 +35,16 @@ fn vs(v: Vertex, tile: Tile) -> Out {
 @group(2) @binding(2) var ripples: texture_2d<f32>;
 @group(2) @binding(3) var ripple_sampler: sampler;
 @group(2) @binding(4) var scene_sampler: sampler;
+@group(2) @binding(5) var ground_color: texture_2d_array<f32>;
+
+const SNOW: i32 = 5;
+const AFLOAT: i32 = 9;
 
 // What is lost per metre of water, and what the water itself scatters back.
 const SEA_LOSS: vec3f = vec3f(0.34, 0.075, 0.045);
 const SEA_BACK: vec3f = vec3f(0.0025, 0.011, 0.018);
-const RIVER_LOSS: vec3f = vec3f(0.62, 0.30, 0.42);
-const RIVER_BACK: vec3f = vec3f(0.010, 0.020, 0.010);
+const RIVER_LOSS: vec3f = vec3f(0.85, 0.48, 0.60);
+const RIVER_BACK: vec3f = vec3f(0.0035, 0.0100, 0.0070);
 
 struct Waves {
     slope: vec2f,
@@ -179,6 +183,19 @@ fn fs(in: Out) -> @location(0) vec4f {
     let sun = sunlight * min(glint * facing * 0.25 / max(nv, 0.15), 400.0) * step(0.0, dot(up, frame.sun_dir));
 
     var color = mix(body, reflected, fresnel) + sun;
+    // Leaves drift on still water, thickest by the bank.
+    let near = 1.0 - smoothstep(60.0, 160.0, dist);
+    if near > 0.0 && sea < 0.5 {
+        let k = 0.25;
+        let slide = vec2f(0.013, 0.021) * frame.time * (1.0 - puddle);
+        let at = in.place + w.slope * 0.05;
+        let leaf = textureSampleGrad(ground_color, ripple_sampler, (at + slide) * k, AFLOAT, dx * k, dy * k);
+        let drift = textureSampleGrad(ground_color, ripple_sampler, (in.place + slide) / 32.0, SNOW, dx / 32.0, dy / 32.0).a;
+        let gather = smoothstep(0.62, 0.40, drift + smoothstep(0.1, 2.2, thick) * 0.16);
+        let lies = smoothstep(0.35, 0.65, leaf.a) * gather * near;
+        let lit = leaf.rgb / PI * (sunlight * (down + 0.15) + sky);
+        color = mix(color, lit + sky_radiance(reflect(-v, up)) * 0.04, lies);
+    }
     // Thins out to nothing at the shore.
     color = mix(ground, color, smoothstep(0.0, 0.06, thick) * smoothstep(0.02, 0.4, in.wet) * mix(in.shown, 1.0, sea));
     return vec4f(color, 0.0);

@@ -99,6 +99,8 @@ pub struct Terrain {
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     ground: wgpu::BindGroup,
+    /// Close-up materials, which also supply what floats on water.
+    pub(crate) materials: wgpu::TextureView,
     relief: wgpu::Texture,
     cover: wgpu::Texture,
     extra: wgpu::Texture,
@@ -243,6 +245,7 @@ impl Terrain {
             pipeline,
             shadow_pipeline,
             ground,
+            materials: textures.color,
             relief,
             cover,
             extra,

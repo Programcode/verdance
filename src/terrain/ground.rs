@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3, vec3};
 use rayon::prelude::*;
 
 const N: usize = 512;
-const LAYERS: u32 = 9;
+const LAYERS: u32 = 10;
 
 /// One material before it becomes textures. Heights are metres.
 struct Patch {
@@ -22,7 +22,7 @@ pub struct GroundTextures {
 }
 
 pub fn create(gpu: &Gpu) -> GroundTextures {
-    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots];
+    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat];
     let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
     let array = |label, format| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -460,6 +460,44 @@ fn roots() -> Patch {
     p
 }
 
+/// Fallen leaves and small pads lying on still water, in drifts. 4 m across. Height is coverage here.
+fn afloat() -> Patch {
+    let mut p = Patch::new(4.0, |_| (0.0, vec3(0.10, 0.075, 0.03), 0.4));
+    let tones = [
+        vec3(0.42, 0.25, 0.045),
+        vec3(0.34, 0.27, 0.06),
+        vec3(0.40, 0.13, 0.03),
+        vec3(0.16, 0.19, 0.05),
+        vec3(0.24, 0.12, 0.045),
+    ];
+    for (at, r, id) in p.scatter(900, 101) {
+        // Leaves gather where others have.
+        if fbm(at / 4.0, 3, 3, 102) + 0.35 * r[4] < 0.12 {
+            continue;
+        }
+        let tone = tones[id as usize % tones.len()] * (0.6 + 0.6 * r[3]);
+        let round = r[1] > 0.72;
+        let long = if round { 0.03 + 0.07 * r[0] } else { 0.03 + 0.05 * r[0] };
+        let wide = if round { long * 0.92 } else { long * (0.34 + 0.25 * r[1]) };
+        p.stamp(at, Vec2::new(long, wide), r[2] * 6.3, |q| {
+            let edge = if round { (1.0 - q.x * q.x).sqrt() } else { (1.0 - q.x * q.x).powf(0.8) };
+            // Pads have a notch cut to the middle.
+            if q.y.abs() > edge || (round && q.x > 0.0 && q.y.abs() < q.x * 0.22) {
+                return None;
+            }
+            let rib = if round {
+                1.0 - smooth(0.0, 0.10, ((q.y.atan2(q.x) * 1.9).fract() - 0.5).abs())
+            } else {
+                1.0 - smooth(0.0, 0.10, q.y.abs())
+            };
+            Some((1.0, tone * (0.8 + 0.4 * rib) * (1.0 - 0.3 * q.length_squared()), 0.35))
+        });
+        // Equal heights: overlapping leaves must not climb.
+        p.height.iter_mut().for_each(|h| *h = h.min(1.0));
+    }
+    p
+}
+
 impl Patch {
     /// One short length of root: a ridged half-cylinder at an absolute height.
     fn lay_root(&mut self, at: Vec2, heading: f32, thick: f32, rise: f32, seed: u32) {
@@ -505,6 +543,7 @@ pub fn save_previews(folder: &std::path::Path) {
         ("sand", sand),
         ("canopy", canopy),
         ("roots", roots),
+        ("afloat", afloat),
     ];
     makers.par_iter().for_each(|(name, make)| {
         let (color, shape) = &mips(make())[0];

@@ -100,11 +100,12 @@ impl Renderer {
         let targets = Targets::new(gpu, quality.drawn_size(size));
         let clouds = Clouds::new(gpu, &globals, &targets, planet.site());
         let shadow = Shadow::new(gpu, &quality, &clouds.shade);
+        let terrain = Terrain::new(gpu, &globals, &shadow, planet.clone());
         Self {
-            terrain: Terrain::new(gpu, &globals, &shadow, planet.clone()),
             lander: Lander::new(gpu, &globals, &shadow),
             forest: Forest::new(gpu, &globals, &shadow, planet.clone()),
-            water: Water::new(gpu, &globals, &targets, &shadow),
+            water: Water::new(gpu, &globals, &targets, &shadow, &terrain),
+            terrain,
             sky: Sky::new(gpu, &globals, &targets, &shadow),
             clouds,
             life: Life::new(gpu, &globals, &shadow, &planet),
