@@ -1,0 +1,37 @@
+[package]
+name = "verdance"
+version = "0.1.0"
+edition = "2024"
+description = "An experimental planetary renderer and game engine"
+publish = false
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+crossbeam-channel = "0.5"
+glam = { version = "0.34", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "1"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = "31"
+winit = "0.30"
+
+# Controllers. Linux needs libudev headers to build this, and Linux is only used to test.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+gilrs = "0.11"
+
+# Small debug info keeps target folders light. Terrain and plants are built on
+# the CPU, so even dev builds are optimized.
+[profile.dev]
+opt-level = 1
+debug = false
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+debug = false
+[profile.fast]
+inherits = "release"
+opt-level = 2
+incremental = true
+codegen-units = 32
