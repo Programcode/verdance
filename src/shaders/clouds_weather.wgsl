@@ -152,20 +152,25 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
     let dry = max(hump(lat, 0.42, 0.17), hump(lat, -0.4, 0.17));
     let stormy = smoothstep(0.55, 0.8, abs(lat));
 
-    let curl = fbm3(q * 9.0, 4 + extra);
+    // Storms wind up only the broad pattern. Detail sampled in wound-up space would shear into
+    // parallel streaks, so everything finer forms where it stands, folded by its own small eddies.
+    let still = dir + bend * 0.13;
+    let curl = fbm3(still * 9.0, 4 + extra);
+    let eddy = fbm3(still * 34.0 + curl * 0.8, 4 + extra);
     let broad = fbm(q * 3.1 + 5.0, 5) * 1.25;
-    let streaks = fbm((q + curl * 0.035) * vec3f(9.0, 24.0, 9.0), 7 + extra);
-    let lumps = fbm((q + curl * 0.02) * 46.0, 5 + extra);
+    let streaks = fbm((q + curl * 0.05) * vec3f(8.0, 15.0, 8.0), 4);
+    let folded = still + curl * 0.03 + eddy * 0.012;
+    let lumps = fbm(folded * 30.0, 6 + extra);
     // Only the fine map can hold these: clumps and lanes a few kilometres across.
     var clumps = 0.0;
-    if extra > 0 { clumps = fbm((q + curl * 0.004) * vec3f(420.0, 560.0, 420.0), 5); }
-    let front = 1.0 - abs(fbm((q + curl * 0.02) * 4.3 + 9.0, 5 + extra)) * 2.6;
+    if extra > 0 { clumps = fbm(folded * 390.0, 5); }
+    let front = 1.0 - abs(fbm((q + curl * 0.02) * 4.3 + 9.0, 4)) * 2.6;
 
-    var c = 0.24 + broad * 0.7 + streaks * 0.85 + lumps * 0.45;
+    var c = 0.22 + broad * 0.8 + streaks * 0.65 + lumps * 0.5;
     c += wet * 0.2 + stormy * 0.14 - dry * 0.2;
     c += smoothstep(0.62, 1.0, front) * 0.3 * (1.0 - dry);
     c = mix(c, c * 0.45, s.clear);
-    c = max(c, s.cloud * (0.78 + streaks * 0.5 + lumps * 0.4));
+    c = max(c, s.cloud * (0.78 + lumps * 0.6));
 
     // Cool seas under dry air grow a quilt of open and closed cells.
     let quilt = smoothstep(0.0, 0.3, dry * 0.5 + fbm(dir * 2.6 - 4.0, 4) * 1.1 - 0.42) * (1.0 - clamp(s.cloud * 2.0 + s.clear, 0.0, 1.0));
@@ -177,7 +182,6 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
         c = mix(c, 0.12 + mix(open * 0.6, closed * 0.62, which) + lumps * 0.6 + broad * 0.5, quilt * 0.8);
     }
 
-    c += clumps * 0.42 * smoothstep(0.05, 0.4, c);
     // The first view from orbit looks across this country: keep it broken.
     let stormy_c = c;
     let away = dir - paint.site.xyz;
@@ -191,20 +195,20 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
     let wall = hump(line, 0.0, 0.0085) * country;
     c = mix(c, 1.0 + streaks * 0.5 + lumps * 0.4, wall * 0.9);
     c -= hump(line, 0.03, 0.016) * country * 0.5 + hump(line, -0.026, 0.012) * country * 0.35;
-    // Streets: rows of heaps along the wind.
-    if extra > 0 {
-        let row = sin((here.y - here.x * 0.45 + curl.y * 0.011) * 6.2832 * 6371.0 / 11.0);
-        let where_rows = smoothstep(-0.05, 0.2, fbm(dir * 38.0 + 8.0, 3)) * smoothstep(0.0, 0.35, c);
-        c += (row * (0.3 + lumps * 0.7) - 0.08) * where_rows * (1.0 - wall);
-    }
     // The storm keeps its own shape.
     c = mix(c, stormy_c, clamp(s.cloud * 1.6 + s.clear, 0.0, 1.0));
-    // Even a full overcast has thin places.
-    c = select(c, 0.45 + 0.5 * tanh((c - 0.45) * 1.5) + (streaks + lumps) * 0.12, c > 0.45);
+    // Air is either cloudy or not: steepen what lies between, so decks end in crisp shores
+    // with a few loose heaps beyond them.
+    let deck = smoothstep(0.34, 0.5, c + clumps * 0.12);
+    c = mix(max(c - 0.14, 0.0) * 0.9, 0.55 + 0.38 * tanh((c - 0.45) * 1.7), deck);
+    // Even a full overcast has thin places and cracks.
+    c += deck * ((lumps + eddy.x) * 0.3 + clumps * 0.3 - 0.3 * smoothstep(0.88, 1.0, 1.0 - abs(eddy.y + clumps * 0.2) * 1.2));
 
     let deep = clamp(wet * 0.75 + s.cloud * 0.45 + stormy * 0.2 + lumps * 0.8 + 0.22, 0.0, 1.0);
-    let kind = max(mix(deep, 0.12, quilt * 0.8) * smoothstep(0.15, 0.7, c) + 0.12, wall * (0.8 + lumps * 0.5));
-    let wind = fbm((q + curl * 0.05) * vec3f(5.0, 17.0, 5.0) + 31.0, 7 + extra);
+    // Some decks are smooth sheets, others are heaped.
+    let heaped = smoothstep(-0.12, 0.22, fbm(still * 17.0 + 21.0, 4) + s.cloud * 0.3);
+    let kind = max(mix(deep * heaped, 0.05, quilt * 0.8) * smoothstep(0.15, 0.7, c) + mix(0.03, 0.12, heaped), wall * (0.8 + lumps * 0.5));
+    let wind = fbm((q + curl * 0.05 + eddy * 0.008) * vec3f(6.0, 11.0, 6.0) + 31.0, 6 + extra);
     let high = clamp(wind * 1.5 + broad * 0.5 + s.high * 0.55 + wet * 0.15 - dry * 0.15 - country * 0.4, 0.0, 1.0);
     let ragged = clamp(0.5 + fbm(q * 14.0 + 2.0, 4) * 0.9 + s.clear * 0.3, 0.0, 1.0);
     return vec4f(clamp(c, 0.0, 1.0), clamp(kind, 0.0, 1.0), high, ragged);
