@@ -55,7 +55,7 @@ fn fs(in: Screen) -> @location(0) vec4f {
     let sun = frame.sun_dir;
     let cosine = dot(dir, sun);
     let glow = 0.72 * phase(cosine, 0.72) + 0.28 * phase(cosine, 0.05);
-    let sunlight = frame.sun_illuminance * sun_transmittance(vec3f(0.0), sun) * glow;
+    let sunlight = frame.sun_illuminance * sun_transmittance(vec3f(0.0)) * glow;
     let skylight = sky_irradiance(vec3f(0.0), frame.eye_up) / 12.566371;
 
     // Clouds change slowly along a ray: look once, out where most of the mist is.
