@@ -146,10 +146,9 @@ fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
         fresh = max(fresh, star.fresh);
     }
     let grain = 1.0 + 0.10 * fine.w + 0.07 * mid.w;
-    var albedo = mix(vec3f(0.40, 0.365, 0.315), vec3f(0.105, 0.125, 0.15), low) * grain;
     // Rust where the rings broke through.
-    albedo = mix(albedo, vec3f(0.36, 0.235, 0.165), 0.55 * (1.0 - smoothstep(0.0, 0.06, abs(d - 0.43))) * smoothstep(-0.1, 0.5, fine.w + mid.w));
-    albedo = mix(albedo, vec3f(0.56, 0.55, 0.53), min(fresh, 0.8) * 0.75);
+    let rust = 0.55 * (1.0 - smoothstep(0.0, 0.06, abs(d - 0.43))) * smoothstep(-0.1, 0.5, fine.w + mid.w);
+    let albedo = moon_albedo(low, rust, min(fresh, 0.8)) * mix(grain, 1.0, min(fresh, 0.8) * 0.75);
     return MoonSkin(albedo, slope);
 }
 
@@ -182,18 +181,11 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
 
     let bump = normalize(cross(b, c)) * skin.slope.x + b * skin.slope.y + c * skin.slope.z;
     let tilt = east * bump.x + north * bump.y + home * bump.z;
-    // Stretch the relief so mountains show from the planet. Close by it settles to the
-    // shape and shading of the ground in moon_ground.rs.
-    let near = 1.0 - smoothstep(3.0, 12.0, dist / radius);
-    let relief = normalize(n - mix(1.6, 1.0, near) * (tilt - n * dot(tilt, n)));
-    let sun = dot(relief, frame.sun_dir);
-    let edge = dot(n, frame.sun_dir);
-    let toward_eye = max(dot(n, -dir), 0.02);
-    // Dust sends light back the way it came, so the lit face stays bright to its rim, but
-    // enough plain shading is left to see that it is round.
-    let lit = max(sun, 0.0) * smoothstep(-0.05, 0.09, edge);
-    let light = mix(0.72 * mix(lit, 1.4 * lit / (lit + toward_eye), 0.4), lit, near);
-    let shine = planetshine(-home, length(frame.moon.xyz - frame.planet_center) * 1e-3 - PLANET_KM, relief);
-    let color = skin.albedo * frame.sun_illuminance / 3.14159 * (light * mix(vec3f(1.0, 0.97, 0.92), vec3f(1.0), near) + shine * mix(0.2, 1.0, near));
+    // Stretch the relief so mountains show from the planet.
+    let relief = normalize(n - 1.6 * (tilt - n * dot(tilt, n)));
+    let shade = moon_shade(frame.moon.xyz + n * frame.moon.w, relief, n, dot(skin.albedo, vec3f(0.3, 0.6, 0.1)));
+    // Beside a sunlit planet eyes barely make out the dark part.
+    let seen = 1.0 - 0.8 * smoothstep(10.0, 20.0, dist / radius);
+    let color = skin.albedo * frame.sun_illuminance / 3.14159 * (moon_sunlight(relief, n, -dir) + shade * seen);
     return vec4f(color, cover);
 }

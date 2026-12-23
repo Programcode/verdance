@@ -144,6 +144,38 @@ fn moon_bounce(pos: vec3f, normal: vec3f) -> vec3f {
     return vec3f(0.20, 0.185, 0.165) * size * max(dot(up, frame.sun_dir), 0.0) * (0.5 - 0.5 * dot(normal, up));
 }
 
+// The moon's light and colours. The moon painted in the sky and the ground you land on
+// both use these, so nothing changes where one takes over from the other.
+
+// `lowland`, `rust` and `fresh` are 0..1. From the planet the highlands look paler and warmer.
+fn moon_albedo(lowland: f32, rust: f32, fresh: f32) -> vec3f {
+    let away = smoothstep(10.0, 20.0, length(frame.moon.xyz) / frame.moon.w);
+    let highland = mix(vec3f(0.285, 0.285, 0.282), vec3f(0.40, 0.365, 0.315), away);
+    let young = mix(vec3f(0.44, 0.44, 0.44), vec3f(0.56, 0.55, 0.53), away);
+    var c = mix(highland, vec3f(0.105, 0.125, 0.15), lowland);
+    c = mix(c, vec3f(0.36, 0.235, 0.165), rust);
+    return mix(c, young, fresh * 0.75);
+}
+
+// Sunlight on dust: `n` is the fine shape, `broad` the lie of the land under it.
+fn moon_sunlight(n: vec3f, broad: vec3f, v: vec3f) -> vec3f {
+    let lit = max(dot(n, frame.sun_dir), 0.0) * smoothstep(-0.05, 0.09, dot(broad, frame.sun_dir));
+    // Dust sends light back the way it came, so the lit face stays bright to its rim, but
+    // enough plain shading is left to see that it is round.
+    let toward_eye = max(dot(broad, v), 0.02);
+    return vec3f(1.0, 0.98, 0.95) * 0.72 * mix(lit, 1.4 * lit / (lit + toward_eye), 0.4);
+}
+
+// What reaches dust the sun does not. `up` is away from the moon's centre.
+fn moon_shade(pos: vec3f, n: vec3f, up: vec3f, bright: f32) -> vec3f {
+    let to_planet = frame.planet_center - pos;
+    let far = length(to_planet);
+    let planet = planetshine(-to_planet / far, far * 1e-3 - PLANET_KM, n);
+    // Sunlit ground around throws a little back.
+    let bounce = saturate(dot(up, frame.sun_dir) * 2.0) * (0.5 - 0.35 * dot(n, up)) * 0.10 * bright;
+    return planet + bounce * vec3f(0.92, 0.96, 1.0);
+}
+
 // Light from the whole sky on a surface facing `normal`, including light bounced off the ground.
 fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let up = up_at(pos);
