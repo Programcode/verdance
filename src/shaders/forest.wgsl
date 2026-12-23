@@ -44,7 +44,7 @@ struct Out {
     @location(4) @interpolate(flat) layer: u32,
     @location(5) @interpolate(flat) fade: u32,
     // Sky left between the crowns above.
-    @location(6) @interpolate(flat) sky: f32,
+    @location(6) @interpolate(flat) sky: vec2f,
     // Flower colour, or white.
     @location(7) @interpolate(flat) bloom: vec3f,
 };
@@ -155,7 +155,7 @@ fn vs(v: Vertex, @builtin(instance_index) instance: u32) -> Out {
     // Close by, `sky_open` knows the crowns above leaf by leaf. Further out these averages take over.
     let far = smoothstep(30.0, 110.0, length(s.base));
     let deep = select(1.0, depth_in_forest(v.pos.y / s.shape.height), s.shape.impostor >= 0);
-    out.sky = mix(max(s.sky, 0.55), s.sky * deep, far);
+    out.sky = vec2f(mix(max(s.sky, 0.55), s.sky * deep, far), max(s.shape.height - v.pos.y, 0.0) * s.scale + 1.0);
     out.layer = v.wind.w;
     out.fade = s.fade;
     return out;
@@ -200,6 +200,8 @@ struct Surface {
     // Share of the sky this point sees past its own plant, and past the crowns above.
     crown: f32,
     sky: f32,
+    // Metres from here to just above the plant's own top.
+    rise: f32,
 };
 
 // Alpha is the share of the light that is ambient, which screen-space occlusion darkens.
@@ -207,9 +209,10 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let to_eye = -normalize(pos);
     let sun_dir = frame.sun_dir;
     let up = up_at(pos);
-    // Look up from above this plant's own leaves, which `crown` already counts.
-    let above = sky_open_fast(pos + up * 1.5, shadow_noise(pos));
-    let open = s.crown * min(s.sky, above);
+    // Look up from above this plant's own top: `crown` already counts its own leaves.
+    let above = sky_open_fast(pos + up * s.rise, shadow_noise(pos));
+    // Even deep in a crown, thin leaves let some light in from the sides.
+    let open = mix(s.crown, 1.0, 0.22 * saturate(s.through * 2.0)) * min(s.sky, above);
     // Shadow maps lose the small gaps between leaves, so deep in a crown some sun goes missing.
     let sun = frame.sun_illuminance * sun_transmittance(pos) * sun_reaches * smoothstep(-0.25, 0.7, s.crown);
     let facing = dot(s.normal, sun_dir);
@@ -219,10 +222,12 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let into = saturate(dot(-to_eye, sun_dir));
     let glow = saturate(-facing * 0.7 + 0.3) * (0.55 + 1.9 * pow(into, 5.0));
     let leaf = s.albedo * vec3f(1.5, 1.35, 0.45) * s.through * glow;
-    let sky = sky_irradiance(pos, s.normal) * open;
+    // Shaded leaves pass on light too, from the sky behind them and from sunlit leaves around.
+    let passed = vec3f(0.9, 1.3, 0.35) * s.through;
+    let sky = sky_irradiance(pos, s.normal) * open * (1.0 + passed);
     // Sunlit plants and ground around light each other up from below.
     let around = s.albedo * frame.sun_illuminance * sun_transmittance(pos) * vec3f(0.028, 0.036, 0.014)
-        * (0.65 - 0.35 * dot(s.normal, up)) * (0.25 + 0.75 * open) * saturate(dot(up, sun_dir) + 0.1);
+        * (0.65 - 0.35 * dot(s.normal, up)) * (0.25 + 0.75 * open + 2.5 * passed) * saturate(dot(up, sun_dir) + 0.1);
     let half_way = normalize(to_eye + sun_dir);
     // Leaf cards share one bent normal, so a sharp highlight would light a whole card at once.
     let rough = max(s.roughness, 0.42 + 0.2 * step(0.01, s.through));
@@ -232,7 +237,9 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let ambient = s.albedo / 3.14159 * (sky + glow_light(pos, s.normal)) + around;
     let color = ambient + (s.albedo * front + leaf) / 3.14159 * sun + sun * gloss;
     let weights = vec3f(0.25, 0.6, 0.15);
-    return vec4f(color, dot(ambient, weights) / max(dot(color, weights), 1e-6));
+    // `crown` holds the shade between leaves already, so screen-space occlusion only adds a little.
+    let share = dot(ambient, weights) / max(dot(color, weights), 1e-6);
+    return vec4f(color, share * (1.0 - 0.7 * saturate(s.through * 2.0)));
 }
 
 // Bend `normal` by a tangent space normal map without stored tangents.
@@ -267,7 +274,7 @@ fn fs_solid(in: Out) -> @location(0) vec4f {
     albedo = mix(albedo, moss, grown);
     detail = mix(detail, moss_detail, grown);
     let n = bumped(normalize(in.normal.xyz), in.pos, in.uv, detail.xy * 2.0 - 1.0);
-    return shade(Surface(albedo * in.color.rgb, n, detail.z, 0.0, in.color.a, in.sky), in.pos,
+    return shade(Surface(albedo * in.color.rgb, n, detail.z, 0.0, in.color.a, in.sky.x, in.sky.y), in.pos,
         shadow_at(in.pos, normalize(in.normal.xyz)) * cloud_shadow(in.pos));
 }
 
@@ -281,7 +288,7 @@ fn fs_leaf(in: Out) -> @location(0) vec4f {
     }
     // Leaves are too small for soft edges to show: one tap, a little towards the sun.
     let lit = shadow_fast(in.pos + frame.sun_dir * 0.12) * cloud_shadow(in.pos);
-    var out = shade(Surface(tinted(albedo.rgb, in.bloom) * in.color.rgb, n, detail.z, 1.0 - detail.w, in.color.a, in.sky), in.pos, lit);
+    var out = shade(Surface(tinted(albedo.rgb, in.bloom) * in.color.rgb, n, detail.z, 1.0 - detail.w, in.color.a, in.sky.x, in.sky.y), in.pos, lit);
     out += vec4f(albedo.rgb * in.color.rgb * max(in.normal.w, 0.0) * GLOW, 0.0);
     return out;
 }
@@ -430,7 +437,8 @@ fn fs_far(in: FarOut) -> @location(0) vec4f {
     let above = in.turn_y * (in.reach * 2.0 * (1.0 - saturate(in.up)) + 6.0) + frame.sun_dir * in.reach;
     let lit = shadow_fast(in.pos + above) * cloud_shadow(in.pos) * smoothstep(0.15, 0.95, deep);
     // A whole crown lets far less light through than one leaf, so it has a sunny and a dark side.
-    return shade(Surface(tinted(albedo, in.tint.rgb), n, 0.75, detail.w * 0.35, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit);
+    return shade(Surface(tinted(albedo, in.tint.rgb), n, 0.75, detail.w * 0.35, detail.z, in.tint.a * depth_in_forest(in.up),
+        in.reach * 2.0 * (1.0 - saturate(in.up)) + 1.0), in.pos, lit);
 }
 
 // In a shadow the nearest view alone is close enough.

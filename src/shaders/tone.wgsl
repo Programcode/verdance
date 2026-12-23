@@ -22,7 +22,10 @@ fn filmic(color: vec3f) -> vec3f {
     let l = dot(v, vec3f(0.2126, 0.7152, 0.0722));
     v *= mix(vec3f(0.84, 1.0, 1.1), vec3f(1.05, 1.0, 0.92), smoothstep(0.1, 0.55, l));
     // More contrast than AgX has by itself, rolling off to a clean white.
-    v = pow(max(v, vec3f(0.0)), vec3f(1.42)) * 1.38;
+    // In the dark it works on brightness alone, or the weaker colours vanish and leaves turn neon.
+    let steep = pow(max(v, vec3f(0.0)), vec3f(1.42)) * 1.38;
+    let even = max(v, vec3f(0.0)) * pow(max(l, 1e-4), 0.34) * 1.28;
+    v = mix(even, steep, smoothstep(0.1, 0.45, l));
     let v2 = v * v;
     v = v / sqrt(sqrt(1.0 + v2 * v2));
     let g = dot(v, vec3f(0.2126, 0.7152, 0.0722));
@@ -31,7 +34,7 @@ fn filmic(color: vec3f) -> vec3f {
     let most = max(v.r, max(v.g, v.b));
     let chroma = (most - min(v.r, min(v.g, v.b))) / max(most, 1e-4);
     let ember = saturate((v.r - v.b) / max(most, 1e-4)) * smoothstep(0.0, 0.15, v.r - v.g);
-    v = max(g + (v - g) * (1.1 + 0.35 * smoothstep(0.08, 0.35, chroma) + 0.35 * ember), vec3f(0.0));
+    v = max(g + (v - g) * (1.0 + (0.1 + 0.35 * smoothstep(0.08, 0.35, chroma) + 0.35 * ember) * smoothstep(0.02, 0.3, g)), vec3f(0.0));
     return pow(saturate(outset * v), vec3f(2.2));
 }
 
