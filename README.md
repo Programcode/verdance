@@ -6,8 +6,12 @@ The first milestone is a continuous trip from orbit to the surface of one planet
 
 ## Status
 
-Project setup only. There is no playable build yet.
+A rough planet draws from orbit to the ground. Expect stand-in art, missing pieces and daily changes.
 
 ## Reporting problems
 
 For a bug, include the build or commit, what you did, and what you expected to happen. For terrain or rendering issues, include a location and screenshot if you can share them publicly.
+
+## Running it
+
+You need a current stable Rust toolchain. `cargo run --release` opens a window. See [docs/architecture.md](docs/architecture.md) for headless captures and how the engine fits together.
