@@ -19,6 +19,7 @@ use crate::quality::Quality;
 use crate::shadow::Shadow;
 use crate::sky::{Haze, Sky, Tables};
 use crate::terrain::Terrain;
+use crate::trip::Sun;
 use crate::view::View;
 use crate::water::Water;
 
@@ -137,17 +138,24 @@ impl Renderer {
         let clouds = Clouds::new(gpu, &globals, &targets, planet.site());
         let shadow = Shadow::new(gpu, &quality, &clouds.shade);
         let terrain = Terrain::new(gpu, &globals, &shadow, planet.clone());
-        Self {
-            lander: Lander::new(gpu, &globals, &shadow),
+        let lander = Lander::new(gpu, &globals, &shadow);
+        let forest = Forest::new(gpu, &globals, &shadow, planet.clone());
+        let water = Water::new(gpu, &globals, &targets, &shadow, &terrain);
+        let sky = Sky::new(gpu, &globals, &targets, &shadow);
+        let life = Life::new(gpu, &globals, &shadow, &planet);
+        let light = Light::new(gpu, &globals, &targets, &shadow, quality);
+        let post = Post::new(gpu, &globals, &targets, size, output);
+        let mut new = Self {
+            lander,
             bare: false,
-            forest: Forest::new(gpu, &globals, &shadow, planet.clone()),
-            water: Water::new(gpu, &globals, &targets, &shadow, &terrain),
+            forest,
+            water,
             terrain,
-            sky: Sky::new(gpu, &globals, &targets, &shadow),
+            sky,
             clouds,
-            life: Life::new(gpu, &globals, &shadow, &planet),
-            light: Light::new(gpu, &globals, &targets, &shadow, quality),
-            post: Post::new(gpu, &globals, &targets, size, output),
+            life,
+            light,
+            post,
             shadow,
             globals,
             targets,
@@ -156,7 +164,34 @@ impl Renderer {
             output_size: size,
             previous: None,
             probe: None,
-        }
+        };
+        new.warm_up(gpu, output);
+        new
+    }
+
+    /// Draw one frame from the landing spot into nothing, because that uses everything there is.
+    /// Graphics drivers finish a pipeline or make room for a texture when it is first used, and
+    /// that would otherwise stall the way down.
+    fn warm_up(&mut self, gpu: &Gpu, output: wgpu::TextureFormat) {
+        let site = *self.planet.site();
+        let eye = site.landing * (PLANET_RADIUS + self.planet.height(site.landing, 0.0) + 2.0);
+        let view = View {
+            eye,
+            rotation: View::look_at(eye, site.landmark * (PLANET_RADIUS + 1000.0), site.landing),
+            fov_y: 1.0,
+            sun_dir: Sun::new(&self.planet).at(0.0).as_vec3(),
+            time: 0.0,
+        };
+        let nowhere = gpu.target("warm up", self.output_size, output);
+        let bare = std::mem::replace(&mut self.bare, true);
+        self.forest.warming = true;
+        self.render(gpu, &view, &nowhere);
+        self.forest.warming = false;
+        self.bare = bare;
+        self.previous = None;
+        self.post.cut = true;
+        self.clouds.start_over();
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
 
     pub fn resize(&mut self, gpu: &Gpu, size: (u32, u32)) {
@@ -164,6 +199,19 @@ impl Renderer {
             return;
         }
         self.output_size = size;
+        self.make_targets(gpu);
+    }
+
+    /// Draw the scene at this share of the output's size, and let the temporal filter make up the rest.
+    pub fn set_scale(&mut self, gpu: &Gpu, scale: f32) {
+        self.quality.render_scale = scale;
+        if self.quality.drawn_size(self.output_size) != self.targets.size {
+            self.make_targets(gpu);
+        }
+    }
+
+    fn make_targets(&mut self, gpu: &Gpu) {
+        let size = self.output_size;
         self.targets = Targets::new(gpu, self.quality.drawn_size(size));
         let t = &self.targets;
         self.forest.resize(gpu, t);
@@ -227,11 +275,18 @@ impl Renderer {
         }
         {
             let mut pass = opaque_pass(&mut encoder, t, true);
-            self.forest.draw(g, &self.shadow, &mut pass);
             if probe.is_some() {
+                // Nearer and further plants are told apart, at the price of an extra pass.
+                self.forest.draw_meshes(g, &self.shadow, &mut pass);
                 drop(pass);
-                Probe::gpu(&mut probe, gpu, &mut encoder, "plants");
+                Probe::gpu(&mut probe, gpu, &mut encoder, "near plants");
                 pass = opaque_pass(&mut encoder, t, false);
+                self.forest.draw_far(g, &self.shadow, &mut pass);
+                drop(pass);
+                Probe::gpu(&mut probe, gpu, &mut encoder, "far plants");
+                pass = opaque_pass(&mut encoder, t, false);
+            } else {
+                self.forest.draw(g, &self.shadow, &mut pass);
             }
             self.terrain.draw(g, &self.shadow, &mut pass);
             self.lander.draw(&self.shadow, g, &mut pass);
@@ -249,8 +304,7 @@ impl Renderer {
         self.light.draw(g, t, &self.shadow, &mut encoder);
         self.life.draw_drift(g, t, &self.shadow, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "mist");
-        self.post.draw(gpu, g, &mut encoder, output);
-        Probe::gpu(&mut probe, gpu, &mut encoder, "post");
+        self.post.draw(gpu, g, &mut encoder, output, |e, part| Probe::gpu(&mut probe, gpu, e, part));
         self.probe = probe;
         gpu.queue.submit([encoder.finish()]).expect("something was handed in")
     }

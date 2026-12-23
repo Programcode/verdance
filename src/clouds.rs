@@ -22,7 +22,7 @@ const GLOBE: u32 = 1024;
 const SITE_MAP: u32 = 2048;
 /// Half width of the fine weather map around the landmark.
 const SITE_REACH: f64 = 560_000.0;
-const SHADE: u32 = 384;
+const SHADE: u32 = 256;
 const LEVELS: usize = 3;
 const BLUE: u32 = 64;
 
@@ -321,6 +321,11 @@ impl Clouds {
         self.age = 0;
     }
 
+    /// Forget earlier frames, after a cut.
+    pub fn start_over(&mut self) {
+        self.age = 0;
+    }
+
     pub fn set_quality(&mut self, gpu: &Gpu, targets: &Targets, quality: Quality) {
         if quality != self.quality {
             self.quality = quality;
@@ -372,11 +377,11 @@ impl Clouds {
         let b = forward.dot(view.eye);
         let disc = b * b - (view.eye.length_squared() - PLANET_RADIUS * PLANET_RADIUS);
         let ahead = if b < 0.0 && disc > 0.0 { -b - disc.sqrt() } else { (2.0 * PLANET_RADIUS * height.max(1.0)).sqrt() };
-        // Clouds drift slowly, so in play each frame redraws one level and the others stay where they were.
+        // Clouds drift slowly, so in play every other frame redraws one level and the others stay where they were.
         let all = !reuse || self.shade_sun.dot(sun) < 1.0 - 1e-9;
         self.shade_sun = sun;
         let levels: [ShadeLevel; LEVELS] = std::array::from_fn(|i| {
-            let draw = all || self.age as usize % LEVELS == i;
+            let draw = all || self.age as usize % (LEVELS * 2) == i * 2 + 1;
             if draw {
                 let half = finest * 4f64.powi(i as i32);
                 let focus = view.eye + forward * ahead.min(half * 0.6 + height * 1.5);
@@ -397,6 +402,9 @@ impl Clouds {
         shade.extend(levels.iter().map(|l| l.center));
         gpu.queue.write_buffer(&self.shade.uniform, 0, bytemuck::cast_slice(&shade));
 
+        if levels.iter().all(|l| l.center.w < 0.5) {
+            return;
+        }
         let mut pass = begin(encoder, "cloud shade");
         pass.set_pipeline(&self.shade_pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);

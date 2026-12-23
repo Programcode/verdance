@@ -433,9 +433,20 @@ fn fs_far(in: FarOut) -> @location(0) vec4f {
     return shade(Surface(tinted(albedo, in.tint.rgb), n, 0.75, detail.w * 0.35, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit);
 }
 
+// In a shadow the nearest view alone is close enough.
 @fragment
 fn fs_far_depth(in: FarOut) {
-    let alpha = far_sample(in).albedo.a;
+    var uv = in.uv_a;
+    var id = in.views.x;
+    if in.weights.y > max(in.weights.x, in.weights.z) {
+        uv = in.uv_b;
+        id = in.views.y;
+    } else if in.weights.z > in.weights.x {
+        uv = in.uv_c;
+        id = in.views.z;
+    }
+    let at = (vec2f(f32(id % 8u), f32(id / 8u)) + clamp(uv, vec2f(0.004), vec2f(0.996))) / VIEWS;
+    let alpha = textureSampleGrad(far_albedo, far_sampler, at, in.layer_fade.x, dpdx(in.uv_a) / VIEWS, dpdy(in.uv_a) / VIEWS).a;
     if alpha < 0.45 || faded(in.layer_fade.y, in.clip.xy) {
         discard;
     }

@@ -158,6 +158,9 @@ pub struct Forest {
     texture_bytes: u64,
     /// Multiplies the distance at which plants swap to simpler meshes.
     pub detail: f32,
+    /// Use every pipeline once without drawing any plant. The first use can take most of a second,
+    /// which must not happen on the way down.
+    pub warming: bool,
 }
 
 impl Forest {
@@ -309,6 +312,7 @@ impl Forest {
             bin_step,
             texture_bytes,
             detail: 1.6,
+            warming: false,
         }
     }
 
@@ -385,27 +389,57 @@ impl Forest {
         self.draw_view(&self.shadows[cascade.index], &self.casters, pass);
     }
 
+    /// Meshes only, then far trees only: what `draw` does in one go, for timing.
+    pub fn draw_meshes(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(0, &globals.bind_group, &[]);
+        pass.set_bind_group(1, &shadow.bind_group, &[]);
+        self.draw_parts(&self.main, &self.pipelines, pass, true, false);
+    }
+
+    pub fn draw_far(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(0, &globals.bind_group, &[]);
+        pass.set_bind_group(1, &shadow.bind_group, &[]);
+        self.draw_parts(&self.main, &self.pipelines, pass, false, true);
+    }
+
     fn draw_view(&self, v: &Viewpoint, p: &Pipelines, pass: &mut wgpu::RenderPass<'_>) {
-        if v.pages.is_empty() {
+        self.draw_parts(v, p, pass, true, true);
+    }
+
+    fn draw_parts(&self, v: &Viewpoint, p: &Pipelines, pass: &mut wgpu::RenderPass<'_>, meshes: bool, far: bool) {
+        if v.pages.is_empty() && !self.warming {
             return;
         }
         pass.set_bind_group(3, &self.textures, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        // Solid parts first: trunks and rocks hide a lot of leaves.
-        for (kind, pipeline) in [&p.solid, &p.leaf].into_iter().enumerate() {
-            pass.set_pipeline(pipeline);
-            for bin in 1..self.bins {
-                let draw = bin as usize * 2 + kind;
-                if self.args[draw].index_count > 0 {
-                    pass.set_bind_group(2, &v.draw, &[bin * self.bin_step]);
-                    pass.draw_indexed_indirect(&v.draws, (draw * size_of::<DrawArgs>()) as u64);
+        if meshes {
+            // Solid parts first: trunks and rocks hide a lot of leaves.
+            for (kind, pipeline) in [&p.solid, &p.leaf].into_iter().enumerate() {
+                pass.set_pipeline(pipeline);
+                if self.warming {
+                    pass.set_bind_group(2, &v.draw, &[0]);
+                    pass.draw_indexed(0..3, 0, 0..1);
+                    continue;
+                }
+                for bin in 1..self.bins {
+                    let draw = bin as usize * 2 + kind;
+                    if self.args[draw].index_count > 0 {
+                        pass.set_bind_group(2, &v.draw, &[bin * self.bin_step]);
+                        pass.draw_indexed_indirect(&v.draws, (draw * size_of::<DrawArgs>()) as u64);
+                    }
                 }
             }
         }
-        pass.set_pipeline(&p.far);
-        pass.set_bind_group(2, &v.draw, &[0]);
-        pass.draw_indirect(&v.draws, 0);
+        if far {
+            pass.set_pipeline(&p.far);
+            pass.set_bind_group(2, &v.draw, &[0]);
+            if self.warming {
+                pass.draw(0..6, 0..1);
+            } else {
+                pass.draw_indirect(&v.draws, 0);
+            }
+        }
     }
 
     /// Print what grows around `dir`, per hectare and layer. For tuning.
@@ -758,7 +792,9 @@ impl Viewpoint {
         stream.visible_pages(eye, &uniform.planes, &mut self.pages);
         uniform.chunks = self.pages.len() as u32;
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        gpu.queue.write_buffer(&self.chunks, 0, bytemuck::cast_slice(&self.pages));
+        // One empty page rather than none, so the first plants to come into view find warm pipelines.
+        let pages: &[[u32; 2]] = if self.pages.is_empty() { &[[0; 2]] } else { &self.pages };
+        gpu.queue.write_buffer(&self.chunks, 0, bytemuck::cast_slice(pages));
         gpu.queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(args));
         encoder.clear_buffer(&self.counts, 0, None);
     }
@@ -767,10 +803,10 @@ impl Viewpoint {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("forest cull"), timestamp_writes: None });
         pass.set_bind_group(1, &self.cull, &[]);
         pass.set_pipeline(&cull.count);
-        pass.dispatch_workgroups(self.pages.len() as u32, 1, 1);
+        pass.dispatch_workgroups(self.pages.len().max(1) as u32, 1, 1);
         pass.set_pipeline(&cull.offsets);
         pass.dispatch_workgroups(1, 1, 1);
         pass.set_pipeline(&cull.list);
-        pass.dispatch_workgroups(self.pages.len() as u32, 1, 1);
+        pass.dispatch_workgroups(self.pages.len().max(1) as u32, 1, 1);
     }
 }

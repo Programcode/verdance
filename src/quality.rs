@@ -65,3 +65,68 @@ impl Quality {
         }
     }
 }
+
+/// Lowers the drawn resolution when frames come too late, such as once a fanless laptop is warm,
+/// and raises it again when there is time to spare. It thinks in seconds, so nothing pumps.
+pub struct Governor {
+    pub scale: f32,
+    best: f32,
+    /// Frame time averaged over about a second, milliseconds.
+    average: f32,
+    /// Seconds spent too slow, or with time to spare if negative.
+    strain: f32,
+}
+
+impl Governor {
+    const LOWEST: f32 = 0.5;
+    const STEP: f32 = 0.9;
+    /// Slower than this is under 30 frames a second.
+    const SLOW: f32 = 34.5;
+    const EASY: f32 = 22.0;
+
+    pub fn new(quality: &Quality) -> Self {
+        Self { scale: quality.render_scale, best: quality.render_scale, average: 25.0, strain: 0.0 }
+    }
+
+    /// Take in how long the last frame took. True when `scale` has changed.
+    pub fn frame(&mut self, seconds: f32) -> bool {
+        // A single hitch is loading, not a slow graphics card.
+        let ms = (seconds * 1e3).min(80.0);
+        self.average += (ms - self.average) * seconds.min(0.2);
+        self.strain = if self.average > Self::SLOW {
+            self.strain.max(0.0) + seconds
+        } else if self.average < Self::EASY {
+            self.strain.min(0.0) - seconds
+        } else {
+            0.0
+        };
+        let wanted = if self.strain > 1.0 {
+            (self.scale * Self::STEP).max(Self::LOWEST)
+        } else if self.strain < -15.0 {
+            (self.scale / Self::STEP).min(self.best)
+        } else {
+            return false;
+        };
+        self.strain = 0.0;
+        self.average = 25.0;
+        std::mem::replace(&mut self.scale, wanted) != wanted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A laptop that slows down gets a smaller picture until it keeps up, and settles there.
+    #[test]
+    fn a_warm_laptop_settles_at_a_scale_it_can_hold() {
+        let mut g = Governor::new(&Quality::LAPTOP);
+        let mut changes = 0;
+        for _ in 0..3000 {
+            // Forty milliseconds at full size, most of it for pixels.
+            let ms = 8.0 + 32.0 * (g.scale / 0.75).powi(2);
+            changes += g.frame(ms * 1e-3) as u32;
+        }
+        assert!(g.scale < 0.75 && changes <= 3, "{} after {changes} changes", g.scale);
+    }
+}

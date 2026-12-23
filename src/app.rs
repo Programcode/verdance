@@ -19,7 +19,7 @@ use crate::hud::Hud;
 use crate::input::Input;
 use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
-use crate::quality::Quality;
+use crate::quality::{Governor, Quality};
 use crate::renderer::Renderer;
 use crate::moon_trip::MoonTrip;
 use crate::trip::{Script, Sun, Trip};
@@ -34,6 +34,7 @@ struct Screen {
     hud: Hud,
     opening: Opening,
     last: Instant,
+    governor: Governor,
 }
 
 /// Everything that takes a while to make. Built on its own thread.
@@ -188,6 +189,9 @@ impl App {
 
         if self.settled {
             self.time += dt;
+            if s.governor.frame(whole as f32) {
+                world.renderer.set_scale(&s.gpu, s.governor.scale);
+            }
         }
         let view = if let (Some(tour), Some(trip)) = (&mut self.tour, &world.script) {
             // The first moments are start-up, not flying.
@@ -304,7 +308,8 @@ impl ApplicationHandler for App {
         self.loading = Some(receive);
         let hud = Hud::new(&gpu, config.format);
         let opening = Opening::new(&gpu, config.format);
-        self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now() });
+        let governor = Governor::new(&Quality::chosen(&gpu));
+        self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now(), governor });
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
