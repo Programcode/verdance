@@ -131,6 +131,17 @@ impl Planet {
         self.ground(dir, min_wavelength).height
     }
 
+    /// Metres to shift drawn ground sideways, so that the horn of the ridge can hang over. Zero everywhere else.
+    /// Draw at `dir * (PLANET_RADIUS + height) + overhang(dir, height)`.
+    pub fn overhang(&self, dir: DVec3, height: f64) -> DVec3 {
+        if height < 2_000.0 || dir.dot(self.site.landmark) < 0.999_999_9 {
+            return DVec3::ZERO;
+        }
+        let (x, y) = self.local.to_local(dir);
+        let c = site::curl(DVec2::new(x, y), height - site::FLOOR);
+        self.local.east * c.x + self.local.north * c.y
+    }
+
     fn ground(&self, dir: DVec3, min_wavelength: f64) -> Ground {
         let p = dir * PLANET_RADIUS;
         let (mut x, mut y) = (f64::MAX, f64::MAX);

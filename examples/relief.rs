@@ -172,6 +172,48 @@ fn speed(planet: &Planet) {
     time("clearing, all detail", site.landing, 100.0, 0.0);
 }
 
+/// The ridge alone in black, 200 pixels wide and three times as large beneath, overhang included.
+fn silhouette(planet: &Planet, path: &str, eye: DVec3, look: DVec3, fov: f64) {
+    let site = planet.site();
+    let (e, no, up) = east_north_up(site.valley);
+    let ahead = (look - eye).normalize();
+    let right = ahead.cross(eye.normalize()).normalize();
+    let above = right.cross(ahead);
+    let n = 2000usize;
+    let cell = 19.0;
+    let points: Vec<Option<DVec3>> = (0..n * n)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = ((i % n) as f64 - n as f64 / 2.0, (i / n) as f64 - n as f64 / 2.0);
+            let dir = (up * R + e * (x * cell) + no * (y * cell)).normalize();
+            let s = planet.surface(dir, 40.0);
+            let h = s.height;
+            (s.rock > 0.3 && x.hypot(y) * cell < 21_000.0).then(|| dir * (R + h) + planet.overhang(dir, h) - eye)
+        })
+        .collect();
+    let (w, h) = (600usize, 400usize);
+    let mut px = vec![Vec3::splat(3.0); w * h];
+    let f = w as f64 * 0.5 / (fov * 0.5).tan();
+    let mut dot = |q: DVec3| {
+        let z = q.dot(ahead);
+        let (x, y) = (w as f64 * 0.5 + q.dot(right) / z * f, h as f64 * 0.5 - q.dot(above) / z * f);
+        if z > 0.0 && x >= 0.0 && y >= 0.0 && x < w as f64 && y < h as f64 {
+            px[y as usize * w + x as usize] = Vec3::ZERO;
+        }
+    };
+    for i in 0..n * (n - 1) - 1 {
+        let Some(a) = points[i] else { continue };
+        for j in [i + 1, i + n] {
+            let Some(b) = points[j] else { continue };
+            let steps = ((b - a).length() / 7.0).ceil() as usize;
+            for s in 0..steps {
+                dot(a.lerp(b, s as f64 / steps as f64));
+            }
+        }
+    }
+    save(path, w, h, &px);
+}
+
 /// What stands above the horizon around the clearing, and the ground between it and the summit.
 fn profile(planet: &Planet) {
     let site = planet.site();
@@ -224,6 +266,22 @@ fn main() {
     }
     if wanted("profile") {
         profile(&planet);
+    }
+    if wanted("silhouettes") {
+        let to = (site.landmark - site.landing * site.landmark.dot(site.landing)).normalize();
+        let place = |back: f64, side: f64, h: f64| {
+            let d = (site.landing - to * (back / R) + to.cross(site.landing) * (side / R)).normalize();
+            d * (R + 390.0 + h)
+        };
+        let aim = |h: f64| site.landmark * (R + 390.0 + h);
+        // The trip's own cameras at the break in the cloud, on approach and in the clearing.
+        for (name, eye, look, fov) in [
+            ("orbit", place(230_000.0, -42_000.0, 165_000.0), site.valley * (R + 800.0), 0.17),
+            ("approach", place(13_000.0, -1_900.0, 5_200.0), aim(900.0), 1.35),
+            ("clearing", place(0.0, 0.0, 1.7), aim(1_700.0), 1.5),
+        ] {
+            silhouette(&planet, &format!("{out}/shape-{name}.png"), eye, look, fov);
+        }
     }
     let n = 900;
     let maps = [
