@@ -14,6 +14,11 @@ struct CloudField {
     steps: vec4u,
     // Which of those pixels is traced this frame. z: 1 when last frame can be reused. w: size of a cloud pixel in radians
     pick: vec4f,
+    // xy: how far this frame's cloud pixels are shifted, so that averaged stills lose their grid
+    shift: vec4f,
+    // The way high cloud is drawn out, and the eye inside its stretched noise
+    wind: vec4f,
+    high: vec4f,
 };
 @group(1) @binding(0) var<uniform> field: CloudField;
 @group(1) @binding(1) var weather_globe: texture_cube<f32>;
@@ -25,8 +30,8 @@ struct CloudField {
 @group(1) @binding(9) var smooth_edge: sampler;
 
 const CLOUD_BASE: f32 = 1450.0;
-const CLOUD_TOP: f32 = 9500.0;
-const HIGH_CLOUD: f32 = 10800.0;
+const CLOUD_TOP: f32 = 12600.0;
+const HIGH_CLOUD: f32 = 13600.0;
 // Light lost per metre in the thickest cloud.
 const THICKNESS: f32 = 0.045;
 
@@ -74,7 +79,7 @@ fn layer_of(w: vec4f) -> Layer {
     let base = CLOUD_BASE + 250.0 * w.a;
     let heaped = smoothstep(0.1, 0.65, w.g);
     let tower = smoothstep(0.62, 1.0, w.g);
-    return Layer(base, base + mix(550.0, 2500.0, heaped) + tower * 4600.0);
+    return Layer(base, base + mix(550.0, 2500.0, heaped) + tower * 4600.0 + smoothstep(0.86, 1.0, w.g) * 3600.0);
 }
 
 // Cover at a height: flat below, rounding off towards the top. 0 means certainly empty.
@@ -99,7 +104,8 @@ fn body(p: vec3f, w: vec4f, cover: f32, blur: f32) -> f32 {
     var n = clamp(a.r * 0.55 + b.r * 0.45 + (a.g - 0.5) * 0.12, 0.0, 1.0);
     // Sheets are gentler than heaps.
     n = mix(0.5 + (n - 0.5) * 0.55, n, smoothstep(0.15, 0.55, w.g));
-    let sharp = clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0);
+    // Thin and thick pockets, felt when flying through.
+    let sharp = clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0) * mix(0.18, 1.0, smoothstep(0.25, 0.75, a.b * 0.6 + b.b * 0.4));
     // Too far to see single clouds: thin the layer until it hides as much as they would.
     let merged = smoothstep(0.7, 2.6, log2(max(blur, 1.0) / 450.0));
     if merged <= 0.0 { return sharp; }

@@ -68,12 +68,15 @@ fn high_cloud(ray: vec3f, limit: f32) -> vec2f {
     let p = ray * t;
     let w = weather_at(p);
     if w.b < 0.03 { return vec2f(0.0); }
-    let blur = t * field.pick.w;
-    let lod = max(log2(blur * field.big.w * 0.35 * 128.0), 0.0);
-    let n = textureSampleLevel(big_noise, tiled, field.broad.xyz + p * field.broad.w, lod).a;
-    let m = textureSampleLevel(fine_noise, tiled, field.big.xyz + p * field.big.w * 0.7, max(log2(blur * field.big.w * 45.0), 0.0)).g;
+    // Squeezing the noise's coordinates along the wind draws it out into streaks.
+    let along = field.wind.xyz;
+    let q = (p - along * dot(p, along) * field.wind.w) * field.high.w;
+    let lod = max(log2(t * field.pick.w * field.high.w * 128.0), 0.0);
+    let bend = textureSampleLevel(big_noise, tiled, field.high.xyz + q, lod);
+    let n = bend.a;
+    let m = textureSampleLevel(fine_noise, tiled, field.high.xyz * 3.0 + q * 3.0 + bend.arg * 0.16, max(lod + 0.6, 0.0)).a;
     let fade = smoothstep(0.0, 900.0, abs(frame.eye_height - HIGH_CLOUD)) * smoothstep(0.0, 1500.0, t);
-    let thin = clamp(w.b * 1.3 - 0.22 + (n - 0.5) * 0.7 * w.b + (m - 0.6) * 0.45, 0.0, 1.0);
+    let thin = clamp(w.b * 1.3 - 0.2 + (n - 0.5) * 0.7 + (m - 0.5) * 0.55, 0.0, 1.0);
     let slant = 1.0 / max(abs(dot(ray, up_at(p))), 0.12);
     return vec2f(t, (1.0 - exp(-thin * thin * 0.7 * min(slant, 1.6))) * fade);
 }
@@ -83,10 +86,10 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(light_out);
     if any(id.xy >= size) { return; }
     let scale = f32(field.steps.z);
-    let pixel = (vec2f(id.xy * field.steps.w) + field.pick.xy + 0.5) * scale;
+    let pixel = (vec2f(id.xy * field.steps.w) + field.pick.xy + 0.5 + field.shift.xy) * scale;
     let uv = pixel / frame.size;
     let ray = view_ray(uv);
-    let depth = textureLoad(depth_tex, vec2i(min(pixel, frame.size - 1.0)), 0);
+    let depth = textureLoad(depth_tex, vec2i(clamp(pixel, vec2f(0.0), frame.size - 1.0)), 0);
     var limit = 1e9;
     if depth > 0.0 { limit = length(position_at(uv, depth)); }
     let ground = cross_height(ray, 0.0);

@@ -20,11 +20,11 @@ fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
     let rr = dot(off, off);
     let top = frame.planet_radius + CLOUD_TOP;
     let base = frame.planet_radius + CLOUD_BASE;
-    var out = vec4f(0.0, 9.5, 1.4, 0.0);
+    var out = vec4f(0.0, 12.0, 1.4, 0.0);
     if rr < top * top {
         let start = sqrt(top * top - rr);
         let end = sqrt(max(base * base - rr, 0.0));
-        let count = 26;
+        let count = 32;
         let dt = (start - end) / f32(count);
         let jitter = fract(52.9829189 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715))));
         let blur = max(l.center.z * 2.0 / size.x, 60.0);
