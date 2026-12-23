@@ -65,9 +65,9 @@ pub struct Planet {
     valley: Patch,
     /// Hardness of the rock in the valley, 0 soil to 1 cliff.
     hard: grid::Square,
-    /// Belts of wet ground along streams, 0 to 1.
-    country_damp: grid::Square,
-    valley_damp: grid::Square,
+    /// How dry the ground is, around 0.
+    country_dry: grid::Square,
+    valley_dry: grid::Square,
 }
 
 /// Local axes at a direction: east, north, up.
@@ -102,8 +102,8 @@ impl Planet {
         let country = Patch::new(region::COUNTRY_N, region::COUNTRY_CELL, grids.country, &rivers);
         let valley = Patch::new(region::VALLEY_N, region::VALLEY_CELL, grids.valley, &rivers);
         let hard = region::hardness(seed);
-        let country_damp = grid::Square::new(region::COUNTRY_N, region::COUNTRY_CELL, grids.country_damp, 6);
-        let valley_damp = grid::Square::new(region::VALLEY_N, region::VALLEY_CELL, grids.valley_damp, 6);
+        let country_dry = grid::Square::new(region::COUNTRY_N, region::COUNTRY_CELL, grids.country_dry, 6);
+        let valley_dry = grid::Square::new(region::VALLEY_N, region::VALLEY_CELL, grids.valley_dry, 6);
 
         // The clearing sits on the first bend with the summit straight across the water.
         let near = DVec2::new(150.0, 5_790.0);
@@ -131,7 +131,7 @@ impl Planet {
             landing: local.to_dir(landing.x, landing.y),
             valley: local.to_dir(800.0, 2_500.0),
         };
-        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_damp, valley_damp }
+        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry }
     }
 
     pub fn site(&self) -> &Site {
@@ -403,44 +403,28 @@ impl Planet {
         (top, slope)
     }
 
-    /// How far rain falls short here, 0 to 1. Broad dry belts, driest on high ground, and never beside a stream.
-    /// Then how much of that trees feel: the forest around the clearing only turns paler, and further out it opens.
-    fn drought(&self, dir: DVec3, p: DVec3, height: f64, min_wavelength: f64) -> (f32, f32) {
-        let mut short = noise::fbm(p, 46_000.0, if min_wavelength < 2_000.0 { 5 } else { 3 }, 0.55, self.seed + 170);
+    /// How far rain falls short here, 0 to 1. Then how much of that trees feel: the forest around the clearing only turns
+    /// paler, and further out it opens.
+    fn drought(&self, dir: DVec3, p: DVec3, min_wavelength: f64) -> (f32, f32) {
+        let (mut short, mut near, mut pale) = (0.0, 1.0, 1.0);
         let mut home = 0.0;
-        let (mut near, mut pale) = (1.0, 1.0);
         if self.local.faces(dir) {
             let (x, y) = self.local.to_local(dir);
-            let country = self.country.weight(x, y);
-            if country > 0.0 {
+            home = self.country.weight(x, y);
+            if home > 0.0 {
                 let away = (DVec2::new(x, y) - self.landing).length();
                 (near, pale) = (smoothstep(5_500.0, 15_000.0, away), smoothstep(2_000.0, 6_000.0, away));
                 if pale == 0.0 {
                     return (0.0, 0.0);
                 }
+                let of = |grid: &grid::Square| grid.sample(x, y, grid::level_for(grid.cell, min_wavelength, grid.levels.len())).0 as f64;
                 let valley = self.valley.weight(x, y);
-                home = country;
-                // Water on flat ground runs straight from cell to cell. Bend that.
-                let bend = |wave: f64, k: u32| {
-                    let (a, b) = noise::simplex(p / wave, self.seed + k);
-                    (x + wave * 0.09 * a as f64, y + wave * 0.05 * b.x.clamp(-2.0, 2.0) as f64)
-                };
-                let level = |cell| grid::level_for(cell, min_wavelength, 6).min(5);
-                let mut damp = 0.0;
-                if valley < 1.0 {
-                    let (x, y) = bend(7_000.0, 171);
-                    damp += self.country_damp.sample(x, y, level(region::COUNTRY_CELL)).0 as f64 * (1.0 - valley);
-                }
-                if valley > 0.0 {
-                    let (x, y) = bend(900.0, 172);
-                    damp += self.valley_damp.sample(x, y, level(region::VALLEY_CELL)).0 as f64 * valley;
-                }
-                let around = self.country.height.sample(x, y, 4).0 as f64;
-                short += country * (((height - around) / 260.0).clamp(-0.6, 0.6) - 1.3 * damp);
+                short = home * (if valley < 1.0 { of(&self.country_dry) * (1.0 - valley) } else { 0.0 } + if valley > 0.0 { of(&self.valley_dry) * valley } else { 0.0 });
             }
         }
-        // Away from home the belts are as wide as countries.
-        short += 0.10 + 0.75 * (if home > 0.0 { home * at(p, 190_000.0, self.seed + 169) } else { 0.0 } + if home < 1.0 { (1.0 - home) * noise::fbm(p, 1.3e6, 3, 0.5, self.seed + 173) * 1.6 } else { 0.0 });
+        if home < 1.0 {
+            short += (1.0 - home) * region::climate(p, self.seed);
+        }
         let short = smoothstep(-0.25, 0.65, short);
         ((short * pale) as f32, (short * near) as f32)
     }
@@ -456,7 +440,7 @@ impl Planet {
         let lat = dir.y.abs();
         let warmth = 29.0 - 44.0 * (lat * lat) as f32 - 6.3e-3 * h.max(0.0) as f32 + 2.0 * patch;
         let climate = self.globe.rain.sample(dir, 0) + 0.08 * patch;
-        let (pale, dry) = self.drought(dir, p, h, min_wavelength);
+        let (pale, dry) = self.drought(dir, p, min_wavelength);
         let rain = climate - 0.62 * dry * smooth(0.1, 0.5, climate);
         let wet_bank = smooth(60.0, 2.0, g.bank);
         let moisture = (rain.min(climate - 0.30 * pale) + 0.35 * wet_bank - 0.18 * g.slope.min(1.5)).clamp(0.0, 1.0);
