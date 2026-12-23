@@ -320,7 +320,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     let mossy = mix(vec3f(0.34, 0.27, 0.42), vec3f(0.62, 0.48, 0.50), saturate(broad + tuft));
     // Seen along the light, leaves hide their own shadows.
     let leafy = mix(vec3f(0.95, 1.10, 1.05), vec3f(2.05, 1.75, 1.15), broad)
-        * (0.75 + 0.5 * pow(saturate(dot(v, frame.sun_dir) * 0.5 + 0.5), 3.0));
+        * (0.75 + 0.5 * pow(saturate(dot(v, frame.sun_dir) * 0.5 + 0.5), 3.0))
+        // From high up only the sunlit tops are left to see.
+        * mix(1.0, 2.4, smoothstep(12000.0, 90000.0, dist));
     var layers = array<Layer, 12>(
         Layer(SOIL, 2.0, 1.0, false, plain),
         Layer(LITTER, 2.0, litter, false, plain),
