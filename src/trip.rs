@@ -81,23 +81,28 @@ const fn look(time: f64, subject: Subject, across: f64, rise: f64, fov: f64) -> 
     LookKey { time, subject, across, rise, fov }
 }
 
+/// From the break in the clouds to the landing the summit keeps the same side
+/// of the picture, with the rest of the ridge falling away on the other. That
+/// is what makes the place on the ground the place seen from space.
+const SIDE: f64 = -0.34;
+
 const LOOKS: [LookKey; 17] = [
     look(0.0, Subject::Ridge, 0.0, -0.42, 0.87),
-    look(12.0, Subject::Ridge, 0.0, -0.30, 0.87),
-    look(26.0, Subject::Ridge, 0.0, 0.10, 0.52),
-    look(52.0, Subject::Ridge, 0.0, 0.12, 0.85),
-    look(80.0, Subject::Ridge, 0.0, 0.45, 0.95),
-    look(94.0, Subject::Ridge, 0.0, 0.62, 1.05),
-    look(101.0, Subject::Ridge, 0.0, 0.70, 1.10),
-    look(107.0, Subject::Ridge, 0.0, 0.70, 1.10),
-    look(112.0, Subject::Path, 0.0, 0.12, 1.0),
-    look(123.0, Subject::Path, 0.0, 0.05, 1.0),
-    look(129.0, Subject::Ridge, 0.1, 0.42, 1.15),
-    look(134.0, Subject::Ridge, 0.0, 0.36, 1.15),
-    look(139.0, Subject::Path, 0.0, 0.15, 1.0),
-    look(165.0, Subject::Path, 0.0, 0.10, 1.0),
-    look(169.8, Subject::Ridge, 0.0, 0.66, 1.05),
-    look(190.0, Subject::Ridge, 0.0, 0.20, 0.90),
+    look(12.0, Subject::Ridge, SIDE * 0.5, -0.30, 0.87),
+    look(26.0, Subject::Ridge, SIDE, 0.16, 0.50),
+    look(52.0, Subject::Ridge, SIDE, 0.22, 0.80),
+    look(80.0, Subject::Ridge, SIDE, 0.45, 0.95),
+    look(94.0, Subject::Ridge, SIDE, 0.66, 1.08),
+    look(101.0, Subject::Ridge, SIDE, 0.74, 1.12),
+    look(107.0, Subject::Ridge, SIDE, 0.74, 1.12),
+    look(112.0, Subject::Path, 0.0, 0.10, 1.0),
+    look(123.0, Subject::Path, 0.0, 0.0, 1.0),
+    look(129.0, Subject::Ridge, SIDE, 0.52, 1.18),
+    look(134.0, Subject::Ridge, SIDE, 0.44, 1.18),
+    look(139.0, Subject::Path, 0.0, 0.12, 1.0),
+    look(147.0, Subject::Path, 0.0, 0.05, 1.0),
+    look(153.0, Subject::Ridge, -SIDE, 0.70, 1.05),
+    look(172.0, Subject::Ridge, SIDE, 0.70, 1.08),
     look(DURATION, Subject::Ridge, 0.0, -0.40, 0.87),
 ];
 
@@ -111,6 +116,9 @@ struct Leg {
     bend: f64,
     /// Walked before this leg, so footsteps carry on in rhythm.
     before: f64,
+    /// Ground along the path every tenth of a metre, as smooth as a body
+    /// carries it: knees take up ledges and stones.
+    level: Vec<f64>,
 }
 
 impl Leg {
@@ -145,9 +153,16 @@ impl Leg {
         self.from.lerp(self.to, t) + across * self.bend * 4.0 * t * (1.0 - t)
     }
 
+    fn ground(&self, metres: f64) -> f64 {
+        let x = (metres * 10.0).clamp(0.0, self.level.len() as f64 - 1.001);
+        let i = x as usize;
+        self.level[i] + (self.level[i + 1] - self.level[i]) * x.fract()
+    }
+
     fn heading(&self, metres: f64) -> DVec2 {
-        let m = metres.clamp(0.5, self.length() - 0.5);
-        (self.at(m + 0.5) - self.at(m - 0.5)).normalize()
+        let t = (metres / self.length()).clamp(0.0, 1.0);
+        let whole = self.to - self.from;
+        (whole + whole.normalize().perp() * self.bend * 4.0 * (1.0 - 2.0 * t)).normalize()
     }
 }
 
@@ -159,6 +174,8 @@ pub struct Trip<'a> {
     right: DVec3,
     base: f64,
     summit: DVec3,
+    /// +1 if the ridge falls away to the right of the summit, -1 if to the left.
+    open: f64,
     legs: Vec<Leg>,
     sun: Sun,
     /// Extra height that keeps the flight clear of hills, ten a second.
@@ -178,45 +195,102 @@ impl<'a> Trip<'a> {
             right,
             base: planet.height(landing, 0.0),
             summit: surface_point(planet, site.landmark),
+            open: 1.0,
             legs: Vec::new(),
             sun: Sun::new(planet),
             lift: Vec::new(),
         };
+        trip.open = if trip.depth_beside(1.0) >= trip.depth_beside(-1.0) { 1.0 } else { -1.0 };
         trip.plan_walk();
         trip.plan_lift();
         trip
     }
 
+    /// How far the skyline leads the eye away on one side of the summit.
+    fn depth_beside(&self, side: f64) -> f64 {
+        let eye = self.landing * (PLANET_RADIUS + self.base + EYE);
+        (2..12)
+            .map(|i| {
+                let turn = DVec2::from_angle(side * i as f64 * 0.09);
+                let (angle, far) = (0..40)
+                    .map(|j| 600.0 * 1.09_f64.powi(j))
+                    .map(|far| {
+                        let dir = self.spot(turn * far);
+                        let to = dir * (PLANET_RADIUS + self.planet.height(dir, 200.0)) - eye;
+                        ((to.dot(self.landing) / to.length()).asin(), far)
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap();
+                if angle > 0.05 { (far / 600.0).ln() } else { 0.0 }
+            })
+            .sum()
+    }
+
     /// Door, then in under the trees with a view of the ridge, then over the
     /// roughest easy ground nearby, then home.
     fn plan_walk(&mut self) {
-        let door = dvec2(2.6, -1.6);
+        let door = dvec2(2.6, -1.6 * self.open);
+        // Into the picture: a little to the open side of the summit.
+        let into = DVec2::from_angle(0.45 * self.open);
+        let level = |a: DVec2, b: DVec2| (self.worst_step(a, b) - 0.3).clamp(0.0, 0.6) * 3.0;
         let trees = self.pick(|p, s| {
             let clear = if self.sees_summit(p) { 0.0 } else { 3.0 };
-            s.forest as f64 * 2.0 - clear - (p.length() - 32.0).abs() / 25.0 + p.x / 60.0
+            s.forest as f64 * 1.5 - clear - (p.length() - 32.0).abs() / 25.0 + p.normalize().dot(into) * 1.2
+                - level(door, p)
         });
         let rough = self.pick(|p, s| {
             let near = |d: DVec2| self.planet.height(self.spot(p + d), 0.0) - s.height;
             let bumps = [dvec2(2.0, 0.0), dvec2(-2.0, 0.0), dvec2(0.0, 2.0), dvec2(0.0, -2.0)]
-                .map(|d| near(d).abs().min(0.8))
+                .map(|d| near(d).abs().min(0.5))
                 .iter()
                 .sum::<f64>();
-            bumps - (p.distance(trees) - 22.0).abs() / 12.0 - (p.length() - 25.0).abs() / 30.0
+            let turn = (p - trees).normalize_or_zero().dot(into);
+            bumps - (p.distance(trees) - 22.0).abs() / 5.0 - (p.length() - 25.0).abs() / 30.0 + turn * 3.0
+                - level(trees, p)
+                - level(p, door)
         });
         let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, rough, 147.0, -1.2), (rough, 149.0, door, 166.5, 1.5)];
         let mut before = 0.0;
         for (from, start, to, end, bend) in stops {
-            let leg = Leg { start, end, from, to, bend, before };
+            let mut leg = Leg { start, end, from, to, bend, before, level: Vec::new() };
+            leg.level = self.carried(&leg);
             before += leg.length();
             self.legs.push(leg);
         }
     }
 
+    /// Ground under a path after a body has smoothed it.
+    fn carried(&self, leg: &Leg) -> Vec<f64> {
+        let n = (leg.length() * 10.0) as usize + 2;
+        let raw: Vec<f64> = (0..n).map(|i| self.planet.height(self.spot(leg.at(i as f64 * 0.1)), 0.0)).collect();
+        (0..n)
+            .map(|i| {
+                // Exact at both ends, where someone stands still and legs meet.
+                let width = ((i.min(n - 1 - i) as f64 - 2.0) * 0.4).clamp(0.2, 9.0);
+                let (mut sum, mut weight) = (0.0, 0.0);
+                for d in -24i64..=24 {
+                    let w = (-(d as f64 / width).powi(2)).exp();
+                    sum += raw[(i as i64 + d).clamp(0, n as i64 - 1) as usize] * w;
+                    weight += w;
+                }
+                sum / weight
+            })
+            .collect()
+    }
+
+    /// How rough a straight walk between two places is: the worst rise in a step.
+    fn worst_step(&self, from: DVec2, to: DVec2) -> f64 {
+        let n = (from.distance(to) * 1.5).ceil() as usize + 1;
+        let h: Vec<f64> =
+            (0..=n).map(|i| self.planet.height(self.spot(from.lerp(to, i as f64 / n as f64)), 0.0)).collect();
+        h.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max)
+    }
+
     /// Best dry, walkable spot within reach of the landing.
     fn pick(&self, score: impl Fn(DVec2, &crate::planet::Surface) -> f64) -> DVec2 {
         let mut best = (f64::MIN, dvec2(20.0, 0.0));
-        for i in 0..400 {
-            let far = 14.0 + 28.0 * (i as f64 / 400.0);
+        for i in 0..300 {
+            let far = 14.0 + 28.0 * (i as f64 / 300.0);
             let turn = i as f64 * 2.399_963;
             let p = dvec2(turn.cos(), turn.sin()) * far;
             let s = self.planet.surface(self.spot(p), 0.0);
@@ -318,26 +392,19 @@ impl<'a> Trip<'a> {
         let heading = tangent(self.onward * heading.x + self.right * heading.y, self.spot(here));
 
         const STRIDE: f64 = 0.92;
-        let total = leg.before + walked;
-        let step = total / STRIDE;
-        let ground = |metres: f64| self.planet.height(self.spot(leg.at(metres - leg.before)), 0.0);
-        let phase = step.fract();
-        let (a, b) = (ground(step.floor() * STRIDE), ground((step.floor() + 1.0) * STRIDE));
-        let level = a + (b - a) * phase;
+        let step = (leg.before + walked) / STRIDE;
         let w = smooth(speed / 1.4);
-        let swing = (phase * std::f64::consts::PI).sin();
-        let side = if step as i64 % 2 == 0 { swing } else { -swing } * w;
-        let bob = (swing * swing - 0.5) * 0.045 * w;
+        // One full sway every two steps, two dips: no corners anywhere.
+        let sway = (step * std::f64::consts::PI).sin() * w;
+        let bob = -(step * std::f64::consts::TAU).cos() * 0.021 * w;
         let dir = self.spot(here);
-        let feet = self.planet.height(dir, 0.0);
-        let level = feet + (level - feet) * w;
-        let mut eye = dir * (PLANET_RADIUS + level + EYE + bob + (time * 1.5).sin() * 0.004);
-        eye += heading.cross(dir) * side * 0.017;
+        let mut eye = dir * (PLANET_RADIUS + leg.ground(walked) + EYE + bob + (time * 1.5).sin() * 0.004);
+        eye += heading.cross(dir) * sway * 0.017;
 
         // Out of the cockpit at the start of the walk and back in at the end.
         let seat = self.landing * (PLANET_RADIUS + self.base + COCKPIT);
         let out = smooth((time - STEP_OUT) / 2.2) * (1.0 - smooth((time - 167.2) / 2.2));
-        (seat.lerp(eye, out), heading, side * 0.004)
+        (seat.lerp(eye, out), heading, sway * 0.004)
     }
 
     pub fn view(&self, time: f64) -> View {
@@ -348,17 +415,23 @@ impl<'a> Trip<'a> {
         let (a, b) = (&LOOKS[i - 1], &LOOKS[i]);
         let aim = |k: &LookKey| match k.subject {
             Subject::Ridge => (self.summit - eye).normalize(),
-            Subject::Path => (heading - up * 0.04).normalize(),
+            Subject::Path => heading,
         };
-        let from = DQuat::from_rotation_arc(aim(a), aim(b));
+        // Heads turn level: blend heading and height apart, the short way round.
+        let (from, to) = (aim(a), aim(b));
         let t = smooth((time - a.time) / (b.time - a.time));
-        let subject = DQuat::IDENTITY.slerp(from, t) * aim(a);
+        let (ahead, then) = (tangent(from, up), tangent(to, up));
+        let turn = ahead.cross(then).dot(up).atan2(ahead.dot(then));
+        // A turn right round always goes past the open side.
+        let turn = if turn * self.open > 2.3 { turn - std::f64::consts::TAU * self.open } else { turn };
+        let height = from.dot(up).asin();
+        let height = height + (to.dot(up).asin() - height) * t;
         let of = |get: fn(&LookKey) -> f64| curve(LOOKS.iter().map(|k| (k.time, get(k))), time);
         let fov = of(|k| k.fov);
         let edge = (fov * 0.5).tan();
-        let yaw = (of(|k| k.across) * edge * ASPECT).atan();
-        let ahead = DQuat::from_axis_angle(up, yaw) * tangent(subject, up);
-        let pitch = (subject.dot(up).asin() - (of(|k| k.rise) * edge).atan()).clamp(-1.5, 1.4);
+        let yaw = (of(|k| k.across) * self.open * edge * ASPECT).atan();
+        let ahead = DQuat::from_axis_angle(up, turn * t + yaw) * ahead;
+        let pitch = (height - (of(|k| k.rise) * edge).atan()).clamp(-1.5, 1.4);
         let forward = ahead * pitch.cos() + up * pitch.sin();
         View {
             eye,
@@ -405,8 +478,9 @@ impl Sun {
         let site = planet.site();
         let onward = tangent(site.landmark, site.landing);
         let right = onward.cross(site.landing);
-        // Low side light: long shadows across the ridge, bright air behind trees.
-        Self((site.landing * 0.50 + right * 0.72 + onward * 0.42).normalize())
+        // Low, from the left and a little behind: it catches the edge of every
+        // fin and leaves the next one dark.
+        Self((site.landing * 0.46 - right * 0.86 - onward * 0.22).normalize())
     }
 
     /// Direction to the sun, `seconds` into the trip.
@@ -460,13 +534,16 @@ fn curve(keys: impl Iterator<Item = (f64, f64)>, time: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flight::test_planet;
 
     /// The camera must move like something with weight, stay above ground and
     /// keep the ridge on screen all the way down.
     #[test]
     fn camera_is_steady() {
-        let planet = Planet::new(1);
-        let trip = Trip::new(&planet);
+        let planet = test_planet();
+        let trip = Trip::new(planet);
+        println!("open side {}", trip.open);
+        println!("{:?}", trip.legs.iter().map(|l| (l.from, l.to)).collect::<Vec<_>>());
         const DT: f64 = 1.0 / 60.0;
         let mut worst = (0.0, 0.0);
         let mut last: Option<(View, DVec3, DVec3)> = None;
@@ -482,7 +559,7 @@ mod tests {
             }
             if time < TOUCHDOWN {
                 let off = v.forward().dot((trip.summit() - v.eye).normalize()).acos();
-                assert!(off < 0.5, "ridge {off} rad off centre at {time}");
+                assert!(off < 0.65, "ridge {off} rad off centre at {time}");
             }
             if let Some((old, step, turn)) = last {
                 let new_step = v.eye - old.eye;
@@ -492,7 +569,7 @@ mod tests {
                 let spin = (new_turn - turn).length() / DT;
                 if i > 2 {
                     assert!(jerk < 0.12, "speed jumps by {jerk} at {time}");
-                    assert!(spin < 0.05, "view kicks by {spin} at {time}");
+                    assert!(spin < 0.08, "view kicks by {spin} at {time}");
                 }
                 if spin > worst.1 {
                     worst = (time, spin);

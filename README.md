@@ -15,3 +15,16 @@ A rough planet draws from orbit to the ground. Expect stand-in art, missing piec
 ## Running it
 
 You need a current stable Rust toolchain. `cargo run --release` opens a window. See [docs/architecture.md](docs/architecture.md) for headless captures and how the engine fits together.
+
+| | Controller | Keyboard and mouse |
+| --- | --- | --- |
+| Look | Right stick | Mouse (click the window first, Escape lets go) |
+| Move | Left stick | W A S D |
+| Fly to the ringed place, or back to orbit when aiming at the sky | Hold A | Hold E or left mouse |
+| Climb, descend | RT, LT | Space, C |
+| Faster | LB or left stick click | Shift |
+| Step out, get in | A | E |
+| Jump | X | Space |
+| Drop the course | B | Q or right mouse |
+
+F11 switches to full screen.

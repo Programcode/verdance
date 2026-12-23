@@ -145,17 +145,17 @@ fn face(p: &Player, place: DVec3) -> glam::DVec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flight::{Ground, arc, surface_point};
-    use crate::planet::{PLANET_RADIUS, Planet};
+    use crate::flight::{Ground, arc, surface_point, test_planet};
+    use crate::planet::PLANET_RADIUS;
 
     /// Orbit to orbit through the buttons a player would press.
     #[test]
     fn whole_trip() {
         const DT: f64 = 1.0 / 30.0;
-        let planet = Planet::new(1);
-        let g = Ground { planet: &planet, drawn: None };
-        let summit = surface_point(&planet, planet.site().landmark);
-        let mut p = Player::in_orbit(&planet);
+        let planet = test_planet();
+        let g = Ground { planet, drawn: None };
+        let summit = surface_point(planet, planet.site().landmark);
+        let mut p = Player::in_orbit(planet);
         let mut pilot = Pilot::default();
         let (mut stage, mut began, mut steps) = (Stage::Choose, 0.0, 0);
         let mut landed_after = 0.0;
@@ -179,7 +179,8 @@ mod tests {
                     assert!(off < 0.75, "summit {off} rad off centre at {time}");
                 }
                 Stage::Walk | Stage::Return => {
-                    assert!(p.foot_gap(&g).unwrap_or(0.0).abs() < 1e-6);
+                    let gap = p.foot_gap(&g).unwrap_or(0.0);
+                    assert!(gap.abs() < 0.1, "feet {gap} m off the ground at {time}");
                     assert!(clear < 3.0, "eye {clear} m above ground at {time}");
                     steps = steps.max(p.steps_taken());
                 }

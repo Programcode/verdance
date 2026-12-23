@@ -903,6 +903,13 @@ fn aim_point(eye: DVec3, landmark: DVec3, up: DVec3) -> DVec3 {
     (ahead * pitch.cos() + up * pitch.sin()).normalize()
 }
 
+/// One planet for all tests: shaping it takes a while.
+#[cfg(test)]
+pub fn test_planet() -> &'static Planet {
+    static PLANET: std::sync::LazyLock<Planet> = std::sync::LazyLock::new(|| Planet::new(1));
+    &PLANET
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,9 +919,9 @@ mod tests {
     /// Full stick into whatever is ahead, from high to low, must never go under.
     #[test]
     fn never_through_the_ground() {
-        let planet = Planet::new(1);
-        let g = Ground { planet: &planet, drawn: None };
-        let mut p = Player::in_orbit(&planet);
+        let planet = test_planet();
+        let g = Ground { planet, drawn: None };
+        let mut p = Player::in_orbit(planet);
         let c = Controls { travel: dvec2(0.0, 1.0), fast: true, ..Default::default() };
         for i in 0..5_000 {
             p.step(&g, &Controls { climb: if i % 900 > 850 { 1.0 } else { 0.0 }, ..c }, DT);

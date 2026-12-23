@@ -55,13 +55,18 @@ All light uses one scale: linear HDR where the sun at the top of the atmosphere 
 ```
 cargo run --release                          fly it
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
-      --shot NAME                            one named camera position (see src/trip.rs)
+      --shot NAME | --all-shots              named camera positions (see src/trip.rs)
+      --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 1280x720 --fps 2                frame size and rate
+      --played                               a stand-in player presses the real controls, hints included
+cargo run --release -- compare A B --out DIR what changed between two capture folders, worst first
 ```
 
-The scripted trip has a fixed clock, so the same frame number is always the same camera, sun and wind. Named shots: `orbit`, `break` (the ridge through the clouds), `descent`, `approach`, `landing`, `canopy` (looking up beside the ridge), `walk`, `takeoff`.
+The scripted trip has a fixed clock, so the same frame number is always the same camera, sun and wind. Named shots: `orbit`, `break` (the ridge through the clouds), `descent`, `approach`, `landing`, `canopy` (looking up beside the ridge), `walk`, `takeoff`. The camera is placed from the landing and the landmark, so it follows the site when the planet changes.
 
-A capture waits for terrain and plants to finish loading unless `--live-streaming` is given, which keeps loading on the clock to expose stalls and popping. It writes `metrics.json` beside the frames.
+A capture waits for terrain and plants to finish loading unless `--live-streaming` is given, which keeps loading on the clock to expose stalls and popping. It writes `metrics.json` beside the frames, including any camera jump, and `sheet.png` with frames from the whole run.
+
+`flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code.
 
 ## Ownership
 
