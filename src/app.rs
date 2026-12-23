@@ -1,6 +1,8 @@
 //! The window, input and the frame loop.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use winit::application::ApplicationHandler;
@@ -14,131 +16,221 @@ use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Input;
+use crate::opening::Opening;
 use crate::planet::Planet;
 use crate::renderer::Renderer;
 use crate::trip::{self, Sun, Trip};
 use crate::view::View;
 
-struct Running {
+/// The window and what draws before anything else exists.
+struct Screen {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    gpu: Gpu,
-    renderer: Renderer,
+    gpu: Arc<Gpu>,
     hud: Hud,
+    opening: Opening,
     last: Instant,
 }
 
-struct App<'a> {
-    /// Plays the scripted trip and times every frame instead of taking controls.
-    tour: Option<Tour<'a>>,
-    planet: Arc<Planet>,
+/// Everything that takes a while to make. Built on its own thread.
+struct World {
+    planet: &'static Planet,
+    renderer: Renderer,
     player: Player,
     sun: Sun,
-    input: Input,
     trees: Trees,
+}
+
+impl World {
+    fn new(gpu: &Gpu, size: (u32, u32), format: wgpu::TextureFormat, shaped: &AtomicBool) -> Self {
+        let start = Instant::now();
+        let shared = Arc::new(Planet::new(1));
+        shaped.store(true, Relaxed);
+        let planet_took = start.elapsed();
+        let renderer = Renderer::new(gpu, shared.clone(), size, format);
+        eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
+        // There is one planet and it lasts as long as the game.
+        let planet: &'static Planet = &**Box::leak(Box::new(shared));
+        Self { planet, renderer, player: Player::in_orbit(planet), sun: Sun::new(planet), trees: Trees::default() }
+    }
+}
+
+struct App {
+    /// Plays the scripted trip and times every frame instead of taking controls.
+    tour: Option<Tour>,
+    input: Input,
     /// The mouse steers while it is captured. Escape lets it go.
     captured: bool,
+    /// Seconds since the window opened, and since the world appeared.
+    waited: f64,
     time: f64,
-    running: Option<Running>,
+    screen: Option<Screen>,
+    loading: Option<Receiver<World>>,
+    /// The planet is done and the scene is being built.
+    shaped: Arc<AtomicBool>,
+    world: Option<World>,
+    /// The first view has everything it needs.
+    settled: bool,
 }
 
 pub fn run(tour: bool) {
-    let planet = Arc::new(Planet::new(1));
-    let player = Player::in_orbit(&planet);
     let events = EventLoop::new().expect("no display to open a window on");
     events.set_control_flow(ControlFlow::Poll);
-    let sun = Sun::new(&planet);
-    let trip_planet = planet.clone();
-    let tour = tour.then(|| Tour { planet: &trip_planet, trip: None, frames: Vec::new() });
-    let mut app = App { tour, planet, player, sun, input: Input::new(), trees: Trees::default(), captured: false, time: 0.0, running: None };
+    let mut app = App {
+        tour: tour.then(Tour::default),
+        input: Input::new(),
+        captured: false,
+        waited: 0.0,
+        time: 0.0,
+        screen: None,
+        loading: None,
+        shaped: Arc::default(),
+        world: None,
+        settled: false,
+    };
     events.run_app(&mut app).unwrap();
     if let Some(tour) = app.tour {
         tour.report();
     }
 }
 
-impl App<'_> {
+/// How long the opening takes to give way to the real view.
+const FADE_SECONDS: f64 = 1.8;
+/// Longest wait for the first view to finish loading before showing it anyway.
+const SETTLE_SECONDS: f64 = 6.0;
+
+impl App {
     fn capture_mouse(&mut self, on: bool) {
-        let Some(r) = &self.running else { return };
+        let Some(s) = &self.screen else { return };
         self.captured = on
-            && r.window
+            && s.window
                 .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| r.window.set_cursor_grab(CursorGrabMode::Confined))
+                .or_else(|_| s.window.set_cursor_grab(CursorGrabMode::Confined))
                 .is_ok();
         if !self.captured {
-            r.window.set_cursor_grab(CursorGrabMode::None).ok();
+            s.window.set_cursor_grab(CursorGrabMode::None).ok();
         }
-        r.window.set_cursor_visible(!self.captured);
+        s.window.set_cursor_visible(!self.captured);
         self.input.release();
     }
 
     fn draw(&mut self) {
-        let Some(r) = &mut self.running else { return };
-        let whole = r.last.elapsed().as_secs_f64();
+        let Some(s) = &mut self.screen else { return };
+        let whole = s.last.elapsed().as_secs_f64();
         let dt = whole.min(0.1);
-        r.last = Instant::now();
-        self.time += dt;
-        if let Some(tour) = &mut self.tour {
+        s.last = Instant::now();
+        self.waited += whole;
+        let size = (s.config.width, s.config.height);
+
+        if let Some(loading) = &self.loading {
+            match loading.try_recv() {
+                Ok(mut world) => {
+                    // The window may have changed size meanwhile.
+                    world.renderer.resize(&s.gpu, size);
+                    self.world = Some(world);
+                    self.loading = None;
+                    self.waited = 0.0;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => panic!("the planet could not be loaded"),
+            }
+        }
+        let Some(world) = &mut self.world else {
+            // Only the first launch shapes the planet. Later ones read it back.
+            let note = match self.shaped.load(Relaxed) {
+                false if self.waited > 3.0 => Some("Shaping the planet. This happens once."),
+                true if self.waited > 3.0 => Some("Growing the forest"),
+                _ => None,
+            };
+            s.hud.note(&s.gpu, note, size, dt);
+            let (hud, opening, time) = (&s.hud, &s.opening, self.waited);
+            present(&s.surface, &s.gpu, &s.config, |output| {
+                opening.draw(&s.gpu, output, size, time, 1.0);
+                hud.draw(&s.gpu, output);
+            });
+            return;
+        };
+
+        if self.settled {
+            self.time += dt;
+        }
+        let view = if let Some(tour) = &mut self.tour {
             // The first moments are start-up, not flying.
             if self.time > 2.0 {
                 tour.frames.push((self.time, whole * 1e3));
             }
-            let trip = tour.trip.get_or_insert_with(|| Trip::through(tour.planet, &r.renderer.forest.placement));
-            let view = trip.view(self.time);
-            r.renderer.lander.pose = trip.lander(self.time);
-            r.show(&view, false);
-            return;
-        }
-        let controls = self.input.poll(dt);
-        let terrain = &r.renderer.terrain;
-        let drawn = |dir| terrain.drawn_height(dir);
-        self.trees.follow(&r.renderer.forest, self.player.eye().position);
-        let ground = Ground { planet: &self.planet, drawn: Some(&drawn), trunks: &self.trees.near };
-        self.player.step(&ground, &controls, dt);
-        let eye = self.player.eye();
-        let view = View {
-            eye: eye.position,
-            rotation: eye.rotation,
-            fov_y: eye.fov_y as f32,
-            sun_dir: self.sun.at(self.time).as_vec3(),
-            time: self.time,
+            let trip =
+                tour.trip.get_or_insert_with(|| Trip::through(world.planet, &world.renderer.forest.placement));
+            world.renderer.lander.pose = trip.lander(self.time);
+            trip.view(self.time)
+        } else {
+            let controls = self.input.poll(dt);
+            if self.settled {
+                let terrain = &world.renderer.terrain;
+                let drawn = |dir| terrain.drawn_height(dir);
+                world.trees.follow(&world.renderer.forest, world.player.eye().position);
+                let ground = Ground { planet: world.planet, drawn: Some(&drawn), trunks: &world.trees.near };
+                world.player.step(&ground, &controls, dt);
+            }
+            world.renderer.lander.pose = Some(world.player.lander());
+            let eye = world.player.eye();
+            View {
+                eye: eye.position,
+                rotation: eye.rotation,
+                fov_y: eye.fov_y as f32,
+                sun_dir: world.sun.at(self.time).as_vec3(),
+                time: self.time,
+            }
         };
-        let size = (r.config.width, r.config.height);
-        r.hud.update(&r.gpu, &self.player, &view, size, self.input.device, dt);
-        r.renderer.lander.pose = Some(self.player.lander());
-        r.show(&view, true);
-    }
-}
-
-impl Running {
-    fn show(&mut self, view: &View, hints: bool) {
-        match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                let output = t.texture.create_view(&Default::default());
-                self.renderer.render(&self.gpu, view, &output);
-                if hints {
-                    self.hud.draw(&self.gpu, &output);
-                }
-                self.gpu.queue.present(t);
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.gpu.device, &self.config);
-            }
-            _ => {}
+        if !self.settled {
+            self.settled = world.renderer.stream(&s.gpu, &view) || self.waited > SETTLE_SECONDS;
         }
+        let hints = self.tour.is_none() && self.time > FADE_SECONDS;
+        if hints {
+            s.hud.update(&s.gpu, &world.player, &view, size, self.input.device, dt);
+        } else {
+            s.hud.note(&s.gpu, None, size, dt);
+        }
+        let cover = 1.0 - (self.time / FADE_SECONDS).min(1.0);
+        let (hud, opening, renderer) = (&s.hud, &s.opening, &mut world.renderer);
+        present(&s.surface, &s.gpu, &s.config, |output| {
+            renderer.render(&s.gpu, &view, output);
+            if cover > 0.0 {
+                opening.draw(&s.gpu, output, size, 60.0, cover);
+            }
+            hud.draw(&s.gpu, output);
+        });
     }
 }
 
-struct Tour<'a> {
-    planet: &'a Planet,
+fn present(
+    surface: &wgpu::Surface<'_>,
+    gpu: &Gpu,
+    config: &wgpu::SurfaceConfiguration,
+    draw: impl FnOnce(&wgpu::TextureView),
+) {
+    match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+            draw(&t.texture.create_view(&Default::default()));
+            gpu.queue.present(t);
+        }
+        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            surface.configure(&gpu.device, config);
+        }
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+struct Tour {
     /// Planned once the forest knows where its trees are.
-    trip: Option<Trip<'a>>,
+    trip: Option<Trip<'static>>,
     /// Seconds into the trip, and how long that frame took in milliseconds.
     frames: Vec<(f64, f64)>,
 }
 
-impl Tour<'_> {
+impl Tour {
     fn report(&self) {
         println!("{:>10} {:>7} {:>9} {:>9} {:>9}", "part", "frames", "typical", "slow 1%", "worst");
         let parts = std::iter::once("all").chain(trip::SHOTS);
@@ -159,22 +251,27 @@ impl Tour<'_> {
     }
 }
 
-impl ApplicationHandler for App<'_> {
+impl ApplicationHandler for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.running.is_some() {
+        if self.screen.is_some() {
             return;
         }
         let window = Arc::new(events.create_window(Window::default_attributes().with_title("Verdance")).unwrap());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).unwrap();
-        let gpu = Gpu::new(&instance, Some(&surface));
+        let gpu = Arc::new(Gpu::new(&instance, Some(&surface)));
         let size = window.inner_size();
         let mut config = surface.get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1)).unwrap();
         config.format = config.format.add_srgb_suffix();
         surface.configure(&gpu.device, &config);
-        let renderer = Renderer::new(&gpu, self.planet.clone(), (config.width, config.height), config.format);
+        let (send, receive) = channel();
+        let (shared, size, format) = (gpu.clone(), (config.width, config.height), config.format);
+        let shaped = self.shaped.clone();
+        std::thread::spawn(move || send.send(World::new(&shared, size, format, &shaped)).ok());
+        self.loading = Some(receive);
         let hud = Hud::new(&gpu, config.format);
-        self.running = Some(Running { window, surface, config, gpu, renderer, hud, last: Instant::now() });
+        let opening = Opening::new(&gpu, config.format);
+        self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now() });
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -182,10 +279,12 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Focused(false) => self.capture_mouse(false),
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
-                let Some(r) = &mut self.running else { return };
-                (r.config.width, r.config.height) = (s.width, s.height);
-                r.surface.configure(&r.gpu.device, &r.config);
-                r.renderer.resize(&r.gpu, (s.width, s.height));
+                let Some(screen) = &mut self.screen else { return };
+                (screen.config.width, screen.config.height) = (s.width, s.height);
+                screen.surface.configure(&screen.gpu.device, &screen.config);
+                if let Some(world) = &mut self.world {
+                    world.renderer.resize(&screen.gpu, (s.width, s.height));
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if self.captured {
@@ -200,7 +299,7 @@ impl ApplicationHandler for App<'_> {
                 match key {
                     KeyCode::Escape if down => self.capture_mouse(false),
                     KeyCode::F11 if down && !event.repeat => {
-                        let Some(r) = &self.running else { return };
+                        let Some(r) = &self.screen else { return };
                         let full = r.window.fullscreen().is_none().then_some(Fullscreen::Borderless(None));
                         r.window.set_fullscreen(full);
                     }
@@ -224,7 +323,7 @@ impl ApplicationHandler for App<'_> {
         if self.tour.is_some() && self.time > trip::DURATION {
             events.exit();
         }
-        if let Some(r) = &self.running {
+        if let Some(r) = &self.screen {
             r.window.request_redraw();
         }
     }

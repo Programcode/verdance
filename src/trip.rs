@@ -4,9 +4,9 @@
 //! number is always the same picture. Places are measured from the landing spot
 //! towards the landmark, so the trip follows the site if the planet changes.
 
-use glam::{DQuat, DVec2, DVec3, dvec2};
+use glam::{DQuat, DVec2, DVec3, Vec3, dvec2};
 
-use crate::forest::{Placement, Trunk};
+use crate::forest::{Placement, Trunk, place};
 use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
@@ -41,7 +41,7 @@ const fn air(time: f64, back: f64, side: f64, height: f64) -> AirKey {
 const DOWN: [AirKey; 9] = [
     air(0.0, 900_000.0, -190_000.0, 560_000.0),
     air(12.0, 560_000.0, -100_000.0, 400_000.0),
-    air(28.0, 230_000.0, -42_000.0, 165_000.0),
+    air(26.0, 82_000.0, -16_000.0, 98_000.0),
     air(52.0, 40_000.0, -10_500.0, 21_000.0),
     air(68.0, 13_000.0, -5_600.0, 5_400.0),
     air(80.0, 4_200.0, -900.0, 1_150.0),
@@ -90,7 +90,7 @@ const SIDE: f64 = -0.34;
 const LOOKS: [LookKey; 19] = [
     look(0.0, Subject::Ridge, SIDE * 0.5, -0.10, 0.80),
     look(9.0, Subject::Ridge, SIDE, 0.02, 0.62),
-    look(28.0, Subject::Ridge, SIDE * 0.6, 0.12, 0.44),
+    look(26.0, Subject::Ridge, SIDE * 0.5, 0.20, 0.28),
     look(52.0, Subject::Ridge, SIDE, 0.22, 0.80),
     look(80.0, Subject::Ridge, SIDE, 0.45, 0.95),
     look(94.0, Subject::Ridge, SIDE, 0.66, 1.08),
@@ -98,8 +98,8 @@ const LOOKS: [LookKey; 19] = [
     look(107.0, Subject::Ridge, SIDE, 0.74, 1.12),
     look(112.0, Subject::Path, 0.0, -0.10, 1.0),
     look(123.0, Subject::Path, 0.0, -0.22, 1.0),
-    look(129.0, Subject::Ridge, SIDE * 0.4, 0.40, 1.12),
-    look(134.0, Subject::Ridge, SIDE * 0.4, 0.34, 1.12),
+    look(129.0, Subject::Ridge, SIDE * 0.3, 0.02, 1.22),
+    look(134.0, Subject::Ridge, SIDE * 0.3, -0.06, 1.22),
     look(139.0, Subject::Path, 0.0, -0.10, 1.0),
     look(146.0, Subject::Path, 0.0, -0.20, 1.0),
     look(153.0, Subject::Ridge, SIDE, 0.60, 1.05),
@@ -169,6 +169,41 @@ impl Leg {
     }
 }
 
+/// A tree as something that hides what is behind it.
+#[derive(Clone, Copy)]
+struct Crown {
+    base: DVec3,
+    /// Lowest leaves and top, metres above sea level.
+    low: f64,
+    top: f64,
+    radius: f64,
+}
+
+/// Trees and small trees within sight of a place.
+fn crowns(planet: &Planet, forest: &Placement, around: DVec3) -> Vec<Crown> {
+    let mut out = Vec::new();
+    for (layer, bare) in [(place::CANOPY, 0.45), (place::MID, 0.2)] {
+        let mut cells = Vec::new();
+        forest.cells_near(planet, layer, around, 260.0, &mut cells);
+        for (id, _) in cells {
+            let patch = forest.grow(planet, id);
+            out.extend(patch.plants.iter().filter_map(|p| {
+                let base = patch.origin + Vec3::from(p.pos).as_dvec3();
+                let shape = &forest.plants[(p.shape_sky_random & 0xfff) as usize];
+                let scale = (p.yaw_scale >> 16) as f64 / 4096.0;
+                let (ground, height) = (base.length() - PLANET_RADIUS, shape.height as f64 * scale);
+                (height > 3.0 && base.distance(around) < 260.0).then(|| Crown {
+                    base,
+                    low: ground + height * bare,
+                    top: ground + height,
+                    radius: shape.crown_radius as f64 * scale,
+                })
+            }));
+        }
+    }
+    out
+}
+
 pub struct Trip<'a> {
     planet: &'a Planet,
     landing: DVec3,
@@ -182,6 +217,8 @@ pub struct Trip<'a> {
     legs: Vec<Leg>,
     /// Trunks around the landing: place and radius.
     trees: Vec<(DVec2, f64)>,
+    /// Everything tall enough to hide the summit: place, and what stands there.
+    crowns: Vec<(DVec2, Crown)>,
     sun: Sun,
     lander: (DVec3, DQuat),
     /// Extra height that keeps the flight clear of hills, ten a second.
@@ -190,17 +227,18 @@ pub struct Trip<'a> {
 
 impl<'a> Trip<'a> {
     pub fn new(planet: &'a Planet) -> Self {
-        Self::among(planet, &[])
+        Self::among(planet, &[], &[])
     }
 
     /// The trip through the forest as it grows, led round its trees.
     pub fn through(planet: &'a Planet, forest: &Placement) -> Self {
         let landing = surface_point(planet, planet.site().landing);
-        Self::among(planet, &forest.trunks_near(planet, landing, 90.0))
+        let crowns = crowns(planet, forest, landing);
+        Self::among(planet, &forest.trunks_near(planet, landing, 90.0), &crowns)
     }
 
     /// The trip with its walk led round these trees.
-    fn among(planet: &'a Planet, trees: &[Trunk]) -> Self {
+    fn among(planet: &'a Planet, trees: &[Trunk], crowns: &[Crown]) -> Self {
         let site = planet.site();
         let landing = site.landing;
         let onward = tangent(site.landmark, landing);
@@ -215,6 +253,7 @@ impl<'a> Trip<'a> {
             open: 1.0,
             legs: Vec::new(),
             trees: Vec::new(),
+            crowns: Vec::new(),
             sun: Sun::new(planet),
             lander: parked(&Ground { planet, drawn: None, trunks: &[] }, landing, onward),
             lift: Vec::new(),
@@ -223,6 +262,9 @@ impl<'a> Trip<'a> {
         let middle = landing * (PLANET_RADIUS + trip.base);
         trip.trees = (trees.iter())
             .map(|t| (dvec2((t.base - middle).dot(onward), (t.base - middle).dot(right)), t.radius as f64))
+            .collect();
+        trip.crowns = (crowns.iter())
+            .map(|c| (dvec2((c.base - middle).dot(onward), (c.base - middle).dot(right)), *c))
             .collect();
         trip.plan_walk();
         trip.plan_lift();
@@ -262,6 +304,9 @@ impl<'a> Trip<'a> {
                 - level(door, p)
                 - self.blocked(door, p, 1.6)
                 + self.framed(p) * 3.0
+                + self.summit_shows(p).min(0.75) * 8.0
+                + self.under_leaves(p) * 2.5
+                - self.crowded(p) * 4.0
         });
         let rough = self.pick(|p, s| {
             let near = |d: DVec2| self.planet.height(self.spot(p + d), 0.0) - s.height;
@@ -273,6 +318,7 @@ impl<'a> Trip<'a> {
             bumps - (p.distance(trees) - 22.0).abs() / 5.0 - (p.length() - 25.0).abs() / 30.0 + turn * 3.0
                 - level(trees, p)
                 - level(p, door)
+                + self.summit_shows(p) * 3.0
                 - self.blocked(trees, p, -1.2)
                 - self.blocked(p, door, 1.5)
         });
@@ -313,16 +359,44 @@ impl<'a> Trip<'a> {
         if worst < 1.6 { 20.0 } else { 0.0 }
     }
 
+    /// How much of the summit and the wall under it can be seen past the trees, 0 to 1.
+    fn summit_shows(&self, p: DVec2) -> f64 {
+        let dir = self.spot(p);
+        let eye = self.planet.height(dir, 0.0) + EYE;
+        let to = self.summit - dir * (PLANET_RADIUS + eye);
+        let rise = to.dot(dir) / (to - dir * to.dot(dir)).length();
+        let middle = dvec2(to.dot(self.onward), to.dot(self.right)).normalize();
+        let rays = [-0.10, -0.05, 0.0, 0.05, 0.10].iter().flat_map(|turn| [0.45, 0.65, 0.82, 0.98].map(|up| (*turn, up)));
+        let clear = rays.filter(|(turn, up)| {
+            let ray = DVec2::from_angle(*turn).rotate(middle);
+            !self.crowns.iter().any(|(at, c)| {
+                let d = *at - p;
+                let (along, aside) = (d.dot(ray), d.perp_dot(ray).abs());
+                let height = eye + along * rise * up;
+                along > 1.0 && ((aside < c.radius * 0.75 && height > c.low && height < c.top) || (aside < 0.8 && height < c.low))
+            })
+        });
+        clear.count() as f64 / 20.0
+    }
+
+    /// 1 with a trunk so close it fills the view, 0 with room to look.
+    fn crowded(&self, p: DVec2) -> f64 {
+        self.trees.iter().map(|(t, r)| smooth((9.0 - (t.distance(p) - r)) / 3.0)).fold(0.0, f64::max)
+    }
+
+    /// 1 with branches overhead, 0 in the open.
+    fn under_leaves(&self, p: DVec2) -> f64 {
+        let over = |(at, c): &(DVec2, Crown)| smooth((c.radius - at.distance(p)) / 3.0) * smooth((c.top - self.base - 15.0) / 10.0);
+        self.crowns.iter().map(over).fold(0.0, f64::max)
+    }
+
     /// How well trunks close by stand either side of the summit, 0 to 1.
     fn framed(&self, p: DVec2) -> f64 {
         let (mut left, mut right) = (0.0f64, 0.0f64);
         for (tree, _) in &self.trees {
             let d = *tree - p;
             let (far, turn) = (d.length(), d.y.atan2(d.x));
-            if turn.abs() < 0.13 && far < 90.0 {
-                return -1.0;
-            }
-            let good = smooth((far - 3.0) / 3.0) * smooth((26.0 - far) / 12.0) * smooth((0.85 - turn.abs()) / 0.3);
+            let good = smooth((far - 6.0) / 3.0) * smooth((26.0 - far) / 12.0) * smooth((0.85 - turn.abs()) / 0.3) * smooth((turn.abs() - 0.12) / 0.1);
             if turn < 0.0 {
                 left = left.max(good);
             } else {
@@ -665,6 +739,10 @@ mod tests {
         let plants = crate::forest::plants(&crate::flora::Flora::build(1));
         let trip = Trip::through(planet, &Placement::new(planet, plants));
         println!("{} trees, walk {:?}", trip.trees.len(), trip.legs.iter().map(|l| (l.from, l.to)).collect::<Vec<_>>());
+        let shows = |i: usize| trip.summit_shows(trip.legs[i].to);
+        println!("summit shows {:.2} from under the canopy, {:.2} on the walk, {:.2} from the landing", shows(0), shows(1), trip.summit_shows(DVec2::ZERO));
+        println!("leaves {:.2}, frame {:.2}", trip.under_leaves(trip.legs[0].to), trip.framed(trip.legs[0].to));
+        assert!(shows(0) > 0.5, "trees hide the summit from the canopy shot");
         assert!(trip.trees.len() > 5, "found {} trees round the landing", trip.trees.len());
         for i in 0..600 {
             let time = STEP_OUT + 2.3 + i as f64 * 0.09;
