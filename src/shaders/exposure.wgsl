@@ -13,14 +13,19 @@ struct Meter {
 @group(1) @binding(1) var source: texture_2d<f32>;
 @group(1) @binding(2) var<storage, read_write> exposure: array<f32, 4>;
 
-const BINS: i32 = 64;
-const LOW: f32 = -12.0;
+const BINS: i32 = 80;
+const LOW: f32 = -17.0;
 const HIGH: f32 = 8.0;
 
-var<private> bins: array<f32, 64>;
+var<private> bins: array<f32, 80>;
 
 @compute @workgroup_size(1)
 fn cs() {
+    // Once the sun is well down, eyes near the ground adapt to the dark. By day, at dawn
+    // and from space, what is this dim stays black.
+    let night = smoothstep(0.12, 0.25, -dot(frame.eye_up, frame.sun_dir))
+        * (1.0 - smoothstep(12000.0, 40000.0, frame.eye_height));
+    let black = mix(-11.0, -16.0, night);
     let size = vec2i(textureDimensions(source));
     var total = 0.0;
     for (var y = 0; y < size.y; y++) {
@@ -28,7 +33,7 @@ fn cs() {
             let c = textureLoad(source, vec2i(x, y), 0).rgb;
             let l = log2(max(dot(c, vec3f(0.2126, 0.7152, 0.0722)), 1e-6));
             // Black space tells the eye nothing.
-            if l < -11.0 {
+            if l < black {
                 continue;
             }
             let p = (vec2f(vec2i(x, y)) + 0.5) / vec2f(size) * 2.0 - 1.0;
@@ -38,13 +43,15 @@ fn cs() {
         }
     }
     // Expose for the light: meter the brighter part of the picture and leave shade dark.
+    // In the dark, look past the moon and glowing plants instead.
+    let part = total * mix(vec2f(0.6, 0.97), vec2f(0.35, 0.8), night);
     var seen = 0.0;
     var sum = 0.0;
     var weight = 0.0;
     for (var i = 0; i < BINS; i++) {
-        let a = clamp(seen, total * 0.6, total * 0.97);
+        let a = clamp(seen, part.x, part.y);
         seen += bins[i];
-        let b = clamp(seen, total * 0.6, total * 0.97);
+        let b = clamp(seen, part.x, part.y);
         sum += (b - a) * (LOW + (f32(i) + 0.5) / f32(BINS) * (HIGH - LOW));
         weight += b - a;
     }
@@ -57,7 +64,7 @@ fn cs() {
     }
     let level = select(0.0, sum / weight, weight > 0.0);
     // Dim places stay a little dim and bright places a little bright.
-    let goal = clamp(-1.45 - 0.84 * level + meter.bias, -5.0, 6.0);
+    let goal = clamp(-1.45 - 0.84 * level + meter.bias, -5.0, mix(6.0, 7.2, night));
     var now = exposure[1];
     let rate = select(1.1, 2.2, goal < now);
     now = mix(now, goal, 1.0 - exp(-meter.step * rate));
