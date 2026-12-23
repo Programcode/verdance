@@ -35,6 +35,10 @@ pub struct Surface {
     /// Tree cover, 0 to 1.
     pub forest: f32,
     pub moisture: f32,
+    /// Metres from the nearest river's edge, negative in the water. Large when no river is near.
+    pub bank: f32,
+    /// Height of that river's surface, meaningful within a few hundred metres of it.
+    pub river: f64,
 }
 
 /// The authored place the trip leads to. All unit directions.
@@ -389,7 +393,7 @@ impl Planet {
         let hold = smooth(1.35, 0.75, g.slope) * (1.0 - 0.85 * rock);
         let dry = smooth(1.5, 7.0, g.bank) * smooth(0.6, 2.0, h as f32) * (depth == 0.0) as u32 as f32;
         let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (0.92 + 0.25 * patch).min(1.0);
-        Surface { height: h, water, rock: rock.min(1.0), snow, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }) }
+        Surface { height: h, water, rock: rock.min(1.0), snow, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river }
     }
 }
 

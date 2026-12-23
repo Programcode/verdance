@@ -63,7 +63,7 @@ pub struct Targets {
 }
 
 impl Targets {
-    fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
         Self { size, hdr: gpu.target("hdr", size, HDR_FORMAT), depth: gpu.target("depth", size, DEPTH_FORMAT) }
     }
 }
@@ -96,7 +96,7 @@ impl Renderer {
         Self {
             terrain: Terrain::new(gpu, &globals, &shadow, planet.clone()),
             forest: Forest::new(gpu, &globals, &targets),
-            water: Water::new(gpu, &globals, &targets),
+            water: Water::new(gpu, &globals, &targets, &shadow),
             sky: Sky::new(gpu, &globals, &targets),
             clouds,
             light: Light::new(gpu, &globals, &targets, &shadow, quality),
@@ -180,7 +180,7 @@ impl Renderer {
         }
         self.forest.draw(gpu, g, t, &mut encoder);
         self.light.draw_occlusion(g, t, &mut encoder);
-        self.water.draw(gpu, g, t, &mut encoder);
+        self.water.draw(g, t, &self.shadow, &self.terrain, &mut encoder);
         self.sky.draw(gpu, g, t, &mut encoder);
         self.clouds.draw(gpu, g, t, &mut encoder);
         self.light.draw(g, t, &self.shadow, &mut encoder);
@@ -231,7 +231,7 @@ impl Renderer {
 }
 
 impl Globals {
-    fn new(gpu: &Gpu, haze: Haze) -> Self {
+    pub fn new(gpu: &Gpu, haze: Haze) -> Self {
         let air = Tables::new(gpu);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
