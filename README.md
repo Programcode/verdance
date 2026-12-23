@@ -1,4 +1,4 @@
-# Planet Engine
+# Verdance
 
 An experimental planetary renderer and game engine for Windows and macOS, planned in Rust with wgpu.
 
