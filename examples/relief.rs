@@ -93,7 +93,7 @@ fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3>
             let side = (ahead + right * a).normalize();
             let squash = 1.0 / (1.0 + a * a).sqrt();
             let mut painted = h as i64;
-            let mut dist = 0.3;
+            let mut dist = 0.3f64;
             while dist < 420_000.0 && painted > 0 {
                 let step = (dist * 0.0022).max(0.03);
                 let dir = (v.eye + side * dist).normalize();
@@ -113,7 +113,7 @@ fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3>
                 }
                 let q = dir * (R + top) - v.eye;
                 let (z, y) = (q.dot(ahead).max(1e-3), q.dot(up));
-                let tilt = (y).atan2(z / squash) - pitch * squash;
+                let tilt = (y.atan2(z / squash) - pitch * squash).max(-1.4);
                 let row = (h as f64 * 0.5 - tilt.tan() * f).floor().max(0.0) as i64;
                 if row < painted {
                     let s = s.unwrap_or_else(|| planet.surface(dir, wide));
@@ -126,7 +126,7 @@ fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3>
                     if s.water > s.height {
                         c = c * 0.5 + sky * 0.35;
                     }
-                    let haze = 1.0 - (-(q.length() as f32) / 45_000.0).exp();
+                    let haze = 1.0 - (-(q.length() as f32) / 110_000.0).exp();
                     let c = c.lerp(sky, haze);
                     for r in row..painted {
                         col[r as usize] = c;

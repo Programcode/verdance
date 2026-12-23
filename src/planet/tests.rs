@@ -1,0 +1,131 @@
+use super::*;
+use std::sync::OnceLock;
+
+fn planet() -> &'static Planet {
+    static P: OnceLock<Planet> = OnceLock::new();
+    P.get_or_init(|| Planet::new(1))
+}
+
+/// Directions spread over the whole planet.
+fn everywhere(n: usize) -> impl Iterator<Item = DVec3> {
+    (0..n).map(move |i| {
+        let z = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
+        let a = i as f64 * 2.399_963_229_7;
+        let r = (1.0 - z * z).sqrt();
+        DVec3::new(r * a.cos(), z, r * a.sin())
+    })
+}
+
+#[test]
+fn no_steps_across_cube_edges_or_grid_rims() {
+    let p = planet();
+    // Lines that cross cube edges, a cube corner, and the rims of both inner grids.
+    let local = p.local;
+    let mut lines: Vec<(DVec3, DVec3)> = Vec::new();
+    for k in 0..40 {
+        let t = k as f64 / 40.0 * 1.9 - 0.95;
+        lines.push((DVec3::new(1.0, 1.0, t), DVec3::new(-1.0, 1.0, 0.0)));
+        lines.push((DVec3::new(-1.0, t, 1.0), DVec3::new(1.0, 0.0, 1.0)));
+        lines.push((DVec3::new(t, -1.0, 1.0), DVec3::new(0.0, 1.0, 1.0)));
+        for half in [region::VALLEY_CELL * region::VALLEY_N as f64 * 0.5, region::COUNTRY_CELL * region::COUNTRY_N as f64 * 0.5] {
+            for edge in [0.86, 1.0] {
+                lines.push((local.to_dir(half * edge, half * t), local.east));
+                lines.push((local.to_dir(half * t, -half * edge), local.north));
+            }
+        }
+    }
+    lines.push((DVec3::ONE, DVec3::new(1.0, -1.0, 0.0)));
+    for min in [0.0, 300.0, 20_000.0] {
+        for (mid, along) in &lines {
+            let mid = mid.normalize();
+            let at = |m: f64| p.height((mid + along.normalize() * (m / PLANET_RADIUS)).normalize(), min);
+            // A real slope shrinks with the step. A break does not.
+            let step = 0.002;
+            for i in -3..3 {
+                let jump = (at((i + 1) as f64 * step) - at(i as f64 * step)).abs();
+                assert!(jump < 0.05, "{jump} m jump over {step} m at {mid}, detail {min}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ground_underfoot_never_breaks() {
+    let p = planet();
+    for walk in 0..12 {
+        let turn = DVec2::from_angle(walk as f64 * 0.55);
+        let at = |m: f64| p.height(p.local.to_dir(p.landing.x + turn.x * m, p.landing.y + turn.y * m), 0.0);
+        for i in 1..12_000 {
+            let m = i as f64 * 0.01;
+            // Rocks have steep sides, but over half a millimetre only a break climbs this much.
+            let step = at(m + 0.0005) - at(m);
+            assert!(step.abs() < 0.006, "{step} m step {m} m from the clearing");
+        }
+        // The smallest change of direction must not matter.
+        for i in 0..400 {
+            let d = p.local.to_dir(p.landing.x + turn.x * i as f64 * 0.31, p.landing.y + turn.y * i as f64 * 0.31);
+            let nudged = DVec3::new(d.x + 1.2e-16, d.y - 1.2e-16, d.z);
+            assert!((p.height(d, 0.0) - p.height(nudged, 0.0)).abs() < 1e-3);
+        }
+    }
+}
+
+#[test]
+fn coarse_ground_is_the_same_place_as_fine_ground() {
+    let p = planet();
+    let c = p.local.to_local(p.site.landmark);
+    for (min, allowed) in [(60.0, 60.0), (250.0, 90.0), (1000.0, 130.0), (4000.0, 380.0)] {
+        // Compare a coarse sample with the average of fine ones around it.
+        let (mut worst, mut bias, mut count) = (0.0f64, 0.0, 0.0);
+        for gy in -6..=6 {
+            for gx in -6..=6 {
+                let (x, y) = (c.0 + gx as f64 * 900.0, c.1 + gy as f64 * 900.0);
+                let n = 12;
+                let mut mean = 0.0;
+                for j in 0..n {
+                    for i in 0..n {
+                        let o = |i: i32| ((i as f64 + 0.5) / n as f64 - 0.5) * min;
+                        mean += p.height(p.local.to_dir(x + o(i), y + o(j)), 0.0);
+                    }
+                }
+                let d = p.height(p.local.to_dir(x, y), min) - mean / (n * n) as f64;
+                worst = worst.max(d.abs());
+                bias += d;
+                count += 1.0;
+            }
+        }
+        let bias: f64 = bias / count;
+        println!("detail {min}: worst {worst:.1} m, average {bias:.1} m");
+        assert!(worst < allowed && bias.abs() < min.sqrt() * 0.4, "detail {min}: worst {worst}, average {bias}");
+    }
+}
+
+#[test]
+fn the_landmark_and_clearing_are_where_the_trip_expects_them() {
+    let p = planet();
+    let s = p.site();
+    let summit = p.height(s.landmark, 0.0);
+    let ground = p.surface(s.landing, 0.0);
+    let far = s.landmark.dot(s.landing).acos() * PLANET_RADIUS;
+    assert!((summit - ground.height) / far > 0.5, "the summit should tower over the clearing: {summit} m, {far} m away");
+    assert!(ground.water < ground.height && ground.forest < 0.05);
+    let (e, n, u) = east_north_up(s.landing);
+    for i in 0..64 {
+        let a = i as f64 * 0.7;
+        let d = (u * PLANET_RADIUS + (e * a.cos() + n * a.sin()) * (i as f64 * 0.2)).normalize();
+        assert!((p.height(d, 0.0) - ground.height).abs() < 2.5, "the clearing should be flat enough to land on");
+    }
+}
+
+#[test]
+fn every_sample_is_a_number_and_repeats() {
+    let p = planet();
+    for d in everywhere(20_000).chain([DVec3::X, DVec3::Y, DVec3::NEG_Y, DVec3::Z, DVec3::ONE.normalize()]) {
+        let s = p.surface(d, 0.0);
+        assert!(s.height.is_finite() && s.height.abs() < 12_000.0);
+        for v in [s.rock, s.snow, s.sand, s.forest, s.moisture] {
+            assert!((0.0..=1.0).contains(&v), "{s:?}");
+        }
+        assert_eq!(s.height, p.height(d, 0.0));
+    }
+}
