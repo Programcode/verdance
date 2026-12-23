@@ -649,19 +649,24 @@ impl Terrain {
 
     fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) -> (u32, u32) {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_vertex_buffer(1, self.instances.slice(..));
         let mut count = (0, 0);
         self.for_each_visible(matrix, |d, quarters| {
-            let base = (self.tiles[&d.id].slot * VERTS) as i32;
-            self.draw_quarters(pass, quarters, base, d.instance);
+            self.bind_tile(pass, d, &self.vertices, self.tiles[&d.id].slot * VERTS * size_of::<Vertex>());
+            self.draw_quarters(pass, quarters);
             count.0 += 1;
             count.1 += quarters.count_ones() * self.quarter_indices / 3;
         });
         count
     }
 
-    fn draw_quarters(&self, pass: &mut wgpu::RenderPass<'_>, quarters: u8, base: i32, instance: u32) {
+    /// Point the vertex buffers at one tile. The Mac runner's graphics driver ignores the base
+    /// vertex and base instance of a draw, so nothing here relies on them.
+    fn bind_tile(&self, pass: &mut wgpu::RenderPass<'_>, d: &Drawn, vertices: &wgpu::Buffer, offset: usize) {
+        pass.set_vertex_buffer(0, vertices.slice(offset as u64..));
+        pass.set_vertex_buffer(1, self.instances.slice((d.instance as usize * size_of::<Instance>()) as u64..));
+    }
+
+    fn draw_quarters(&self, pass: &mut wgpu::RenderPass<'_>, quarters: u8) {
         let n = self.quarter_indices;
         let mut q = 0;
         while q < 4 {
@@ -670,7 +675,7 @@ impl Terrain {
                 q += 1;
             }
             if q > first {
-                pass.draw_indexed(first * n..q * n, base, instance..instance + 1);
+                pass.draw_indexed(first * n..q * n, 0, 0..1);
             } else {
                 q += 1;
             }
@@ -693,14 +698,13 @@ impl Terrain {
     /// The water surfaces of the tiles in view. The caller sets the pipeline and its other bindings.
     pub(crate) fn draw_water(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.set_vertex_buffer(0, self.water_vertices.slice(..));
-        pass.set_vertex_buffer(1, self.instances.slice(..));
         let grid = (QUADS * QUADS / 4 * 6) as u32;
         self.for_each_visible(matrix, |d, quarters| {
             let Some(slot) = self.tiles[&d.id].water_slot else { return };
+            self.bind_tile(pass, d, &self.water_vertices, slot * SIDE * SIDE * size_of::<WaterVertex>());
             for q in (0..4).filter(|q| quarters >> q & 1 == 1) {
                 let first = q * self.quarter_indices;
-                pass.draw_indexed(first..first + grid, (slot * SIDE * SIDE) as i32, d.instance..d.instance + 1);
+                pass.draw_indexed(first..first + grid, 0, 0..1);
             }
         });
     }

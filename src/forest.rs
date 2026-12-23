@@ -160,6 +160,14 @@ impl Forest {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
         let device = &gpu.device;
         let mut flora = Flora::build(1);
+        // Point every index straight at its vertex. The Mac runner's graphics driver ignores the
+        // base vertex of a draw.
+        for m in &mut flora.meshes {
+            for i in &mut flora.indices[m.solid.start as usize..m.cutout.end as usize] {
+                *i += m.base_vertex as u32;
+            }
+            m.base_vertex = 0;
+        }
         let placement = Arc::new(Placement::new(&planet, place::plants(&flora)));
         let stream = Stream::new(device, planet.clone(), placement.clone());
 

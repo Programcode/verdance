@@ -1,6 +1,6 @@
 //! How much to spend on light. Everything else about the picture stays the same.
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Quality {
     /// Share of the output resolution the scene is drawn at. The temporal filter makes up the rest.
     pub render_scale: f32,
@@ -38,10 +38,12 @@ impl Quality {
         (scale(output.0), scale(output.1))
     }
 
-    /// `VERDANCE_QUALITY=laptop` or `high`.
+    /// `VERDANCE_QUALITY=laptop` or `high`. Macs start on `laptop`.
     pub fn chosen() -> Self {
         match std::env::var("VERDANCE_QUALITY").as_deref() {
             Ok("laptop") => Self::LAPTOP,
+            Ok("high") => Self::HIGH,
+            _ if cfg!(target_os = "macos") => Self::LAPTOP,
             _ => Self::HIGH,
         }
     }

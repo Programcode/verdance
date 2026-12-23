@@ -35,8 +35,10 @@ capture --out DIR
   --fps 2                pictures per second of trip
   --samples 8            frames averaged into each picture, 0 to draw as in play
   --played               fly with the real controls and a stand-in player, and show the hints
+  --jpeg                 small files instead of exact ones
   --live-streaming       load on the clock instead of waiting, to show stalls and popping
-compare A B --out DIR    differences between two capture folders";
+compare A B --out DIR    differences between two capture folders
+  --limit 12             fail if any picture is this different overall, 0 to 255, fine grain aside";
 
 struct Options {
     out: PathBuf,
@@ -48,6 +50,7 @@ struct Options {
     live: bool,
     samples: u32,
     played: bool,
+    jpeg: bool,
 }
 
 #[derive(Serialize)]
@@ -121,6 +124,7 @@ fn parse(args: &[String]) -> Options {
         live: false,
         samples: 2,
         played: false,
+        jpeg: false,
     };
     let mut args = args.iter();
     while let Some(a) = args.next() {
@@ -152,6 +156,7 @@ fn parse(args: &[String]) -> Options {
                     .unwrap_or_else(|| fail("--size looks like 1280x720"));
             }
             "--samples" => o.samples = number(value()) as u32,
+            "--jpeg" => o.jpeg = true,
             "--played" => o.played = true,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
@@ -203,8 +208,8 @@ pub fn run(args: &[String]) {
         renderer.lander.pose = trip.lander(seconds);
         let picture = target.draw(&gpu, &mut renderer, &view, o.samples);
         let drawn = start.elapsed();
-        let file = format!("{name}.png");
-        picture.save(o.out.join(&file)).expect("could not write the picture");
+        let file = format!("{name}.{}", if o.jpeg { "jpg" } else { "png" });
+        save(&picture, &o.out.join(&file));
 
         let dir = view.eye.normalize();
         let ground = planet.height(dir, 0.0);
@@ -405,7 +410,7 @@ impl Readback {
         samples: u32,
         hud: Option<&Hud>,
     ) -> RgbaImage {
-        let output = self.texture.create_view(&Default::default());
+        let output = self.view();
         if samples == 0 {
             renderer.render(gpu, view, &output);
         } else {
@@ -414,6 +419,15 @@ impl Readback {
         if let Some(hud) = hud {
             hud.draw(gpu, &output);
         }
+        self.read(gpu)
+    }
+
+    pub fn view(&self) -> wgpu::TextureView {
+        self.texture.create_view(&Default::default())
+    }
+
+    /// Bring back what was drawn.
+    pub fn read(&self, gpu: &Gpu) -> RgbaImage {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             self.texture.as_image_copy(),
@@ -471,6 +485,8 @@ struct Difference {
     file: String,
     /// Average difference per channel, 0 to 255.
     mean: f64,
+    /// The same after averaging every 16 pixel block. Ignores grain, catches a wrong picture.
+    coarse: f64,
     /// Largest average difference over any 16 pixel block. Finds small, local changes.
     worst_block: f64,
     worst_block_at: (u32, u32),
@@ -492,10 +508,12 @@ struct Comparison {
 pub fn compare(args: &[String]) {
     let mut folders = Vec::new();
     let mut out = PathBuf::from("comparison");
+    let mut limit = f64::MAX;
     let mut args = args.iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--out" => out = args.next().unwrap_or_else(|| fail("--out needs a value")).into(),
+            "--limit" => limit = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| fail("--limit needs a number")),
             _ => folders.push(PathBuf::from(a)),
         }
     }
@@ -511,7 +529,7 @@ pub fn compare(args: &[String]) {
     frames.sort_by(|x, y| y.worst_block.total_cmp(&x.worst_block));
 
     // Named shots always get a picture. So do the frames that changed most.
-    let named = |f: &str| trip::SHOTS.iter().any(|s| f == format!("{s}.png"));
+    let named = |f: &str| trip::SHOTS.contains(&f.split('.').next().unwrap_or_default());
     frames
         .iter()
         .enumerate()
@@ -519,14 +537,12 @@ pub fn compare(args: &[String]) {
         .collect::<Vec<_>>()
         .par_iter()
         .for_each(|(_, d)| {
-            side_by_side(&open(&a.join(&d.file)), &open(&b.join(&d.file)))
-                .save(out.join(&d.file))
-                .expect("could not write the comparison");
+            save(&side_by_side(&open(&a.join(&d.file)), &open(&b.join(&d.file))), &out.join(&d.file));
         });
 
-    println!("{:>24} {:>8} {:>11} {:>9}", "picture", "mean", "worst spot", "changed");
+    println!("{:>24} {:>8} {:>8} {:>11} {:>9}", "picture", "mean", "coarse", "worst spot", "changed");
     for d in frames.iter().take(12) {
-        println!("{:>24} {:>8.2} {:>11.1} {:>8.1}%", d.file, d.mean, d.worst_block, d.changed * 100.0);
+        println!("{:>24} {:>8.2} {:>8.2} {:>11.1} {:>8.1}%", d.file, d.mean, d.coarse, d.worst_block, d.changed * 100.0);
     }
     let missing = |x: &[String], y: &[String]| x.iter().filter(|f| !y.contains(f)).cloned().collect();
     let report = Comparison {
@@ -539,13 +555,18 @@ pub fn compare(args: &[String]) {
     };
     println!("{} of {} pictures are identical", report.identical, report.frames.len());
     write_json(&out.join("comparison.json"), &report);
+    let wrong: Vec<_> = report.frames.iter().filter(|d| d.coarse > limit).map(|d| d.file.as_str()).collect();
+    if !wrong.is_empty() || (limit < f64::MAX && !(report.only_in_a.is_empty() && report.only_in_b.is_empty())) {
+        eprintln!("These pictures don't match: {}. Missing: {:?} {:?}", wrong.join(", "), report.only_in_a, report.only_in_b);
+        std::process::exit(1);
+    }
 }
 
 fn pictures(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .unwrap_or_else(|e| fail(&format!("could not read {}: {e}", folder.display())))
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".png") && n != "sheet.png")
+        .filter(|n| (n.ends_with(".png") || n.ends_with(".jpg")) && n != "sheet.png")
         .collect();
     names.sort();
     names
@@ -559,12 +580,15 @@ fn difference(file: &str, a: &RgbaImage, b: &RgbaImage) -> Difference {
     let (w, h) = a.dimensions();
     let columns = w.div_ceil(BLOCK);
     let mut blocks = vec![(0u32, 0u32); (columns * h.div_ceil(BLOCK)) as usize];
+    let mut sums = vec![[0i32; 3]; blocks.len()];
     let (mut total, mut changed) = (0u64, 0u64);
     for ((x, y, p), q) in a.enumerate_pixels().zip(b.pixels()) {
         let d: u32 = (0..3).map(|c| p.0[c].abs_diff(q.0[c]) as u32).sum();
         total += d as u64;
         changed += (d > 24) as u64;
-        let block = &mut blocks[(y / BLOCK * columns + x / BLOCK) as usize];
+        let at = (y / BLOCK * columns + x / BLOCK) as usize;
+        (0..3).for_each(|c| sums[at][c] += p.0[c] as i32 - q.0[c] as i32);
+        let block = &mut blocks[at];
         block.0 += d;
         block.1 += 3;
     }
@@ -573,6 +597,7 @@ fn difference(file: &str, a: &RgbaImage, b: &RgbaImage) -> Difference {
     Difference {
         file: file.into(),
         mean: total as f64 / (w * h * 3) as f64,
+        coarse: sums.iter().flatten().map(|s| s.unsigned_abs() as f64).sum::<f64>() / (w * h * 3) as f64,
         worst_block: mean(worst),
         worst_block_at: (i as u32 % columns * BLOCK, i as u32 / columns * BLOCK),
         changed: changed as f64 / (w * h) as f64,
@@ -590,6 +615,18 @@ fn side_by_side(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
         page.put_pixel(w * 2 + x, y, Rgba([d(0), d(1), d(2), 255]));
     }
     page
+}
+
+/// PNG or JPEG, by the file's name.
+pub fn save(picture: &RgbaImage, path: &Path) {
+    let done = if path.extension().is_some_and(|e| e == "jpg") {
+        let file = std::fs::File::create(path).expect("could not create the picture");
+        let rgb = image::DynamicImage::from(picture.clone()).to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 90).encode_image(&rgb)
+    } else {
+        picture.save(path)
+    };
+    done.expect("could not write the picture");
 }
 
 fn open(path: &Path) -> RgbaImage {
