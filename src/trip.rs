@@ -39,7 +39,7 @@ const fn air(time: f64, back: f64, side: f64, height: f64) -> AirKey {
 
 const DOWN: [AirKey; 9] = [
     air(0.0, 900_000.0, -190_000.0, 560_000.0),
-    air(12.0, 640_000.0, -120_000.0, 420_000.0),
+    air(12.0, 560_000.0, -100_000.0, 400_000.0),
     air(28.0, 230_000.0, -42_000.0, 165_000.0),
     air(52.0, 40_000.0, -7_000.0, 21_000.0),
     air(68.0, 13_000.0, -1_900.0, 5_200.0),
@@ -87,9 +87,9 @@ const fn look(time: f64, subject: Subject, across: f64, rise: f64, fov: f64) -> 
 const SIDE: f64 = -0.34;
 
 const LOOKS: [LookKey; 19] = [
-    look(0.0, Subject::Ridge, 0.0, -0.20, 0.87),
-    look(12.0, Subject::Ridge, SIDE * 0.5, -0.12, 0.85),
-    look(26.0, Subject::Ridge, SIDE, 0.16, 0.50),
+    look(0.0, Subject::Ridge, SIDE * 0.5, -0.10, 0.80),
+    look(9.0, Subject::Ridge, SIDE, 0.02, 0.62),
+    look(28.0, Subject::Ridge, SIDE * 0.6, 0.12, 0.44),
     look(52.0, Subject::Ridge, SIDE, 0.22, 0.80),
     look(80.0, Subject::Ridge, SIDE, 0.45, 0.95),
     look(94.0, Subject::Ridge, SIDE, 0.66, 1.08),
