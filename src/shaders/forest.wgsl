@@ -87,7 +87,7 @@ fn stand(instance: u32) -> Stand {
     if s.shape.dithers == 0u {
         // Small plants grow out of the ground instead of dithering in.
         let range = plant_range(s.plant, s.shape);
-        s.scale *= smoothstep(range, range * 0.75, length(s.base)) * smoothstep(0.0, 1.0, cells[s.plant.cell].grown);
+        s.scale *= (1.0 - smoothstep(range * 0.75, range, length(s.base))) * smoothstep(0.0, 1.0, cells[s.plant.cell].grown);
     }
     return s;
 }
