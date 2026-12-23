@@ -40,7 +40,16 @@ struct Tile {
     used: u64,
 }
 
+/// What the ground costs, for metrics.json.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct TerrainStats {
+    pub tiles_drawn: usize,
+    pub tiles_missing: usize,
+    pub switches: u32,
+}
+
 pub struct Terrain {
+    pub stats: TerrainStats,
     planet: Arc<Planet>,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -142,6 +151,7 @@ impl Terrain {
         });
         gpu.queue.write_buffer(&indices, 0, bytemuck::cast_slice(&index));
         Self {
+            stats: TerrainStats::default(),
             planet,
             pipeline,
             layout,
@@ -180,6 +190,7 @@ impl Terrain {
         let missing: Vec<Key> = self.visible.iter().copied().filter(|k| !self.tiles.contains_key(k)).collect();
         let planet = &self.planet;
         let built: Vec<_> = missing.par_iter().map(|k| (*k, build(planet, *k))).collect();
+        self.stats.tiles_drawn = self.visible.len();
         for (k, (origin, vertices)) in built {
             let tile = self.upload(gpu, origin, &vertices);
             self.tiles.insert(k, tile);
@@ -215,6 +226,11 @@ impl Terrain {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
         Tile { origin, vertices: vb, uniform, bind_group, used: self.tick }
+    }
+
+    /// Where the drawn ground is along `dir`, metres above sea level.
+    pub fn drawn_height(&self, _dir: DVec3) -> Option<f64> {
+        None
     }
 
     pub fn draw(&self, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {

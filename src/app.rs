@@ -1,19 +1,21 @@
-//! The window, input and the frame loop. Rough stand-in: keyboard only.
+//! The window, input and the frame loop.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::flight::{Controls, Flight};
+use crate::flight::{Ground, Player};
 use crate::gpu::Gpu;
+use crate::input::Input;
 use crate::planet::Planet;
 use crate::renderer::Renderer;
+use crate::trip::Trip;
+use crate::view::View;
 
 struct Running {
     window: Arc<Window>,
@@ -26,17 +28,67 @@ struct Running {
 
 struct App {
     planet: Arc<Planet>,
-    flight: Flight,
-    keys: HashSet<KeyCode>,
+    player: Player,
+    input: Input,
+    /// The mouse steers while it is captured. Escape lets it go.
+    captured: bool,
+    time: f64,
     running: Option<Running>,
 }
 
 pub fn run() {
     let planet = Arc::new(Planet::new(1));
-    let flight = Flight::new(&planet);
+    let player = Player::in_orbit(&planet);
     let events = EventLoop::new().expect("no display to open a window on");
     events.set_control_flow(ControlFlow::Poll);
-    events.run_app(&mut App { planet, flight, keys: HashSet::new(), running: None }).unwrap();
+    let mut app = App { planet, player, input: Input::new(), captured: false, time: 0.0, running: None };
+    events.run_app(&mut app).unwrap();
+}
+
+impl App {
+    fn capture_mouse(&mut self, on: bool) {
+        let Some(r) = &self.running else { return };
+        self.captured = on
+            && r.window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| r.window.set_cursor_grab(CursorGrabMode::Confined))
+                .is_ok();
+        if !self.captured {
+            r.window.set_cursor_grab(CursorGrabMode::None).ok();
+        }
+        r.window.set_cursor_visible(!self.captured);
+        self.input.release();
+    }
+
+    fn draw(&mut self) {
+        let Some(r) = &mut self.running else { return };
+        let dt = r.last.elapsed().as_secs_f64().min(0.1);
+        r.last = Instant::now();
+        self.time += dt;
+        let controls = self.input.poll(dt);
+        let terrain = &r.renderer.terrain;
+        let drawn = |dir| terrain.drawn_height(dir);
+        let ground = Ground { planet: &self.planet, drawn: Some(&drawn) };
+        self.player.step(&ground, &controls, dt);
+        let eye = self.player.eye();
+        let view = View {
+            eye: eye.position,
+            rotation: eye.rotation,
+            fov_y: eye.fov_y as f32,
+            sun_dir: Trip::new(&self.planet).sun_at(self.time).as_vec3(),
+            time: self.time,
+        };
+        match r.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                r.renderer.render(&r.gpu, &view, &t.texture.create_view(&Default::default()));
+                r.gpu.queue.present(t);
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                r.surface.configure(&r.gpu.device, &r.config);
+            }
+            _ => {}
+        }
+    }
 }
 
 impl ApplicationHandler for App {
@@ -57,47 +109,45 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(r) = &mut self.running else { return };
         match event {
             WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::Focused(false) => self.capture_mouse(false),
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
+                let Some(r) = &mut self.running else { return };
                 (r.config.width, r.config.height) = (s.width, s.height);
                 r.surface.configure(&r.gpu.device, &r.config);
                 r.renderer.resize(&r.gpu, (s.width, s.height));
             }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if self.captured {
+                    self.input.button(button, state == ElementState::Pressed);
+                } else if state == ElementState::Pressed {
+                    self.capture_mouse(true);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(k) = event.physical_key {
-                    match event.state {
-                        ElementState::Pressed => self.keys.insert(k),
-                        ElementState::Released => self.keys.remove(&k),
-                    };
+                let PhysicalKey::Code(key) = event.physical_key else { return };
+                let down = event.state == ElementState::Pressed;
+                match key {
+                    KeyCode::Escape if down => self.capture_mouse(false),
+                    KeyCode::F11 if down && !event.repeat => {
+                        let Some(r) = &self.running else { return };
+                        let full = r.window.fullscreen().is_none().then_some(Fullscreen::Borderless(None));
+                        r.window.set_fullscreen(full);
+                    }
+                    _ => self.input.key(key, down),
                 }
             }
-            WindowEvent::RedrawRequested => {
-                let dt = r.last.elapsed().as_secs_f64().min(0.1);
-                r.last = Instant::now();
-                let axis = |a, b| self.keys.contains(&a) as i32 as f64 - self.keys.contains(&b) as i32 as f64;
-                let controls = Controls {
-                    forward: axis(KeyCode::KeyW, KeyCode::KeyS),
-                    right: axis(KeyCode::KeyD, KeyCode::KeyA),
-                    up: axis(KeyCode::Space, KeyCode::ShiftLeft),
-                    yaw: axis(KeyCode::ArrowRight, KeyCode::ArrowLeft),
-                    pitch: axis(KeyCode::ArrowUp, KeyCode::ArrowDown),
-                    roll: axis(KeyCode::KeyE, KeyCode::KeyQ),
-                };
-                self.flight.update(&self.planet, &controls, dt);
-                match r.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                        r.renderer.render(&r.gpu, &self.flight.view, &t.texture.create_view(&Default::default()));
-                        r.gpu.queue.present(t);
-                    }
-                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                        r.surface.configure(&r.gpu.device, &r.config);
-                    }
-                    _ => {}
-                }
-            }
+            WindowEvent::RedrawRequested => self.draw(),
             _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event
+            && self.captured
+        {
+            self.input.mouse_moved(x, y);
         }
     }
 

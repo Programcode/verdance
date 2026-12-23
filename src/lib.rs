@@ -7,6 +7,7 @@ pub mod clouds;
 pub mod flight;
 pub mod forest;
 pub mod gpu;
+pub mod input;
 pub mod light;
 pub mod planet;
 pub mod post;
