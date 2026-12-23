@@ -3,9 +3,6 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-/// Raise when anything that shapes the grids changes.
-const VERSION: u32 = 1;
-
 pub struct Cache {
     folder: Option<PathBuf>,
     seed: u32,
@@ -31,8 +28,10 @@ impl Cache {
         Self { folder: folder(), seed }
     }
 
-    pub fn get(&self, name: &str, len: usize, make: impl FnOnce() -> Vec<f32>) -> Vec<f32> {
-        let path = self.folder.as_ref().map(|f| f.join(format!("{name}-{}-v{VERSION}.f32", self.seed)));
+    /// `code` is the source that shapes this grid, so a changed planet is never mixed with an old one.
+    pub fn get(&self, name: &str, code: &[&str], len: usize, make: impl FnOnce() -> Vec<f32>) -> Vec<f32> {
+        let key = code.iter().flat_map(|c| c.bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        let path = self.folder.as_ref().map(|f| f.join(format!("{name}-{}-{key:016x}.f32", self.seed)));
         if let Some(path) = &path {
             let mut data = vec![0.0f32; len];
             let read = std::fs::File::open(path).and_then(|mut f| {
