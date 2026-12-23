@@ -659,8 +659,8 @@ impl Terrain {
         count
     }
 
-    /// Point the vertex buffers at one tile. The Mac runner's graphics driver ignores the base
-    /// vertex and base instance of a draw, so nothing here relies on them.
+    /// Point the vertex buffers at one tile. The Mac runner's graphics driver keeps
+    /// only 16 bits of a draw's base vertex, and there are more vertices than that.
     fn bind_tile(&self, pass: &mut wgpu::RenderPass<'_>, d: &Drawn, vertices: &wgpu::Buffer, offset: usize) {
         pass.set_vertex_buffer(0, vertices.slice(offset as u64..));
         pass.set_vertex_buffer(1, self.instances.slice((d.instance as usize * size_of::<Instance>()) as u64..));

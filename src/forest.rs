@@ -160,8 +160,8 @@ impl Forest {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
         let device = &gpu.device;
         let mut flora = Flora::build(1);
-        // Point every index straight at its vertex. The Mac runner's graphics driver ignores the
-        // base vertex of a draw.
+        // Point every index straight at its vertex. The Mac runner's graphics driver keeps
+        // only 16 bits of a draw's base vertex.
         for m in &mut flora.meshes {
             for i in &mut flora.indices[m.solid.start as usize..m.cutout.end as usize] {
                 *i += m.base_vertex as u32;
