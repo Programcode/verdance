@@ -19,9 +19,10 @@ struct CloudField {
 @group(1) @binding(1) var weather_globe: texture_cube<f32>;
 @group(1) @binding(2) var weather_site: texture_2d<f32>;
 @group(1) @binding(3) var big_noise: texture_3d<f32>;
-@group(1) @binding(4) var fine_noise: texture_3d<f32>;
-@group(1) @binding(5) var tiled: sampler;
-@group(1) @binding(6) var smooth_edge: sampler;
+// 4 to 6 belong to clouds_shadow_map.wgsl.
+@group(1) @binding(7) var fine_noise: texture_3d<f32>;
+@group(1) @binding(8) var tiled: sampler;
+@group(1) @binding(9) var smooth_edge: sampler;
 
 const CLOUD_BASE: f32 = 1450.0;
 const CLOUD_TOP: f32 = 9500.0;

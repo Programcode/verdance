@@ -91,6 +91,13 @@ fn turn_about(v: vec3f, axis: vec3f, angle: f32) -> vec3f {
     return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
 }
 
+// Ahead of and beside the landmark, in planet radii: x towards the arriving player, y to their right.
+fn on_ground(at: vec2f) -> vec3f {
+    let along = paint.mode.zw;
+    let p = along * at.x + vec2f(-along.y, along.x) * at.y;
+    return paint.east.xyz * p.x + paint.north.xyz * p.y;
+}
+
 struct Storms { dir: vec3f, cloud: f32, clear: f32, high: f32 };
 
 // Winds the pattern up around each storm and adds its arms.
@@ -105,8 +112,8 @@ fn storms(dir: vec3f) -> Storms {
         var size = mix(0.13, 0.24, r.z);
         if i == 14 {
             // One the player always sees from the opening orbit, clear of the landmark.
-            center = normalize(paint.site.xyz + paint.north.xyz * 0.2 - paint.east.xyz * 0.17);
-            size = 0.12;
+            center = normalize(paint.site.xyz + on_ground(vec2f(-0.015, -0.15)));
+            size = 0.085;
         } else if dot(center, paint.site.xyz) > 0.86 {
             continue;
         }
@@ -172,14 +179,33 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
 
     c += clumps * 0.42 * smoothstep(0.05, 0.4, c);
     // The first view from orbit looks across this country: keep it broken.
-    c -= hump(length(dir - paint.site.xyz + 0.05 * paint.north.xyz), 0.0, 0.26) * 0.12;
+    let stormy_c = c;
+    let away = dir - paint.site.xyz;
+    let here = vec2f(dot(away, on_ground(vec2f(1.0, 0.0))), dot(away, on_ground(vec2f(0.0, 1.0))));
+    let country = hump(length(here - vec2f(0.08, 0.0)), 0.0, 0.2);
+    c -= country * 0.3;
+    // Open water on the way in, on the left.
+    c -= hump(length((here - vec2f(0.075, -0.07) + curl.xy * 0.02) / vec2f(1.3, 1.0)), 0.0, 0.05) * 0.75;
+    // A front beyond the ridge: a long tall band with clean dry air behind it.
+    let line = here.x + 0.052 + here.y * 0.35 + 1.3 * here.y * here.y + curl.x * 0.012 + bend.x * 0.01;
+    let wall = hump(line, 0.0, 0.0085) * country;
+    c = mix(c, 1.0 + streaks * 0.5 + lumps * 0.4, wall * 0.9);
+    c -= hump(line, 0.03, 0.016) * country * 0.5 + hump(line, -0.026, 0.012) * country * 0.35;
+    // Streets: rows of heaps along the wind.
+    if extra > 0 {
+        let row = sin((here.y - here.x * 0.45 + curl.y * 0.011) * 6.2832 * 6371.0 / 11.0);
+        let where_rows = smoothstep(-0.05, 0.2, fbm(dir * 38.0 + 8.0, 3)) * smoothstep(0.0, 0.35, c);
+        c += (row * (0.3 + lumps * 0.7) - 0.08) * where_rows * (1.0 - wall);
+    }
+    // The storm keeps its own shape.
+    c = mix(c, stormy_c, clamp(s.cloud * 1.6 + s.clear, 0.0, 1.0));
     // Even a full overcast has thin places.
     c = select(c, 0.45 + 0.5 * tanh((c - 0.45) * 1.5) + (streaks + lumps) * 0.12, c > 0.45);
 
     let deep = clamp(wet * 0.75 + s.cloud * 0.45 + stormy * 0.2 + lumps * 0.8 + 0.22, 0.0, 1.0);
-    let kind = mix(deep, 0.12, quilt * 0.8) * smoothstep(0.15, 0.7, c) + 0.12;
+    let kind = max(mix(deep, 0.12, quilt * 0.8) * smoothstep(0.15, 0.7, c) + 0.12, wall * (0.8 + lumps * 0.5));
     let wind = fbm((q + curl * 0.05) * vec3f(5.0, 17.0, 5.0) + 31.0, 7 + extra);
-    let high = clamp(wind * 1.5 + broad * 0.5 + s.high * 0.55 + wet * 0.2 - dry * 0.15 + 0.02, 0.0, 1.0);
+    let high = clamp(wind * 1.5 + broad * 0.5 + s.high * 0.55 + wet * 0.15 - dry * 0.15 - country * 0.22, 0.0, 1.0);
     let ragged = clamp(0.5 + fbm(q * 14.0 + 2.0, 4) * 0.9 + s.clear * 0.3, 0.0, 1.0);
     return vec4f(clamp(c, 0.0, 1.0), clamp(kind, 0.0, 1.0), high, ragged);
 }
@@ -218,6 +244,23 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 14.5, -1.0);
     let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(5.2, 6.5)));
     near = vec4f(max(near.r, lobe * 0.9), mix(near.g, 0.86, lobe), near.b, mix(near.a, 0.4, lobe));
+    // Towers behind the summit, for the ridge to stand against from the clearing.
+    let stage = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
+    let bent = stage + vec2f(rolls * 1.5 + fbm(w / 5.0, 4), fbm(w / 6.0 + 2.0, 5)) * 4.5;
+    // Where, how wide, how tall: three peaks on a range that grows out of the deck behind.
+    let spots = array<vec4f, 8>(
+        vec4f(-15.0, -5.5, 6.0, 0.98), vec4f(-17.5, 4.0, 7.5, 1.0), vec4f(-14.0, 11.5, 5.0, 0.86),
+        vec4f(-20.0, -14.0, 7.0, 0.9), vec4f(-22.0, 13.0, 7.5, 0.7), vec4f(-26.0, -2.0, 9.0, 0.75),
+        vec4f(-29.0, -13.0, 9.0, 0.6), vec4f(-33.0, 6.0, 11.0, 0.62));
+    var tower = 0.0;
+    var foot = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let r = length(bent - spots[i].xy) / spots[i].z;
+        tower = max(tower, spots[i].w * (1.0 - smoothstep(0.1, 1.15, r) * 0.75));
+        foot = max(foot, 1.0 - smoothstep(0.7, 1.05, r));
+    }
+    tower *= foot;
+    near = vec4f(max(near.r, foot * (0.7 + tower * 0.25)), max(near.g, tower), near.b, mix(near.a, 0.3, foot));
     return clamp(mix(near, base, far), vec4f(0.0), vec4f(1.0));
 }
 

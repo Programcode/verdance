@@ -292,7 +292,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         rock.color *= mix(vec3f(1.0), vec3f(1.0 + 0.34 * beds, 1.0 + 0.27 * beds, 1.0 + 0.20 * beds), smoothstep(0.1, 0.5, steep));
         // Water stains run down steep faces.
         let stain = blotches(Spot(vec3f(s.p.xy + s.p.z * 0.03, 0.0), s.dx, s.dy, s.n, s.eye, s.sun, 0.0), 32.0);
-        let run = smoothstep(0.55, 0.35, stain) * smoothstep(0.2, 0.5, steep) * saturate(moisture * 1.6);
+        let run = (1.0 - smoothstep(0.35, 0.55, stain)) * smoothstep(0.2, 0.5, steep) * saturate(moisture * 1.6);
         rock.color *= mix(1.0, 0.42, run);
         rock.rough = mix(rock.rough, 0.26, run);
         rock.rough *= 1.0 - 0.25 * moisture;
@@ -320,7 +320,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         g = blend_matter(g, tops, crown);
     }
 
-    let snow = saturate(cover.y * 1.4 + uneven * 0.5 * step(0.01, cover.y)) * smoothstep(0.45, 0.25, steep);
+    let snow = saturate(cover.y * 1.4 + uneven * 0.5 * step(0.01, cover.y)) * (1.0 - smoothstep(0.25, 0.45, steep));
     if snow > 0.0 {
         g = cover_with(g, matter(s, SNOW, 4.0), snow);
     }
