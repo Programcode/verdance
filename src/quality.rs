@@ -1,6 +1,8 @@
 //! How much to spend on light. Everything else about the picture stays the same.
 
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+use crate::gpu::Gpu;
+
+#[derive(Clone, Copy, Debug)]
 pub struct Quality {
     /// Share of the output resolution the scene is drawn at. The temporal filter makes up the rest.
     pub render_scale: f32,
@@ -53,12 +55,13 @@ impl Quality {
         (scale(output.0), scale(output.1))
     }
 
-    /// `VERDANCE_QUALITY=laptop` or `high`. Macs start on `laptop`.
-    pub fn chosen() -> Self {
+    /// Graphics built into the processor, as in every laptop we aim for, get the light
+    /// setting. `VERDANCE_QUALITY=laptop` or `high` overrides it.
+    pub fn chosen(gpu: &Gpu) -> Self {
         match std::env::var("VERDANCE_QUALITY").as_deref() {
             Ok("laptop") => Self::LAPTOP,
             Ok("high") => Self::HIGH,
-            _ if cfg!(target_os = "macos") => Self::LAPTOP,
+            _ if gpu.adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu => Self::LAPTOP,
             _ => Self::HIGH,
         }
     }
