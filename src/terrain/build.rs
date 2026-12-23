@@ -114,7 +114,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
         for i in 0..SIDE {
             let dir = at(i, j);
             let height = planet.height(dir, mesh_wave);
-            world.push((dir * (PLANET_RADIUS + height), height as f32));
+            world.push((dir * (PLANET_RADIUS + height) + planet.overhang(dir, height), height as f32));
         }
     }
     let origin = world[grid_index(QUADS / 2, QUADS / 2)].0;

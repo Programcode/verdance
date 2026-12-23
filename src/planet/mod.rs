@@ -82,6 +82,8 @@ struct Ground {
     bank: f32,
     river: f64,
     clearing: f32,
+    /// 1 on a boulder.
+    stone: f32,
 }
 
 impl Planet {
@@ -94,7 +96,7 @@ impl Planet {
         let (country, valley) = region::build(&mut globe, &local, &rivers, seed, &cache);
 
         // The clearing sits on the first bend with the summit straight across the water.
-        let near = DVec2::new(100.0, 5_750.0);
+        let near = DVec2::new(150.0, 5_790.0);
         let i = (1..line.len()).min_by(|&a, &b| (line[a].at - near).length().total_cmp(&(line[b].at - near).length())).unwrap();
         let side = (line[i].at - line[i - 1].at).normalize().perp();
         let summit = {
@@ -113,7 +115,7 @@ impl Planet {
             best.1
         };
         let away = if side.dot(summit - line[i].at) > 0.0 { -side } else { side };
-        let landing = line[i].at + away * (line[i].half + 62.0);
+        let landing = line[i].at + away * (line[i].half + 27.0);
         let site = Site {
             landmark: local.to_dir(summit.x, summit.y),
             landing: local.to_dir(landing.x, landing.y),
@@ -199,8 +201,9 @@ impl Planet {
             };
             let shore = mix(|f| &f.shore);
             if shore < 4_000.0 {
+                let beach = smoothstep(170.0, 60.0, (DVec2::new(x, y) - self.landing).length());
                 let (side, level, half) = (mix(|f| &f.side), mix(|f| &f.level), mix(|f| &f.half));
-                let (h, b, c) = self.river_bed(p, side, shore, level, half, height, min_wavelength);
+                let (h, b, c) = self.river_bed(p, beach, side, shore, level, half, height, min_wavelength);
                 height = noise::lerp(height, h, in_country);
                 bank = b;
                 river = level;
@@ -258,18 +261,20 @@ impl Planet {
             let (a, b) = (at(p, 14.0, self.seed + 122), at(p, 5.5, self.seed + 123));
             height += lumpy * in_valley * (0.55 * (a + 0.35 * a.abs()) * fade(14.0) + 0.22 * b * fade(5.5));
         }
+        let mut stone = 0.0;
         if in_valley > 0.0 && min_wavelength < 12.0 {
             let stones = (0.10 + 0.9 * smooth(0.02, 0.3, hard) + 0.5 * smooth(14.0, 2.0, bank.abs())) * (1.0 - clearing) * smooth(1.6, 0.7, slope);
             let (h, s) = self.boulders(x, y, stones, min_wavelength);
             height += (h * in_valley as f32) as f64;
             slope = slope.max(s);
+            stone = smooth(0.02, 0.12, h) * in_valley as f32;
         }
-        Ground { height, slope, hard: cliff, relief, bank, river, clearing }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing, stone }
     }
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
     #[allow(clippy::too_many_arguments)]
-    fn river_bed(&self, p: DVec3, side: f64, shore: f64, level: f64, half: f64, land: f64, min_wavelength: f64) -> (f64, f32, f32) {
+    fn river_bed(&self, p: DVec3, beach: f64, side: f64, shore: f64, level: f64, half: f64, land: f64, min_wavelength: f64) -> (f64, f32, f32) {
         let size = half / 22.0;
         // The signed distance is sharper for streams, the shore distance is right where lakes and streams meet.
         let dist = noise::lerp(side.abs(), shore + half, smoothstep(60.0, 160.0, half));
@@ -281,7 +286,8 @@ impl Planet {
         // Keep the line of the river visible a little longer than its true width would allow.
         let half = half.max((0.55 * min_wavelength).min(half * 3.0));
         // Bars build out from one bank while the other is cut.
-        let bar = smoothstep(-0.25, 0.6, wave * side.signum());
+        // At the clearing the near bank always slopes gently into the pool.
+        let bar = smoothstep(-0.25, 0.6, wave * side.signum()).max(beach);
         let edge = half * (1.0 + 0.85 * ragged) + half.min(60.0) * 0.10 * wave - fine * 2.2;
         let d = dist - edge;
         let mut h = if d < 0.0 {
@@ -347,17 +353,23 @@ impl Planet {
                 if unit(h) as f32 >= density * chance {
                     continue;
                 }
-                let u = |k: u32| unit(h.wrapping_mul(0x9e37_79b9).rotate_left(k * 7).wrapping_mul(0x85eb_ca6b)) as f32;
+                let u = |k: u32| unit((h ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b).rotate_left(13).wrapping_mul(0xc2b2_ae35)) as f32;
                 let r = cell as f32 * (0.16 + 0.28 * u(1) * u(2));
                 let jitter = cell as f32 * 0.5 - r;
                 let px = ((x - (cx + ox + 0.5) * cell) as f32 - jitter * (2.0 * u(3) - 1.0)) / r;
                 let py = ((y - (cy + oy + 0.5) * cell) as f32 - jitter * (2.0 * u(4) - 1.0)) / r;
                 let (s, c) = (u(5) * std::f32::consts::TAU).sin_cos();
                 let (a, b) = ((px * c + py * s) * (1.0 + 0.5 * u(6)), (py * c - px * s) * 1.05);
-                // Between round and blocky.
-                let d = 0.6 * (a * a + b * b) + 0.4 * (a.powi(4) + b.powi(4));
+                let d = a * a + b * b;
                 if d < 1.0 {
-                    let v = r * (0.75 + 0.4 * u(7)) * (1.0 - d * d) * (1.0 - 0.18 * (a + 0.3)) * fade;
+                    // Broken faces around a tilted top, all inside a low dome so the edge always meets the ground.
+                    let mut v = 0.38 + 0.34 * u(7) + 0.30 * (u(8) - 0.5) * a + 0.24 * (u(9) - 0.5) * b;
+                    for k in 0..5 {
+                        let (s, c) = ((k as f32 + 0.7 * u(10 + k)) * (std::f32::consts::TAU / 5.0)).sin_cos();
+                        let steep = 0.8 + 1.9 * u(15 + k);
+                        v = v.min((0.50 + 0.32 * u(20 + k) - a * c - b * s) * steep);
+                    }
+                    let v = r * v.min(1.5 * (1.0 - d)).max(0.0) * fade;
                     if v > top {
                         top = v;
                         slope = 0.4 + 1.6 * d;
@@ -394,7 +406,7 @@ impl Planet {
         let high = smooth(5.0, -2.0, warmth);
         // Fallen rock below cliffs keeps trees off in tongues.
         let scree = smooth(0.42, 0.62, g.slope + 0.35 * small + 0.25 * patch) * smooth(0.01, 0.12, g.hard);
-        let rock = bare.max(scree * 0.9).max(g.hard * smooth(0.35, 0.8, g.slope)).max(high * 0.75 * smooth(0.12, 0.45, g.slope + 0.2 * g.relief));
+        let rock = bare.max(scree * 0.9).max(0.85 * g.stone).max(g.hard * smooth(0.35, 0.8, g.slope)).max(high * 0.75 * smooth(0.12, 0.45, g.slope + 0.2 * g.relief));
         let snow = smooth(-0.5, -5.0, warmth + 2.0 * small) * smooth(1.5, 0.8, g.slope);
         let beach = smooth(7.0, 2.5, h as f32 + 2.0 * small) * smooth(0.25, 0.1, g.slope) * (h > -30.0) as u32 as f32 * narrow(140.0);
         let bar = smooth(1.5, 0.7, (h - g.river).min(1e6) as f32) * smooth(40.0, 20.0, g.bank) * narrow(30.0);
