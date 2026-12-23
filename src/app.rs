@@ -14,7 +14,7 @@ use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Input;
-use crate::planet::{PLANET_RADIUS, Planet};
+use crate::planet::Planet;
 use crate::renderer::Renderer;
 use crate::trip::{self, Sun, Trip};
 use crate::view::View;
@@ -84,10 +84,7 @@ impl App<'_> {
             if self.time > 2.0 {
                 tour.frames.push((self.time, whole * 1e3));
             }
-            let trip = tour.trip.get_or_insert_with(|| {
-                let landing = tour.planet.site().landing * PLANET_RADIUS;
-                Trip::among(tour.planet, &r.renderer.forest.trunks_near(landing, 90.0))
-            });
+            let trip = tour.trip.get_or_insert_with(|| Trip::through(tour.planet, &r.renderer.forest.placement));
             let view = trip.view(self.time);
             r.renderer.lander.pose = trip.lander(self.time);
             r.show(&view, false);

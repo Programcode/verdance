@@ -62,7 +62,7 @@ fn main() {
     let to = site.landmark - site.landing;
     let onward = (to - up * to.dot(up)).normalize();
     let right = onward.cross(up);
-    let trip = Trip::new(&planet);
+    let trip = Trip::through(&planet, &renderer.forest.placement);
     if names.is_empty() {
         names = PLACES.iter().map(|p| p.0.to_string()).collect();
     }

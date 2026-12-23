@@ -6,7 +6,7 @@
 
 use glam::{DQuat, DVec2, DVec3, dvec2};
 
-use crate::forest::Trunk;
+use crate::forest::{Placement, Trunk};
 use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
@@ -193,8 +193,14 @@ impl<'a> Trip<'a> {
         Self::among(planet, &[])
     }
 
+    /// The trip through the forest as it grows, led round its trees.
+    pub fn through(planet: &'a Planet, forest: &Placement) -> Self {
+        let landing = surface_point(planet, planet.site().landing);
+        Self::among(planet, &forest.trunks_near(planet, landing, 90.0))
+    }
+
     /// The trip with its walk led round these trees.
-    pub fn among(planet: &'a Planet, trees: &[Trunk]) -> Self {
+    fn among(planet: &'a Planet, trees: &[Trunk]) -> Self {
         let site = planet.site();
         let landing = site.landing;
         let onward = tangent(site.landmark, landing);
@@ -304,7 +310,7 @@ impl<'a> Trip<'a> {
         let leg = Leg { start: 0.0, end: 1.0, from, to, bend, before: 0.0, level: Vec::new() };
         let near = |p: DVec2| self.trees.iter().map(|(t, r)| t.distance(p) - r).fold(f64::MAX, f64::min);
         let worst = (0..=60).map(|i| near(leg.at(leg.length() * i as f64 / 60.0))).fold(f64::MAX, f64::min);
-        if worst < 1.0 { 20.0 } else { 0.0 }
+        if worst < 1.6 { 20.0 } else { 0.0 }
     }
 
     /// How well trunks close by stand either side of the summit, 0 to 1.
@@ -522,6 +528,13 @@ impl<'a> Trip<'a> {
         SHOTS[nearest.unwrap()]
     }
 
+    /// Metres from an eye to the bark of the nearest tree near the landing.
+    pub fn nearest_trunk(&self, eye: DVec3) -> Option<f64> {
+        let d = eye - self.landing * eye.length();
+        let p = dvec2(d.dot(self.onward), d.dot(self.right));
+        self.trees.iter().map(|(t, r)| t.distance(p) - r).min_by(f64::total_cmp)
+    }
+
     /// Height above the ground straight below.
     pub fn clearance(&self, eye: DVec3) -> f64 {
         eye.length() - PLANET_RADIUS - self.planet.height(eye.normalize(), 0.0)
@@ -645,27 +658,18 @@ mod tests {
         println!("sharpest view change {:.4} rad/s at {:.1} s", worst.1, worst.0);
     }
 
-    /// Trees standing on the usual route must send the walk another way.
+    /// The walk through the forest as it really grows keeps clear of every trunk.
     #[test]
     fn the_walk_goes_round_trees() {
         let planet = test_planet();
-        let plain = Trip::new(planet);
-        let trees: Vec<Trunk> = (plain.legs.iter())
-            .map(|l| {
-                let dir = plain.spot(l.at(l.length() * 0.6));
-                Trunk { base: surface_point(planet, dir), radius: 1.3, height: 40.0 }
-            })
-            .collect();
-        let trip = Trip::among(planet, &trees);
+        let plants = crate::forest::plants(&crate::flora::Flora::build(1));
+        let trip = Trip::through(planet, &Placement::new(planet, plants));
+        println!("{} trees, walk {:?}", trip.trees.len(), trip.legs.iter().map(|l| (l.from, l.to)).collect::<Vec<_>>());
+        assert!(trip.trees.len() > 5, "found {} trees round the landing", trip.trees.len());
         for i in 0..600 {
             let time = STEP_OUT + 2.3 + i as f64 * 0.09;
-            let eye = trip.view(time).eye;
-            let up = eye.normalize();
-            for t in &trees {
-                let gap = eye - t.base;
-                let gap = (gap - up * gap.dot(up)).length() - t.radius as f64;
-                assert!(gap > 0.7, "{gap:.2} m from a trunk at {time:.1} s");
-            }
+            let gap = trip.nearest_trunk(trip.view(time).eye).unwrap();
+            assert!(gap > 1.2, "{gap:.2} m from a trunk at {time:.1} s");
         }
     }
 }

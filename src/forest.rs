@@ -21,8 +21,8 @@ use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
-pub use place::Trunk;
-use place::{Placement, kind_range};
+use place::kind_range;
+pub use place::{Placement, Trunk, plants};
 use stream::Stream;
 
 const COMMON: &str = include_str!("shaders/forest_common.wgsl");
@@ -134,7 +134,7 @@ impl Trees {
 
 pub struct Forest {
     planet: Arc<Planet>,
-    placement: Arc<Placement>,
+    pub placement: Arc<Placement>,
     stream: Stream,
     flora: Flora,
     args: Vec<DrawArgs>,
