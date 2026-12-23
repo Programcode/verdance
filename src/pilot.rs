@@ -145,10 +145,10 @@ pub enum MoonStage {
     Cross,
     LookAround,
     StepOut,
-    /// Off to one side, then turn round to the lander.
+    /// Away from the planet, then turn round: the lander stands under it.
     Stroll,
     Regard,
-    /// Long leaps towards the planet.
+    /// Long leaps past the lander, to the edge.
     Lope,
     LookBack,
     Return,
@@ -193,13 +193,15 @@ impl MoonPilot {
         // Towards the planet along the ground, and to the left of that.
         let onward = tangent(to(list[PLANET].center()), up);
         let left = up.cross(onward);
+        // The ground falls away 15 m from the lander.
+        let edge = p.lander().0 + left * 7.0 + onward * 11.0 + up * 1.7;
         let height = list[p.body()].altitude(eye);
         let gaze = match self.stage {
             FindMoon => Some(to(list[MOON].center())),
             Cross if p.body() == PLANET && WORLD_IN_VIEW.contains(&height) => Some(to(list[PLANET].center())),
-            Stroll => Some((left * 0.9 + onward * 0.45 - up * 0.1).normalize()),
-            Regard => Some(to(p.lander().0 + up * 2.2)),
-            Lope => Some((onward - up * 0.08).normalize()),
+            Stroll => Some((left * 0.5 - onward - up * 0.08).normalize()),
+            Regard => Some(to(p.lander().0 + up * 4.5)),
+            Lope => Some((tangent(to(edge), up) - up * 0.08).normalize()),
             LookBack => Some((onward + up * 0.2).normalize()),
             Return => Some(tangent(to(p.lander().0), up)),
             FindHome => Some(to(list[PLANET].center())),
@@ -218,12 +220,12 @@ impl MoonPilot {
             Cross | ComeHome => (p.parked(), idle),
             LookAround => (t > 4.0, idle),
             StepOut => (p.walking(), tap),
-            Stroll => (away > 15.0, if t > 1.0 { walk } else { idle }),
+            Stroll => (away > 24.0, if t > 1.0 { walk } else { idle }),
             Regard => (t > 7.0, idle),
             Lope => {
-                let turned = t > 2.0;
-                let leap = Controls { fast: (7.0..14.0).contains(&t), jump: (11.0..11.2).contains(&t), ..walk };
-                (t > 18.0, if turned { leap } else { idle })
+                let there = (edge - eye).dot(onward) < 2.5;
+                let leap = Controls { fast: t > 4.0, jump: (6.0..6.2).contains(&t), ..walk };
+                (there || t > 25.0, if t > 1.5 && !there { leap } else { idle })
             }
             LookBack => (t > 9.0, idle),
             Return => (p.near_lander(), if t > 2.5 { walk } else { idle }),

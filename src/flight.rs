@@ -359,7 +359,8 @@ impl Player {
     fn choose_body(&mut self, world: &World) {
         let position = self.center + self.lander.position;
         let list = world.bodies.list();
-        let nearest = (0..list.len()).min_by(|a, b| list[*a].altitude(position).total_cmp(&list[*b].altitude(position))).unwrap();
+        let height = |i: &usize| list[*i].altitude(position);
+        let nearest = (0..list.len()).min_by(|a, b| height(a).total_cmp(&height(b))).unwrap();
         if nearest == self.body || !matches!(self.mode, Mode::Fly) {
             return;
         }
@@ -373,7 +374,8 @@ impl Player {
             Some(Course { goal: Goal::Cross { to }, time, .. }) if to == nearest => {
                 let ground = Ground::of(&*list[nearest]);
                 let (landmark, landing) = home(world.bodies, nearest);
-                Some(Course { time, arriving: true, ..landing_course(&ground, self.lander.position, landmark, landing, ARRIVING_PACE) })
+                let landing = landing_course(&ground, self.lander.position, landmark, landing, ARRIVING_PACE);
+                Some(Course { time, arriving: true, ..landing })
             }
             _ => None,
         };
@@ -681,6 +683,7 @@ impl Player {
         dt: f64,
     ) -> DVec3 {
         let position = self.lander.position;
+        let roof = if self.level { up } else { self.roof };
         let start = smooth(course.time / 5.0);
         let (velocity, target, pace) = match course.goal {
             Goal::Land { landmark, landing } => {
@@ -731,12 +734,14 @@ impl Player {
                 let clearing = smooth((clear - 60.0) / 6_000.0);
                 let shallow = (0.5 - straight.dot(up)).max(0.0) * (1.0 - smooth((clear - 3.0e5) / 1.5e6));
                 let way = (up * (1.0 - clearing) + straight * clearing + up * shallow).normalize();
-                (way * pace, straight, pace.max(4.0))
+                // While the ground is still near, keep it in the lower half of the view.
+                let low = 1.0 - smooth((clear - 12_000.0) / 60_000.0);
+                let target = turned(straight, dvec2(0.0, -0.13 * low), roof);
+                (way * pace, target, pace.max(4.0))
             }
         };
 
         // Sticks lean on the course instead of fighting it.
-        let roof = if self.level { up } else { self.roof };
         let ahead = tangent(self.look, roof);
         let right = ahead.cross(roof);
         let pull = if c.travel.y < 0.0 { 1.0 + 0.8 * c.travel.y } else { 1.0 + 0.7 * c.travel.y };

@@ -61,6 +61,7 @@ cargo run --release                          fly it
 cargo run --release -- tour                  watch the trip in a window, then print real frame times
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
+      --moon                                 the moon trip instead: planet to moon and back
       --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
       --played                               a stand-in player presses the real controls, hints included
@@ -69,9 +70,11 @@ cargo run --release -- compare A B --out DIR what changed between two capture fo
 
 The scripted trip has a fixed clock, so the same frame number is always the same camera, sun and wind. Named shots: `orbit`, `break` (the ridge through the clouds), `descent`, `approach`, `landing`, `canopy` (looking up beside the ridge), `walk`, `takeoff`. The camera is placed from the landing and the landmark, so it follows the site when the planet changes.
 
+The moon trip (`src/moon_trip.rs`) is recorded once at start from a stand-in player pressing the real controls, so it shows what a player gets. Named shots: `moonrise`, `crossing`, `moonfall`, `moonland`, `lookback`.
+
 A capture waits for terrain and plants to finish loading unless `--live-streaming` is given, which keeps loading on the clock to expose stalls and popping. It writes `metrics.json` beside the frames, including any camera jump, and `sheet.png` with frames from the whole run.
 
-`flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code.
+`flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code. It keeps its positions relative to the nearest body (`src/body.rs`) and changes over halfway between them, far from anything that could show it. Speed follows the distance to the nearest ground. Near a body the view is held level. In space it floats free and settles level again on the way down.
 
 ## Ownership
 
@@ -85,5 +88,5 @@ A capture waits for terrain and plants to finish loading unless `--live-streamin
 | `src/forest.rs`, `shaders/forest*.wgsl` | forest: placing and drawing plants |
 | `src/life.rs`, `shaders/life.wgsl` | life: flocks, and motes, leaves and fireflies near the eye |
 | `src/shadow.rs`, `src/light.rs`, `src/post.rs` and their shaders | light |
-| `src/flight.rs`, `src/input.rs`, `src/trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
+| `src/flight.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/moon_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
 | `src/gpu.rs`, `src/renderer.rs`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |
