@@ -24,7 +24,7 @@ fn main() {
     let readback = Readback::new(&gpu, size);
     let site = *planet.site();
     let time = trip::shot_time("landing").unwrap();
-    let sun_dir = Trip::new(&planet).sun_at(time).as_vec3();
+    let sun_dir = Trip::new(&planet).view(time).sun_dir;
     for spot in spots {
         let (name, numbers) = spot.split_once('=').expect("NAME=AHEAD,RIGHT,HEIGHT,YAW,PITCH");
         let n: Vec<f64> = numbers.split(',').map(|v| v.parse().expect("a number")).collect();
