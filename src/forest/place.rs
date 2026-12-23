@@ -306,7 +306,7 @@ const VIEWS: [(f64, f64, f64); 2] = [(0.0, 0.0, 15.0), (30.0, 28.0, 9.0)];
 /// straight ahead to the right.
 const PROPS: [(f64, f64, Kind, usize, f32, f32); 7] = [
     // A fallen giant along the river bank: low in the landing view, across the walk.
-    (47.0, -4.0, Kind::Giant, 2, 0.85, 32.0),
+    (47.0, -4.0, Kind::Giant, 2, 0.85, 212.0),
     (41.0, 2.5, Kind::Boulder, 3, 1.1, 30.0),
     // An arch of roots under the trees, off to the side of the summit.
     (44.0, 43.0, Kind::Giant, 0, 1.0, 112.0),
@@ -693,7 +693,9 @@ impl Placement {
             let steps = (self.plants[p.shape].crown_radius * p.scale / 1.5) as i32;
             (-steps..=steps).map(move |i| {
                 let dir = (p.dir + p.along * (i as f64 * 1.5 / PLANET_RADIUS)).normalize();
-                Trunk { base: dir * (PLANET_RADIUS + planet.height(dir, 0.0)), radius: 1.7 * p.scale, height: 2.5 * p.scale }
+                // The torn-up root plate at the near end is far wider than the trunk.
+                let radius = if i <= 1 - steps { 4.2 } else { 1.7 };
+                Trunk { base: dir * (PLANET_RADIUS + planet.height(dir, 0.0)), radius: radius * p.scale, height: 2.5 * p.scale }
             })
         })
     }
@@ -724,7 +726,7 @@ impl Placement {
         let light = 1.05 + (patches(g.dir, 270.0, 23) - 0.5) * 1.3 + rng.range(-0.22, 0.22);
         let mut tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.3, 1.0 - warm * 0.7) * light.max(0.45);
         // Here and there a crown is in bloom, more of them together in some stands.
-        if rng.unit() < 0.012 + 0.09 * smooth(0.6, 0.72, patches(g.dir, 520.0, 24)) {
+        if rng.unit() < 0.004 + 0.16 * smooth(0.68, 0.76, patches(g.dir, 330.0, 24)) {
             let deep = rng.unit();
             tint = Vec3::new(1.95, 1.15 - 0.75 * deep, 0.45 - 0.2 * deep);
         }

@@ -23,13 +23,15 @@ use crate::shadow::{self, Cascade, Glow, Shadow};
 use crate::view::View;
 use place::kind_range;
 pub use place::{Placement, Trunk, plants};
+pub use stream::PlantsMissing;
 use stream::Stream;
 
 const COMMON: &str = include_str!("shaders/forest_common.wgsl");
 const DRAW: &str = include_str!("shaders/forest.wgsl");
 
-/// Plants one view can draw.
-const VISIBLE: u32 = 400_000;
+/// Plants the camera and one shadow map can draw.
+const VISIBLE: u32 = 300_000;
+const CASTING: u32 = 150_000;
 const LODS: usize = 3;
 
 const VERTEX: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
@@ -108,6 +110,8 @@ struct Pipelines {
 pub struct Stats {
     pub plants_loaded: usize,
     pub cells_loaded: usize,
+    /// Share of the plant buffer in use.
+    pub pages_used: f64,
     pub plants_drawn: u32,
     pub impostors_drawn: u32,
     pub triangles: u64,
@@ -249,8 +253,9 @@ impl Forest {
         let draw_layout = draw_layout(device);
         let texture_layout = texture_layout(device);
         let maps = [
-            upload(gpu, &flora.textures.albedo, impostor::ALBEDO),
-            upload(gpu, &flora.textures.detail, impostor::DETAIL),
+            upload(gpu, &flora.textures.albedo, impostor::ALBEDO, 0),
+            // Bumps and roughness look the same at half the size, for a quarter of the memory.
+            upload(gpu, &flora.textures.detail, impostor::DETAIL, 1),
         ];
         let near = sampler(device, wgpu::AddressMode::Repeat, 8);
         let far = sampler(device, wgpu::AddressMode::ClampToEdge, 1);
@@ -279,9 +284,9 @@ impl Forest {
         let layouts = |group_1| [Some(&globals.layout), group_1, Some(&draw_layout), Some(&texture_layout)];
         let pipelines = Pipelines::new(device, &module, &layouts(Some(&shadow.layout)), false);
         let casters = Pipelines::new(device, &module, &layouts(Some(&shadow.caster_layout)), true);
-        let view = || Viewpoint::new(device, &cull, &draw_layout, &stream, &shape_buffer, &bin_buffer, bins);
-        let main = view();
-        let shadows = (0..shadow::MAX_LEVELS).map(|_| view()).collect();
+        let view = |most| Viewpoint::new(device, &cull, &draw_layout, &stream, &shape_buffer, &bin_buffer, bins, most);
+        let main = view(VISIBLE);
+        let shadows = (0..shadow::MAX_LEVELS).map(|_| view(CASTING)).collect();
         // Pixels and vertices are on the GPU now.
         flora.textures = Default::default();
         flora.vertices = Vec::new();
@@ -313,6 +318,11 @@ impl Forest {
     /// Ask for the plants this view needs. True once nothing is left to load.
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
         self.stream.update(&gpu.queue, view)
+    }
+
+    /// Plants the last view wanted that were still growing.
+    pub fn missing(&self) -> PlantsMissing {
+        self.stream.missing()
     }
 
     /// Lights of luminous plants near the eye.
@@ -358,11 +368,12 @@ impl Forest {
                 view_proj: c.view_proj,
                 planes: planes(c.view_proj),
                 chunks: 0,
-                // Meshes only as fine as the map can show.
-                detail: self.detail * (0.05 / texel).clamp(0.02, 0.6),
+                // Shadows hide a lot: meshes much simpler than the ones that cast them look the same.
+                detail: self.detail * (0.012 / texel).clamp(0.02, 0.22),
                 smallest: 0.0,
                 is_shadow: 1,
-                toward: c.sun.as_vec3().extend(texel * 1.5),
+                // Grass and herbs only cast into the finest map, where their shadows can be seen.
+                toward: c.sun.as_vec3().extend(texel * 9.0),
             };
             let v = &mut self.shadows[c.index];
             v.prepare(gpu, &self.stream, globals.view.eye, uniform, &self.args, encoder);
@@ -454,7 +465,7 @@ impl Forest {
         let total = |counts: Vec<u32>| counts.iter().enumerate().map(|(i, n)| *n as u64 * self.bin_triangles(i)).sum();
         let shadow_triangles = self.shadows.iter().map(|v| total(self.counts(gpu, v))).collect();
         let (plants_loaded, cells_loaded) = self.stream.loaded();
-        let mut out = Stats { plants_loaded, cells_loaded, impostors_drawn: counts[0], shadow_triangles, ..Default::default() };
+        let mut out = Stats { plants_loaded, cells_loaded, pages_used: self.stream.pages_used(), impostors_drawn: counts[0], shadow_triangles, ..Default::default() };
         out.triangles = counts[0] as u64 * 2;
         let mut bin = 1;
         for s in &self.flora.species {
@@ -576,14 +587,16 @@ fn sampler(device: &wgpu::Device, address: wgpu::AddressMode, anisotropy: u16) -
     })
 }
 
-fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat) -> (wgpu::TextureView, u64) {
-    let data: Vec<u8> = array.layers.iter().flatten().flatten().copied().collect();
+/// `skip` leaves out that many of the largest mips.
+fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat, skip: usize) -> (wgpu::TextureView, u64) {
+    let data: Vec<u8> = array.layers.iter().flat_map(|mips| &mips[skip..]).flatten().copied().collect();
+    let size = array.size >> skip;
     let texture = gpu.device.create_texture_with_data(
         &gpu.queue,
         &wgpu::TextureDescriptor {
             label: Some("plant textures"),
-            size: wgpu::Extent3d { width: array.size, height: array.size, depth_or_array_layers: array.layers.len() as u32 },
-            mip_level_count: array.layers[0].len() as u32,
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: array.layers.len() as u32 },
+            mip_level_count: (array.layers[0].len() - skip) as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -685,6 +698,7 @@ impl Pipelines {
 }
 
 impl Viewpoint {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         device: &wgpu::Device,
         cull: &Cull,
@@ -693,6 +707,7 @@ impl Viewpoint {
         shapes: &wgpu::Buffer,
         bin_buffer: &wgpu::Buffer,
         bins: u32,
+        most: u32,
     ) -> Self {
         use wgpu::BufferUsages as U;
         let buffer = |label, size: u64, usage| {
@@ -701,11 +716,11 @@ impl Viewpoint {
         let uniform = buffer("forest view", size_of::<ViewUniform>() as u64, U::UNIFORM | U::COPY_DST);
         let chunks = buffer("forest pages", Stream::MAX_PAGES as u64 * 8, U::STORAGE | U::COPY_DST);
         let counts = buffer("forest counts", bins as u64 * 4, U::STORAGE | U::COPY_DST);
-        let visible = buffer("forest visible", (bins as u64 * 2 + VISIBLE as u64) * 4, U::STORAGE | U::COPY_SRC);
+        let visible = buffer("forest visible", (bins as u64 * 2 + most as u64) * 4, U::STORAGE | U::COPY_SRC);
         let draws = buffer("forest draws", bins as u64 * 2 * size_of::<DrawArgs>() as u64, U::STORAGE | U::INDIRECT | U::COPY_DST);
         let limits = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("forest bins"),
-            contents: bytemuck::bytes_of(&[bins * 2, bins, bins * 2, VISIBLE]),
+            contents: bytemuck::bytes_of(&[bins * 2, bins, bins * 2, most]),
             usage: U::UNIFORM,
         });
         let group = |label, layout, buffers: &[&wgpu::Buffer]| {
