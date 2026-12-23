@@ -10,6 +10,7 @@ use crate::forest::Forest;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
 use crate::lander::Lander;
 use crate::light::Light;
+use crate::moon::Moon;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::post::Post;
 use crate::quality::Quality;
@@ -42,6 +43,7 @@ pub struct Frame {
     pub size: [f32; 2],
     pub jitter: [f32; 2],
     pub haze: [f32; 4],
+    pub moon: [f32; 4],
 }
 
 /// The frame uniform and air tables, bound as group 0 by every pipeline.
@@ -50,6 +52,7 @@ pub struct Globals {
     /// The view this frame was built from, for work that needs f64.
     pub view: View,
     pub haze: Haze,
+    pub moon: Moon,
     pub air: Tables,
     pub buffer: wgpu::Buffer,
     pub layout: wgpu::BindGroupLayout,
@@ -91,7 +94,7 @@ impl Renderer {
     /// `size` and `output` describe the picture handed to `render`.
     pub fn new(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
         let quality = Quality::chosen();
-        let globals = Globals::new(gpu, Haze::for_planet(&planet));
+        let globals = Globals::new(gpu, &planet);
         let targets = Targets::new(gpu, quality.drawn_size(size));
         let clouds = Clouds::new(gpu, &globals, &targets, planet.site());
         let shadow = Shadow::new(gpu, &quality, &clouds.shade);
@@ -100,7 +103,7 @@ impl Renderer {
             lander: Lander::new(gpu, &globals, &shadow),
             forest: Forest::new(gpu, &globals, &shadow, planet.clone()),
             water: Water::new(gpu, &globals, &targets, &shadow),
-            sky: Sky::new(gpu, &globals, &targets),
+            sky: Sky::new(gpu, &globals, &targets, &shadow),
             clouds,
             light: Light::new(gpu, &globals, &targets, &shadow, quality),
             post: Post::new(gpu, &globals, &targets, size, output),
@@ -192,7 +195,7 @@ impl Renderer {
         }
         self.light.draw_occlusion(g, t, &mut encoder);
         self.water.draw(g, t, &self.shadow, &self.terrain, &mut encoder);
-        self.sky.draw(gpu, g, t, &mut encoder);
+        self.sky.draw(g, t, &self.shadow, &mut encoder);
         self.clouds.draw(gpu, g, t, &mut encoder);
         self.light.draw(g, t, &self.shadow, &mut encoder);
         self.post.draw(gpu, g, &mut encoder, output);
@@ -236,13 +239,14 @@ impl Renderer {
             size: [w as f32, h as f32],
             jitter,
             haze: self.globals.haze.uniform(),
+            moon: self.globals.moon.uniform(e),
         };
         gpu.queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&self.globals.frame));
     }
 }
 
 impl Globals {
-    pub fn new(gpu: &Gpu, haze: Haze) -> Self {
+    pub fn new(gpu: &Gpu, planet: &Planet) -> Self {
         let air = Tables::new(gpu);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
@@ -280,7 +284,16 @@ impl Globals {
             sun_dir: Vec3::Y,
             time: 0.0,
         };
-        Self { frame: Zeroable::zeroed(), view, haze, air, buffer, layout, bind_group }
+        Self {
+            frame: Zeroable::zeroed(),
+            view,
+            haze: Haze::for_planet(planet),
+            moon: Moon::new(planet),
+            air,
+            buffer,
+            layout,
+            bind_group,
+        }
     }
 }
 

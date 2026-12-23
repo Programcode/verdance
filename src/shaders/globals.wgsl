@@ -22,6 +22,8 @@ struct Frame {
     jitter: vec2f,
     // Valley haze: floor in km, 1 / depth in km, extinction per km at the floor. See sky.rs.
     haze: vec4f,
+    // The moon's centre relative to the eye, and its radius, metres.
+    moon: vec4f,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 

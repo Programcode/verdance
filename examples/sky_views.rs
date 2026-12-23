@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use glam::DQuat;
+use glam::{DQuat, DVec3};
 use verdance::capture::{Readback, settle};
 use verdance::clouds::Quality;
 use verdance::gpu::Gpu;
@@ -68,7 +68,28 @@ fn main() {
         renderer.globals.haze.depth = depth;
     }
     for name in names {
-        let view = match VIEWS.iter().find(|v| v.0 == name) {
+        // `moon` looks up at it from the ground, `moon-orbit` from space, `moon-near` from close by.
+        let moon = renderer.globals.moon;
+        let up = planet.site().landing;
+        let from_moon = |eye: DVec3, fov: f64, sun: DVec3| View {
+            eye,
+            rotation: View::look_at(eye, moon.center, up),
+            fov_y: fov.to_radians() as f32,
+            sun_dir: sun.normalize().as_vec3(),
+            time: 0.0,
+        };
+        let morning = trip::shot(&planet, "landing").unwrap().sun_dir.as_dvec3();
+        let ground = up * (PLANET_RADIUS + planet.height(up, 0.0) + 2.0);
+        let special = match name.as_str() {
+            "moon" => Some(from_moon(ground, 12.0, morning)),
+            "moon-wide" => Some(from_moon(ground, 50.0, morning)),
+            "moon-orbit" => Some(from_moon(up * (PLANET_RADIUS + 400_000.0), 30.0, morning)),
+            "moon-near" => Some(from_moon(moon.center * (1.0 - 3.6 * moon.radius / moon.center.length()), 40.0, morning)),
+            _ => None,
+        };
+        let view = match special {
+            Some(view) => view,
+            None => match VIEWS.iter().find(|v| v.0 == name) {
             Some(v) => place(&planet, v),
             None => {
                 let mut view = trip::shot(&planet, &name).unwrap_or_else(|| panic!("no view called {name}"));
@@ -81,6 +102,7 @@ fn main() {
                 }
                 view
             }
+            },
         };
         settle(&gpu, &mut renderer, &view);
         target.draw(&gpu, &mut renderer, &view, 8).save(out.join(format!("{name}.png"))).unwrap();
