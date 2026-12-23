@@ -104,6 +104,8 @@ fn country(globe: &Globe, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Vec
                 let w = dir * super::PLANET_RADIUS;
                 let relief = globe.relief.sample(dir, 0) as f64;
                 let (ridge, hard) = site::ridge(p, seed);
+                // The valley inside the curl is old and low. Lift there would bury the foot of the wall behind hills.
+                let quiet = smoothstep(15_000.0, 32_000.0, p.length());
                 let river = fine.side[i].abs() < (fine.half[i]).max(0.55 * cell as f32);
                 let h = match &coarse {
                     Some(c) if c[i] <= 0.0 => c[i] as f64,
@@ -132,7 +134,7 @@ fn country(globe: &Globe, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Vec
                     h: if river && h > 0.0 { fine.level[i].max(0.0) } else { h as f32 },
                     soft: lerp((0.55 + 0.9 * site::cell_random(i, seed)) as f64, 0.02, hard) as f32,
                     steep: lerp(0.75 + 0.35 * at(w, 9000.0, seed + 102), 3.6, hard) as f32,
-                    lift: (1.2 + 19.0 * hilly(w, seed) + 38.0 * relief) as f32 * (1.0 - hard as f32),
+                    lift: (1.2 + 19.0 * hilly(w, seed) + 38.0 * relief) as f32 * (1.0 - hard as f32) * quiet as f32,
                     fixed: sea || river || rim(i, n),
                 }
             })
