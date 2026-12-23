@@ -80,6 +80,8 @@ struct Summary {
     foot_gap_worst_m: f64,
     unfinished_frames: usize,
     tiles_late_worst: usize,
+    /// Share of the drawn ground that should have been finer. Up to 0.1 is normal, more means ground went missing.
+    ground_too_coarse_worst: f64,
     plants_missing_worst: PlantsMissing,
     level_changes: u32,
 }
@@ -283,6 +285,7 @@ pub fn run(args: &[String]) {
             foot_gap_worst_m: worst(|f| f.foot_gap_m.unwrap_or(0.0).abs()),
             unfinished_frames: frames.iter().filter(|f| !f.loaded).count(),
             tiles_late_worst: frames.iter().map(|f| f.terrain.tiles_late).max().unwrap_or(0),
+            ground_too_coarse_worst: worst(|f| f.terrain.coarse_share()),
             plants_missing_worst: frames.iter().map(|f| f.plants_missing).max_by_key(|m| m.cells).unwrap_or_default(),
             level_changes: frames.iter().map(|f| f.terrain.switches).sum(),
         },

@@ -1,7 +1,7 @@
 //! Flies part of the scripted trip in real time without drawing, plants loading alongside, and reports what the ground costs:
 //! tiles, triangles, build time, uploads, and how far vertices jump when levels change.
 //!
-//! cargo run --profile fast --example terrain_descent [FROM] [TO]
+//! cargo run --profile fast --example terrain_descent [FROM] [TO] [TIMES FASTER]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ const RUN_UP: u32 = 60;
 fn main() {
     let number = |n: usize, or: f64| std::env::args().nth(n).map_or(or, |s| s.parse().expect("seconds"));
     let (from, to) = (number(1, 60.0), number(2, 104.0));
+    let faster = number(3, 1.0);
     let seconds = to - from;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
@@ -34,8 +35,8 @@ fn main() {
     }
     println!("start ready in {:.2?}, {} tiles", start.elapsed(), scene.terrain.stats.tiles_loaded);
 
-    let frame = Duration::from_secs_f64(1.0 / 30.0);
-    let (mut slow, mut worst_update, mut behind, mut most_late, mut widest_gap) = (0, 0.0f32, 0, 0, 0.0f64);
+    let frame = Duration::from_secs_f64(1.0 / 30.0 / faster);
+    let (mut slow, mut worst_update, mut behind, mut most_late, mut coarse, mut widest_gap) = (0, 0.0f32, 0, 0, 0.0f64, 0.0f64);
     let mut before = scene.terrain.ranges().to_vec();
     let start = Instant::now();
     for n in 1..=(seconds * 30.0) as u32 {
@@ -63,6 +64,7 @@ fn main() {
         slow += (s.update_ms > 4.0) as u32;
         behind += (s.tiles_late > 0) as u32;
         most_late = most_late.max(s.tiles_late);
+        coarse = coarse.max(s.coarse_share());
         if s.tiles_late > 0 {
             println!("  short of {} tiles at {:.2}s: {} missing, {} wanted, finest level drawn {}", s.tiles_late, view.time, s.tiles_missing, s.tiles_wanted, s.finest_level);
         }
@@ -70,10 +72,10 @@ fn main() {
             let gap = terrain.widest_gap(&view, size.1);
             widest_gap = widest_gap.max(gap);
             println!(
-                "{:5.1}s height {:9.1} m: {} loaded, {} missing ({} late), {} wanted, {} chosen, level {}, update {:.2} ms, {} switches, {:.3} px, gap {gap:.4} px",
+                "{:5.1}s height {:9.1} m: {} loaded, {} missing ({} late), {} wanted, {} chosen, {} coarse, level {}, update {:.2} ms, {} switches, {:.3} px, gap {gap:.4} px",
                 view.time,
                 view.eye.length() - PLANET_RADIUS,
-                s.tiles_loaded, s.tiles_missing, s.tiles_late, s.tiles_wanted, s.tiles_drawn, s.finest_level, s.update_ms, s.switches, s.switch_pixels
+                s.tiles_loaded, s.tiles_missing, s.tiles_late, s.tiles_wanted, s.tiles_drawn, s.quarters_coarse, s.finest_level, s.update_ms, s.switches, s.switch_pixels
             );
         }
         if let Some(rest) = (frame * n).checked_sub(start.elapsed()) {
@@ -87,7 +89,7 @@ fn main() {
     }
     println!("sharp {:.2?} after arriving", settle.elapsed());
     println!("widest gap at any tile border {widest_gap:.4} px");
-    println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once", seconds * 30.0 - RUN_UP as f64);
+    println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once, worst share of ground drawn too coarse: {coarse:.2}", seconds * 30.0 - RUN_UP as f64);
     let terrain = &scene.terrain;
     let drawn = terrain.drawn_height(site.landing).unwrap();
     println!("drawn ground is {:+.3} m from the planet's at the landing spot", drawn - planet.height(site.landing, 0.0));
