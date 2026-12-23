@@ -1,0 +1,90 @@
+//! The bodies you can fly to. There are two: the planet and its moon.
+//!
+//! Positions are planet space in metres, with the planet's centre at the origin. Anything that asks how high it is or which
+//! way is up asks the nearest body.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+
+use crate::moon::Moon;
+use crate::moon_ground::MoonGround;
+use crate::planet::{PLANET_RADIUS, Planet, Surface};
+
+/// Solid ground around a centre. Directions are unit vectors from that centre, along the axes of planet space.
+pub trait Ground: Send + Sync {
+    fn center(&self) -> DVec3;
+    /// Distance from the centre to height 0.
+    fn radius(&self) -> f64;
+    /// Metres above `radius`. Detail narrower than `min_wavelength` metres is left out, 0 keeps everything.
+    fn height(&self, dir: DVec3, min_wavelength: f64) -> f64;
+    /// Height plus what the ground is made of.
+    fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface;
+    /// Sideways shift for drawn ground that hangs over.
+    fn overhang(&self, _dir: DVec3, _height: f64) -> DVec3 {
+        DVec3::ZERO
+    }
+    /// Without air there is also no water, weather or life.
+    fn has_air(&self) -> bool;
+    /// Direction of the place made for landing.
+    fn landing(&self) -> DVec3;
+
+    /// Straight up at a position.
+    fn up(&self, position: DVec3) -> DVec3 {
+        (position - self.center()).normalize()
+    }
+    /// Metres above height 0. Subtract `height` for the distance to the ground.
+    fn altitude(&self, position: DVec3) -> f64 {
+        position.distance(self.center()) - self.radius()
+    }
+    /// The point on the ground in a direction.
+    fn point(&self, dir: DVec3, min_wavelength: f64) -> DVec3 {
+        self.center() + dir * (self.radius() + self.height(dir, min_wavelength))
+    }
+}
+
+impl Ground for Planet {
+    fn center(&self) -> DVec3 {
+        DVec3::ZERO
+    }
+    fn radius(&self) -> f64 {
+        PLANET_RADIUS
+    }
+    fn height(&self, dir: DVec3, min_wavelength: f64) -> f64 {
+        Planet::height(self, dir, min_wavelength)
+    }
+    fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface {
+        Planet::surface(self, dir, min_wavelength)
+    }
+    fn overhang(&self, dir: DVec3, height: f64) -> DVec3 {
+        Planet::overhang(self, dir, height)
+    }
+    fn has_air(&self) -> bool {
+        true
+    }
+    fn landing(&self) -> DVec3 {
+        self.site().landing
+    }
+}
+
+#[derive(Clone)]
+pub struct Bodies {
+    pub planet: Arc<Planet>,
+    pub moon: Arc<MoonGround>,
+}
+
+impl Bodies {
+    pub fn new(planet: Arc<Planet>) -> Self {
+        let moon = Arc::new(MoonGround::new(Moon::new(&planet)));
+        Self { planet, moon }
+    }
+
+    pub fn list(&self) -> [Arc<dyn Ground>; 2] {
+        [self.planet.clone(), self.moon.clone()]
+    }
+
+    /// The body whose surface is closest.
+    pub fn nearest(&self, position: DVec3) -> &dyn Ground {
+        if self.moon.altitude(position) < self.planet.altitude(position) { &*self.moon } else { &*self.planet }
+    }
+}
