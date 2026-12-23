@@ -13,6 +13,8 @@ pub struct V {
     pub tint: Vec3,
     pub ao: f32,
     pub moss: f32,
+    /// Own light, leaf layers only.
+    pub glow: f32,
     pub sway: f32,
     pub flutter: f32,
     pub phase: f32,
@@ -28,6 +30,7 @@ impl Default for V {
             tint: Vec3::ONE,
             ao: 1.0,
             moss: 0.0,
+            glow: 0.0,
             sway: 0.0,
             flutter: 0.0,
             phase: 0.0,
@@ -140,6 +143,19 @@ impl Builder {
             }
         }
         self.grid(first, sides, path.len() as u32 - 1, false);
+        // Close ends wide enough to look into.
+        let end = path[path.len() - 1];
+        if end.r > 0.015 {
+            let rim = self.verts.len() as u32 - sides - 1;
+            let d = (end.p - path[path.len() - 2].p).normalize_or(Vec3::Y);
+            let mut hub = V { p: end.p + d * end.r * 0.5, n: d, ..self.verts[rim as usize] };
+            hub.uv += Vec2::new(repeat * 0.5, 0.1);
+            look(&mut hub);
+            let hub = self.push(hub);
+            for s in 0..sides {
+                self.solid.extend_from_slice(&[rim + s, hub, rim + s + 1]);
+            }
+        }
     }
 
     /// A leaf surface that follows `spine`. `across` is the direction of its width at the base,
@@ -270,7 +286,7 @@ impl Builder {
         let s = |x: f32| (x.clamp(-1.0, 1.0) * 127.0).round() as i8;
         vertices.extend(self.verts.iter().map(|v| Vertex {
             pos: v.p.to_array(),
-            normal: [s(v.n.x), s(v.n.y), s(v.n.z), s(v.moss.max(0.0))],
+            normal: [s(v.n.x), s(v.n.y), s(v.n.z), s(if v.layer >= super::layer::FIRST_LEAF { v.glow } else { v.moss.max(0.0) })],
             uv: v.uv.to_array(),
             color: [
                 b(v.tint.x * 0.5),

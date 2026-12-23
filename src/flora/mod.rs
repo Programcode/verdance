@@ -11,6 +11,7 @@
 //! - Texture layer = `Vertex::wind[3]`. Both arrays use the same layer numbers.
 //! - There is no tangent. Build the tangent frame from the screen derivatives of position and uv.
 
+mod giants;
 mod ground;
 mod leaves;
 mod mesh;
@@ -33,7 +34,8 @@ pub struct Vertex {
     pub pos: [f32; 3],
     /// `Snorm8x4`. xyz: shading normal, for tree leaves bent towards the outside of the crown.
     /// w: 0..1 how much moss covers the surface (blend towards `layer::MOSS`,
-    /// sampled at `uv * layer::MOSS_SCALE`).
+    /// sampled at `uv * layer::MOSS_SCALE`). On leaf layers w is glow instead: the leaf emits
+    /// `albedo * tint * w * layer::GLOW`.
     pub normal: [i8; 4],
     /// `Float32x2`. Bark, moss and rock layers repeat; leaf layers stay inside 0..1.
     pub uv: [f32; 2],
@@ -91,6 +93,8 @@ pub struct Variant {
     pub height: f32,
     /// Horizontal extent from the origin.
     pub radius: f32,
+    /// Where the plant's own light comes from: position and reach in metres.
+    pub lamps: Vec<[f32; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -111,6 +115,15 @@ pub enum Kind {
     Log,
     Boulder,
     Accent,
+    /// Pale luminous fungi for the darkest places: between roots, beside logs, under rocks.
+    Fungus,
+    /// Hero pieces up to 30 m long: root arches to walk under (variants 0, 1) and fallen giants
+    /// (2, 3), lying along x. Leave room around them.
+    Giant,
+    /// Origin on the water surface: floating pads (variants 0, 1) and reeds for the shallows (2, 3).
+    Water,
+    /// A rare crimson tree hung with lanterns. One of these can carry a whole picture.
+    Beacon,
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +149,9 @@ pub struct Species {
     pub patch: f32,
     /// 0: grows straight up, 1: follows the ground normal.
     pub align: f32,
+    /// What one of its lamps casts on a surface a metre away, on the scale where the sun is
+    /// `SUN_ILLUMINANCE`. Black if it does not shine.
+    pub light: [f32; 3],
 }
 
 #[derive(Default)]
@@ -168,9 +184,14 @@ pub mod layer {
     pub const ACCENT: u32 = 15;
     pub const SPRAY_NARROW: u32 = 16;
     pub const CARPET: u32 = 17;
-    pub const COUNT: u32 = 18;
+    pub const SPRAY_EMBER: u32 = 18;
+    pub const FUNGUS: u32 = 19;
+    pub const PAD: u32 = 20;
+    pub const COUNT: u32 = 21;
     /// Where moss covers another surface, sample `MOSS` at uv times this.
     pub const MOSS_SCALE: f32 = 2.6;
+    /// Radiance of a white leaf whose `normal.w` is 1.
+    pub const GLOW: f32 = 2.0;
     /// Layers below this repeat and are opaque.
     pub const FIRST_LEAF: u32 = 6;
 }
@@ -179,6 +200,7 @@ pub mod layer {
 struct Built {
     lods: Vec<(mesh::Builder, f32)>,
     attach: Vec<glam::Vec3>,
+    lamps: Vec<glam::Vec4>,
 }
 
 type Make = fn(seed: u32, variant: u32) -> Built;
@@ -219,6 +241,7 @@ impl Flora {
                 attach: b.attach.iter().map(|p| p.to_array()).collect(),
                 height,
                 radius,
+                lamps: b.lamps.iter().map(|p| p.to_array()).collect(),
             });
         }
         flora

@@ -9,6 +9,7 @@ use crate::clouds::Clouds;
 use crate::forest::Forest;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
 use crate::lander::Lander;
+use crate::life::Life;
 use crate::light::Light;
 use crate::moon::Moon;
 use crate::planet::{PLANET_RADIUS, Planet};
@@ -82,6 +83,7 @@ pub struct Renderer {
     pub water: Water,
     pub sky: Sky,
     pub clouds: Clouds,
+    pub life: Life,
     pub light: Light,
     pub post: Post,
     planet: Arc<Planet>,
@@ -105,6 +107,7 @@ impl Renderer {
             water: Water::new(gpu, &globals, &targets, &shadow),
             sky: Sky::new(gpu, &globals, &targets, &shadow),
             clouds,
+            life: Life::new(gpu, &globals, &shadow, &planet),
             light: Light::new(gpu, &globals, &targets, &shadow, quality),
             post: Post::new(gpu, &globals, &targets, size, output),
             shadow,
@@ -155,9 +158,11 @@ impl Renderer {
         self.update_globals(gpu, view);
         let up = view.eye.normalize();
         let ground = view.eye.length() - PLANET_RADIUS - self.planet.height(up, 0.0).max(0.0);
+        self.shadow.glows = self.forest.glows(view.eye);
         let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0));
         self.light.update(gpu, &self.globals, &self.planet);
         self.lander.update(gpu, view);
+        self.life.update(gpu, &self.globals, &self.planet);
         let (g, t) = (&self.globals, &self.targets);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.sky.prepare(g, &mut encoder);
@@ -192,12 +197,14 @@ impl Renderer {
             self.forest.draw(g, &self.shadow, &mut pass);
             self.terrain.draw(g, &self.shadow, &mut pass);
             self.lander.draw(&self.shadow, g, &mut pass);
+            self.life.draw(g, &self.shadow, &mut pass);
         }
         self.light.draw_occlusion(g, t, &mut encoder);
         self.water.draw(g, t, &self.shadow, &self.terrain, &mut encoder);
         self.sky.draw(g, t, &self.shadow, &mut encoder);
         self.clouds.draw(gpu, g, t, &mut encoder);
         self.light.draw(g, t, &self.shadow, &mut encoder);
+        self.life.draw_drift(g, t, &self.shadow, &mut encoder);
         self.post.draw(gpu, g, &mut encoder, output);
         gpu.queue.submit([encoder.finish()]);
     }

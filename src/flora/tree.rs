@@ -1,7 +1,7 @@
 //! Trees: a branching skeleton grown towards light, a buttressed trunk, and foliage.
 
 use super::mesh::*;
-use super::plants::{fern_rosette, ember_rosette};
+use super::plants::{ember_rosette, fern_rosette, lantern};
 use super::util::*;
 use super::{Built, layer};
 use glam::Vec3;
@@ -27,6 +27,8 @@ struct Node {
 struct Tree {
     nodes: Vec<Node>,
     clouds: Vec<Cloud>,
+    /// Direction and distance beyond which branches have lost their leaves.
+    dead: Option<(Vec3, f32)>,
     center: Vec3,
     /// Colour of the crown, and of its youngest leaves.
     tone: Vec3,
@@ -128,6 +130,13 @@ impl Tree {
         (0.75 * (1.0 - (r / self.thick).min(1.0)).powi(2)).max(0.0)
     }
 
+    fn is_dead(&self, p: Vec3) -> bool {
+        self.dead.is_some_and(|(way, from)| {
+            let c = self.nearest(p).c - self.center;
+            c.with_y(0.0).dot(way) > from
+        })
+    }
+
     /// Tubes for every branch thicker than `min`. `skip` thins out the knots.
     fn wood(&self, b: &mut Builder, min: f32, skip: usize, sides: u32, bark: u32, moss: f32) {
         let mut starts = vec![0usize];
@@ -164,7 +173,13 @@ impl Tree {
             let r = path[0].r;
             let n = ((sides as f32 * (r / self.thick).powf(0.45)).round() as u32).clamp(3, sides);
             let phase = (s as f32 * 0.618).fract();
-            b.tube(&path, n, bark, 2.0, phase, |v| {
+            // Dead wood loses its bark and bleaches.
+            let bare = r < self.thick * 0.8 && self.is_dead(path[end].p);
+            b.tube(&path, n, if bare { layer::BARK_SMOOTH } else { bark }, 2.0, phase, |v| {
+                if bare {
+                    v.tint = Vec3::new(1.45, 1.4, 1.3);
+                    return;
+                }
                 let top = smooth(0.1, 0.75, v.n.y + 0.4 * noise3(v.p * 0.8, 9));
                 v.moss = top * moss * smooth(0.02, 0.12, r);
             });
@@ -174,7 +189,9 @@ impl Tree {
     /// Leaf cards near the branch ends.
     #[allow(clippy::too_many_arguments)]
     fn leaves(&self, b: &mut Builder, rng: &mut Rng, count: usize, size: f32, tex: u32, segments: usize, flat: f32) {
-        let tips: Vec<usize> = (1..self.nodes.len()).filter(|&i| self.nodes[i].reach <= 2).collect();
+        let tips: Vec<usize> = (1..self.nodes.len())
+            .filter(|&i| self.nodes[i].reach <= 2 && !self.is_dead(self.nodes[i].p))
+            .collect();
         for k in 0..count {
             // Spread evenly over the tips first, then again with new angles.
             let i = tips[(k * 7919 + k / tips.len() * 13) % tips.len()];
@@ -341,7 +358,7 @@ const YOUNG: Vec3 = Vec3::new(1.55, 1.38, 0.95);
 pub fn finroot(seed: u32, variant: u32) -> Built {
     let mut rng = Rng::new(seed, 10);
     // Height, crown radius and clear trunk as shares of it, and how far the rim droops.
-    let ((lo, hi), wide, clear, droop, tone, flush) = match variant % 5 {
+    let ((lo, hi), wide, clear, droop, tone, flush) = match variant % 7 {
         0 => ((40.0, 48.0), 0.38, 0.57, 0.50, Vec3::ONE, YOUNG),
         // The umbrella.
         1 => ((36.0, 41.0), 0.52, 0.66, 0.30, Vec3::new(1.12, 1.06, 0.95), YOUNG),
@@ -349,7 +366,11 @@ pub fn finroot(seed: u32, variant: u32) -> Built {
         2 => ((51.0, 56.0), 0.32, 0.60, 0.60, Vec3::new(0.78, 0.86, 0.95), YOUNG),
         // New leaves come out copper.
         3 => ((40.0, 45.0), 0.43, 0.60, 0.42, Vec3::new(1.08, 0.94, 0.85), Vec3::new(1.95, 0.92, 0.70)),
-        _ => ((42.0, 50.0), 0.40, 0.55, 0.45, Vec3::new(0.86, 0.92, 0.80), YOUNG),
+        4 => ((42.0, 50.0), 0.40, 0.55, 0.45, Vec3::new(0.86, 0.92, 0.80), YOUNG),
+        // Split into a high lobe and a low one.
+        5 => ((42.0, 48.0), 0.50, 0.50, 0.35, Vec3::new(1.05, 1.02, 0.85), YOUNG),
+        // Half dead: bare branches on one side.
+        _ => ((44.0, 50.0), 0.42, 0.54, 0.40, Vec3::new(0.95, 0.92, 0.80), YOUNG),
     };
     let height = rng.range(lo, hi);
     let spread = height * wide * rng.range(0.96, 1.04);
@@ -372,6 +393,7 @@ pub fn finroot(seed: u32, variant: u32) -> Built {
         top: base,
     };
     let foot = trunk.axis(base);
+    let lopsided = around(rng.angle());
 
     // Clouds on a broad dome, a few lower ones hanging out to the sides.
     let mut clouds: Vec<Cloud> = Vec::new();
@@ -388,7 +410,15 @@ pub fn finroot(seed: u32, variant: u32) -> Built {
         } else {
             (1.0 - q.powf(2.2) * droop) * rng.range(0.82, 1.0) - 0.06
         };
-        let c = foot.with_y(0.0) * 0.8 + around(rng.angle()) * q * (spread - r * 0.6) + Vec3::Y * (base + dome * y);
+        let mut c = foot.with_y(0.0) * 0.8 + around(rng.angle()) * q * (spread - r * 0.6) + Vec3::Y * (base + dome * y);
+        if variant % 7 == 5 {
+            let side = (c - foot).dot(lopsided);
+            if (-0.30 * spread..0.06 * spread).contains(&side) {
+                continue;
+            }
+            // The far lobe hangs lower and reaches further.
+            c += if side < 0.0 { lopsided * -0.12 * spread - Vec3::Y * dome * 0.42 } else { Vec3::Y * dome * 0.06 };
+        }
         let gap = |o: &Cloud| ((o.c - c) * Vec3::new(1.0, 1.7, 1.0)).length() / (o.r + r);
         if clouds.iter().all(|o| gap(o) > 0.60) {
             clouds.push(Cloud { c, r, h: r * rng.range(0.36, 0.5) });
@@ -404,7 +434,10 @@ pub fn finroot(seed: u32, variant: u32) -> Built {
         n.r *= mix(1.0, fit, k);
     }
     let center = clouds.iter().map(|c| c.c).sum::<Vec3>() / clouds.len() as f32 - Vec3::Y * dome * 0.35;
-    let tree = Tree { nodes, clouds, center, tone, flush, thick: trunk.radius(base) };
+    let dead = (variant % 7 == 6).then_some((lopsided, 0.10 * spread));
+    let tree = Tree { nodes, clouds, dead, center, tone, flush, thick: trunk.radius(base) };
+    // Bare branches need their twigs further out, leaves hide them on the others.
+    let twigs = if dead.is_some() { [0.018, 0.045, 0.11] } else { [0.030, 0.10, 0.24] };
 
     let mut lods = Vec::new();
     for lod in 0..3 {
@@ -413,25 +446,25 @@ pub fn finroot(seed: u32, variant: u32) -> Built {
         match lod {
             0 => {
                 trunk.mesh(&mut b, 6, 30, 1.0);
-                tree.wood(&mut b, 0.030, 2, 14, layer::BARK, 0.9);
+                tree.wood(&mut b, twigs[0], 2, 14, layer::BARK, 0.9);
                 surface_roots(&mut b, &trunk, seed);
-                tree.leaves(&mut b, &mut rng, 13500, 1.12, layer::SPRAY, 1, 0.55);
+                tree.leaves(&mut b, &mut rng, if dead.is_some() { 7500 } else { 13500 }, 1.12, layer::SPRAY, 1, 0.55);
                 dress(&mut b, &trunk, &tree, seed, 1);
             }
             1 => {
                 trunk.mesh(&mut b, 3, 10, 1.0);
-                tree.wood(&mut b, 0.10, 3, 7, layer::BARK, 0.9);
-                tree.leaves(&mut b, &mut rng, 4000, 1.55, layer::CLUMP, 1, 0.65);
+                tree.wood(&mut b, twigs[1], 3, 7, layer::BARK, 0.9);
+                tree.leaves(&mut b, &mut rng, if dead.is_some() { 3100 } else { 5600 }, 1.50, layer::CLUMP, 1, 0.65);
                 dress(&mut b, &trunk, &tree, seed, 3);
             }
             _ => {
                 trunk.mesh(&mut b, 1, 5, 1.0);
-                tree.wood(&mut b, 0.24, 6, 4, layer::BARK, 0.9);
-                tree.leaves(&mut b, &mut rng, 560, 3.35, layer::CLUMP, 1, 0.75);
+                tree.wood(&mut b, twigs[2], 6, 4, layer::BARK, 0.9);
+                tree.leaves(&mut b, &mut rng, if dead.is_some() { 420 } else { 760 }, 3.2, layer::CLUMP, 1, 0.75);
             }
         }
         b.occlude(1.0, [0.42, 0.45, 0.62][lod as usize], true);
-        lods.push((b, [38.0, 110.0, 280.0][lod as usize]));
+        lods.push((b, [55.0, 130.0, 300.0][lod as usize]));
     }
 
     // Undersides of the big limbs, away from the trunk.
@@ -444,7 +477,7 @@ pub fn finroot(seed: u32, variant: u32) -> Built {
     }
     spots.sort_by_key(|p| hash(p.x.to_bits() ^ seed));
     spots.truncate(8);
-    Built { lods, attach: spots }
+    Built { lods, attach: spots, lamps: Vec::new() }
 }
 
 /// Roots that leave the board roots and snake over the ground.
@@ -513,6 +546,21 @@ fn dress(b: &mut Builder, t: &Buttress, tree: &Tree, seed: u32, thin: usize) {
             }
         }
         b.grid(first, 2, 4, true);
+    }
+    // Bracket fungi step up a side the climbers leave free.
+    let mut face = rng.below(t.fins.len());
+    while sides.contains(&face) && t.fins.len() > 2 {
+        face = (face + 1) % t.fins.len();
+    }
+    let mut y = rng.range(1.2, 2.5);
+    for i in 0..15 {
+        let (s, r, seed) = (rng.signed() * 0.85, rng.range(0.22, 0.75) * mix(1.0, 0.55, i as f32 / 15.0), rng.u32() >> 16);
+        let p = t.point(face, s, y);
+        let out = p - t.axis(y);
+        y += rng.range(0.35, 1.3);
+        if thin == 1 || i % 2 == 0 {
+            super::giants::bracket(b, seed, p, out, r, if thin == 1 { 11 } else { 5 });
+        }
     }
     // Gardens on the limbs.
     let mut sites: Vec<(Vec3, f32)> = Vec::new();
@@ -636,7 +684,7 @@ pub fn lacewood(seed: u32, _variant: u32) -> Built {
         n.r *= 1.0 + 0.9 * (-n.p.y.max(0.0) * 1.8).exp() * (n.p.y < 3.0) as u32 as f32;
     }
     let center = clouds.iter().map(|c| c.c).sum::<Vec3>() / want as f32 - Vec3::Y * height * 0.18;
-    let tree = Tree { nodes, clouds, center, tone: Vec3::ONE, flush: YOUNG, thick: r0 };
+    let tree = Tree { nodes, clouds, dead: None, center, tone: Vec3::ONE, flush: YOUNG, thick: r0 };
     let mut lods = Vec::new();
     for lod in 0..3u32 {
         let mut b = Builder::default();
@@ -663,5 +711,78 @@ pub fn lacewood(seed: u32, _variant: u32) -> Built {
         b.occlude(0.6, 0.38, true);
         lods.push((b, [24.0, 70.0, 180.0][lod as usize]));
     }
-    Built { lods, attach: Vec::new() }
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
+}
+
+/// Crimson crown on a twisted stem, open enough to see through, with lanterns on long threads.
+pub fn beacon(seed: u32, _variant: u32) -> Built {
+    let mut rng = Rng::new(seed, 10);
+    let height = rng.range(9.0, 12.5);
+    let spread = height * rng.range(0.44, 0.52);
+    let bend = rng.angle();
+    let axis = |y: f32| {
+        let t = y / height;
+        around(bend) * height * 0.16 * (t * 4.2).sin() + around(bend + 1.7) * height * 0.07 * (t * 7.0).sin() + Vec3::Y * y
+    };
+    let want = 11;
+    let clouds: Vec<Cloud> = (0..want)
+        .map(|i| {
+            let t = i as f32 / (want - 1) as f32;
+            let a = i as f32 * 2.3999 + rng.signed() * 0.4;
+            let q = mix(0.95, 0.1, t.powf(1.8)) * rng.range(0.8, 1.05);
+            let r = spread * rng.range(0.34, 0.44);
+            let c = axis(height * 0.5) .with_y(0.0) + around(a) * spread * q + Vec3::Y * height * mix(0.58, 0.95, t);
+            Cloud { c, r, h: r * 0.22 }
+        })
+        .collect();
+    let stem = height * 0.40;
+    let n = (stem / 0.35) as usize;
+    let start: Vec<Vec3> = (0..=n).map(|i| axis(-0.8 + (stem + 0.8) * i as f32 / n as f32)).collect();
+    let mut nodes = grow(&start, &clouds, 0.38, 260, &mut rng);
+    thicken(&mut nodes, 0.010, 2.1);
+    let r0 = height * 0.024;
+    let fit = r0 / nodes[1].r;
+    for n in &mut nodes {
+        n.r *= mix(1.0, fit, smooth(0.0, 0.16, n.r));
+        n.r *= 1.0 + 1.3 * (-n.p.y.max(0.0) * 1.6).exp() * (n.p.y < 3.0) as u32 as f32;
+    }
+    let center = clouds.iter().map(|c| c.c).sum::<Vec3>() / want as f32 - Vec3::Y * height * 0.15;
+    let tree = Tree { nodes, clouds, dead: None, center, tone: Vec3::ONE, flush: Vec3::new(1.7, 1.5, 1.0), thick: r0 };
+    // Lanterns hang from twigs near the rim, never two close together.
+    let mut hooks: Vec<Vec3> = Vec::new();
+    for n in &tree.nodes {
+        let spaced = hooks.iter().all(|h| h.distance(n.p) > 1.15);
+        if n.reach <= 3 && spaced && hash(n.p.x.to_bits() ^ seed) % 100 < 45 && hooks.len() < 22 {
+            hooks.push(n.p);
+        }
+    }
+    let mut lamps = Vec::new();
+    let mut lods = Vec::new();
+    for lod in 0..3usize {
+        let mut b = Builder::default();
+        let mut rng = Rng::new(seed, 20 + lod as u32);
+        let (min, skip, sides) = [(0.011, 1, 10), (0.03, 3, 6), (0.06, 6, 4)][lod];
+        tree.wood(&mut b, min, skip, sides, layer::BARK, 0.35);
+        for v in &mut b.verts {
+            v.tint = Vec3::new(0.55, 0.42, 0.42);
+        }
+        let (count, size) = [(3000, 0.78), (950, 1.15), (230, 2.1)][lod];
+        tree.leaves(&mut b, &mut rng, count, size, layer::SPRAY_EMBER, 1, 0.45);
+        b.occlude(0.5, 0.40, true);
+        let mut rng = Rng::new(seed, 30);
+        for (i, &h) in hooks.iter().enumerate() {
+            let (drop, r, phase) = (rng.range(0.5, 1.9), rng.range(0.085, 0.14), rng.f());
+            let top = h - Vec3::Y * drop;
+            if lod < 2 {
+                let k = |p, r| Knot { p, r, sway: 0.5 };
+                b.tube(&[k(h, 0.005), k(top, 0.004)], 3, layer::BARK_SMOOTH, 0.5, phase, |v| v.tint = Vec3::new(0.4, 0.13, 0.09));
+            }
+            lantern(&mut b, top, r, [10, 6, 4][lod], [7, 4, 2][lod], 0.5, phase);
+            if lod == 0 && i % 3 == 0 {
+                lamps.push((top - Vec3::Y * r).extend(4.5));
+            }
+        }
+        lods.push((b, [22.0, 65.0, 170.0][lod]));
+    }
+    Built { lods, attach: Vec::new(), lamps }
 }

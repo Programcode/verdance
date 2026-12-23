@@ -147,7 +147,8 @@ fn raster(f: &Flora, items: &[Item], proj: Mat4, w: usize, h: usize) -> Raster {
                 let t = &tris[i as usize];
                 let [p, q, r] = t.s.map(|s| s.truncate());
                 let area = (q - p).perp_dot(r - p);
-                if area.abs() < 1e-7 {
+                // Solid parts are closed, so their back faces are skipped as in the engine.
+                if area.abs() < 1e-7 || (t.layer < layer::FIRST_LEAF && area > 0.0) {
                     continue;
                 }
                 let lo = p.min(q).min(r);
@@ -328,6 +329,9 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
                 c += glow * through * sun_color * s * 0.7 / pi * 2.0;
             }
             let hv = (sun - dir).normalize();
+            if leaf {
+                c += alb * nm.w.max(0.0) * layer::GLOW;
+            }
             let gloss = 2.0 / det.z.max(0.2).powi(4);
             let spec = n.dot(hv).max(0.0).powf(gloss) * (gloss + 8.0) / 25.0 * 0.04;
             c += sun_color * s * spec.min(2.0) * nl.max(0.0);
@@ -573,6 +577,9 @@ fn grove(f: &Flora) -> Vec<Item> {
             Kind::Grass | Kind::Moss | Kind::Carpet => 14.0,
             Kind::Fern | Kind::Broadleaf => 26.0,
             Kind::Shrub => 34.0,
+            Kind::Fungus => 16.0,
+            Kind::Beacon | Kind::Giant => 90.0,
+            Kind::Water => continue,
             _ => 40.0,
         };
         let area = (2.0 * reach).powi(2) / 10_000.0;
