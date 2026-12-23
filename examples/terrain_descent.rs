@@ -1,4 +1,4 @@
-//! Flies part of the scripted trip in real time without drawing, and reports what the ground costs:
+//! Flies part of the scripted trip in real time without drawing, plants loading alongside, and reports what the ground costs:
 //! tiles, triangles, build time, uploads, and how far vertices jump when levels change.
 //!
 //! cargo run --profile fast --example terrain_descent [FROM] [TO]
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use verdance::gpu::Gpu;
 use verdance::planet::{PLANET_RADIUS, Planet};
-use verdance::terrain::Terrain;
+use verdance::renderer::Renderer;
 use verdance::trip::Trip;
 
 fn main() {
@@ -18,32 +18,29 @@ fn main() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
-    let globals = verdance::renderer::Globals::new(&gpu, &planet);
-    let targets = verdance::renderer::Targets::new(&gpu, (64, 64));
-    let clouds = verdance::clouds::Clouds::new(&gpu, &globals, &targets, planet.site());
-    let shadow = verdance::shadow::Shadow::new(&gpu, &verdance::quality::Quality::chosen(&gpu), &clouds.shade);
-    let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
+    let size = (1920, 1080);
+    let mut scene = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
 
     let site = *planet.site();
-    let trip = Trip::new(&planet);
+    let trip = Trip::through(&planet, &scene.forest.placement);
     let view_at = |t: f64| trip.view(from + t);
-    let size = (1920, 1080);
     let first = view_at(0.0);
     let start = Instant::now();
-    while !terrain.update(&gpu, &first, size) {
+    while !scene.stream(&gpu, &first) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    println!("start ready in {:.2?}, {} tiles", start.elapsed(), terrain.stats.tiles_loaded);
+    println!("start ready in {:.2?}, {} tiles", start.elapsed(), scene.terrain.stats.tiles_loaded);
     // The rest is about the flight, not about loading the first view.
-    terrain.stats = Default::default();
+    scene.terrain.stats = Default::default();
 
     let frame = Duration::from_secs_f64(1.0 / 30.0);
     let (mut slow, mut worst_update, mut behind, mut most_late, mut widest_gap) = (0, 0.0f32, 0, 0, 0.0f64);
-    let mut before = terrain.ranges().to_vec();
+    let mut before = scene.terrain.ranges().to_vec();
     let start = Instant::now();
     for n in 1..=(seconds * 30.0) as u32 {
         let view = view_at(n as f64 / 30.0);
-        terrain.update(&gpu, &view, size);
+        scene.stream(&gpu, &view);
+        let terrain = &scene.terrain;
         gpu.queue.submit([]);
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
         let s = &terrain.stats;
@@ -77,12 +74,13 @@ fn main() {
     }
     let settle = Instant::now();
     let last = view_at(seconds);
-    while !terrain.update(&gpu, &last, size) && settle.elapsed().as_secs() < 15 {
+    while !scene.stream(&gpu, &last) && settle.elapsed().as_secs() < 15 {
         std::thread::sleep(Duration::from_millis(1));
     }
     println!("sharp {:.2?} after arriving", settle.elapsed());
     println!("widest gap at any tile border {widest_gap:.4} px");
     println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once", seconds * 30.0);
+    let terrain = &scene.terrain;
     let drawn = terrain.drawn_height(site.landing).unwrap();
     println!("drawn ground is {:+.3} m from the planet's at the landing spot", drawn - planet.height(site.landing, 0.0));
     println!("{}", serde_json::to_string_pretty(&terrain.stats).unwrap());
