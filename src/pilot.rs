@@ -153,7 +153,7 @@ mod tests {
     fn whole_trip() {
         const DT: f64 = 1.0 / 30.0;
         let planet = test_planet();
-        let g = Ground { planet, drawn: None };
+        let g = Ground { planet, drawn: None, trunks: &[] };
         let summit = surface_point(planet, planet.site().landmark);
         let mut p = Player::in_orbit(planet);
         let mut pilot = Pilot::default();

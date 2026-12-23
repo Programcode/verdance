@@ -17,11 +17,12 @@ use wgpu::util::DeviceExt;
 
 use crate::flora::{Flora, Kind, TextureArray, Vertex};
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
-use crate::planet::Planet;
+use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
-use place::{Placement, Trunk, kind_range};
+pub use place::Trunk;
+use place::{Placement, kind_range};
 use stream::Stream;
 
 const COMMON: &str = include_str!("shaders/forest_common.wgsl");
@@ -112,6 +113,23 @@ pub struct Stats {
     pub triangles: u64,
     pub triangles_by_kind: Vec<(String, [u64; LODS])>,
     pub megabytes: f64,
+}
+
+/// Trunks around a walker, looked up again only after a few steps.
+#[derive(Default)]
+pub struct Trees {
+    pub near: Vec<Trunk>,
+    asked: DVec3,
+}
+
+impl Trees {
+    pub fn follow(&mut self, forest: &Forest, eye: DVec3) {
+        if self.asked.distance(eye) > 4.0 {
+            let low = eye.length() - PLANET_RADIUS - forest.planet.height(eye.normalize(), 100.0) < 200.0;
+            self.near = if low { forest.trunks_near(eye, 12.0) } else { Vec::new() };
+            self.asked = eye;
+        }
+    }
 }
 
 pub struct Forest {

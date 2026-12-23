@@ -3,6 +3,7 @@
 //! Everything here is plain simulation on f64 world positions. It never draws,
 //! so the same code runs in the window, in tests and in scripted trips.
 
+use crate::forest::Trunk;
 use crate::input::Controls;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
@@ -17,6 +18,8 @@ const SKIDS: f64 = 1.9;
 /// Steepest ground the lander rests on, as rise over run.
 const LANDABLE: f64 = 0.42;
 const EYE: f64 = 1.68;
+/// How close the middle of a body gets to a tree.
+const BODY: f64 = 0.45;
 /// How long the act button is held to set a course.
 const HOLD_SECONDS: f64 = 0.55;
 const FOV: f64 = 0.96;
@@ -28,6 +31,8 @@ const CLIMB_SECONDS: f64 = 1.5;
 pub struct Ground<'a> {
     pub planet: &'a Planet,
     pub drawn: Option<&'a dyn Fn(DVec3) -> Option<f64>>,
+    /// Trees close enough to bump into.
+    pub trunks: &'a [Trunk],
 }
 
 impl Ground<'_> {
@@ -201,7 +206,7 @@ impl Player {
     /// Put the player on foot at a place, for tests and shortcuts.
     pub fn on_foot(planet: &Planet, dir: DVec3, look: DVec3) -> Self {
         let mut p = Self::in_orbit(planet);
-        let ground = Ground { planet, drawn: None };
+        let ground = Ground { planet, drawn: None, trunks: &[] };
         let heading = tangent(look, dir);
         let parked = walk_over(dir, -heading, 7.0);
         p.lander.position = parked * (PLANET_RADIUS + ground.height(parked));
@@ -718,7 +723,19 @@ impl Walker {
         self.velocity = self.velocity.lerp(wish, 1.0 - (-dt / grip).exp());
 
         let before = self.feet;
-        let dir = (before + self.velocity * dt).normalize();
+        let mut moved = before + self.velocity * dt;
+        for t in ground.trunks {
+            let gap = moved - t.base;
+            let gap = gap - up * gap.dot(up);
+            let touch = t.radius as f64 + BODY;
+            if gap.length() < touch {
+                // Slide round the bark instead of stopping dead.
+                let out = gap.normalize_or(ahead);
+                moved += out * (touch - gap.length());
+                self.velocity -= out * self.velocity.dot(out).min(0.0);
+            }
+        }
+        let dir = moved.normalize();
         self.velocity = carry(self.velocity, up, dir);
         let solid = PLANET_RADIUS + ground.height(dir);
         let speed = self.velocity.length();
@@ -885,7 +902,7 @@ fn find_landing(planet: &Planet, landmark: DVec3, from: DVec3) -> DVec3 {
     if arc(goal, site.landmark) < 100.0 {
         return site.landing;
     }
-    let ground = Ground { planet, drawn: None };
+    let ground = Ground { planet, drawn: None, trunks: &[] };
     let back = tangent(from, goal);
     let side = goal.cross(back);
     let score = |dir: DVec3, far: f64| {
@@ -930,11 +947,30 @@ mod tests {
 
     const DT: f64 = 1.0 / 30.0;
 
+    #[test]
+    fn trees_are_solid() {
+        let planet = test_planet();
+        let start = planet.site().landing;
+        let ahead = tangent(planet.site().landmark, start);
+        let base = surface_point(planet, walk_over(start, ahead, 6.0));
+        let trunks = [Trunk { base, radius: 1.2, height: 30.0 }];
+        let g = Ground { planet, drawn: None, trunks: &trunks };
+        let mut p = Player::on_foot(planet, start, ahead);
+        for _ in 0..300 {
+            p.step(&g, &Controls { travel: dvec2(0.1, 1.0), ..Default::default() }, DT);
+            let away = p.eye().position - base;
+            let up = base.normalize();
+            assert!((away - up * away.dot(up)).length() > 1.5, "walked into the tree");
+        }
+        let past = (p.eye().position - base).dot(ahead);
+        assert!(past > 2.0, "stuck on the tree at {past}");
+    }
+
     /// Full stick into whatever is ahead, from high to low, must never go under.
     #[test]
     fn never_through_the_ground() {
         let planet = test_planet();
-        let g = Ground { planet, drawn: None };
+        let g = Ground { planet, drawn: None, trunks: &[] };
         let mut p = Player::in_orbit(planet);
         let c = Controls { travel: dvec2(0.0, 1.0), fast: true, ..Default::default() };
         for i in 0..5_000 {

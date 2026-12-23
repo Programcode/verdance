@@ -10,10 +10,11 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::flight::{Ground, Player};
+use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Input;
-use crate::planet::Planet;
+use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::Renderer;
 use crate::trip::{self, Sun, Trip};
 use crate::view::View;
@@ -35,6 +36,7 @@ struct App<'a> {
     player: Player,
     sun: Sun,
     input: Input,
+    trees: Trees,
     /// The mouse steers while it is captured. Escape lets it go.
     captured: bool,
     time: f64,
@@ -48,8 +50,8 @@ pub fn run(tour: bool) {
     events.set_control_flow(ControlFlow::Poll);
     let sun = Sun::new(&planet);
     let trip_planet = planet.clone();
-    let tour = tour.then(|| Tour { trip: Trip::new(&trip_planet), frames: Vec::new() });
-    let mut app = App { tour, planet, player, sun, input: Input::new(), captured: false, time: 0.0, running: None };
+    let tour = tour.then(|| Tour { planet: &trip_planet, trip: None, frames: Vec::new() });
+    let mut app = App { tour, planet, player, sun, input: Input::new(), trees: Trees::default(), captured: false, time: 0.0, running: None };
     events.run_app(&mut app).unwrap();
     if let Some(tour) = app.tour {
         tour.report();
@@ -82,15 +84,20 @@ impl App<'_> {
             if self.time > 2.0 {
                 tour.frames.push((self.time, whole * 1e3));
             }
-            let view = tour.trip.view(self.time);
-            r.renderer.lander.pose = tour.trip.lander(self.time);
+            let trip = tour.trip.get_or_insert_with(|| {
+                let landing = tour.planet.site().landing * PLANET_RADIUS;
+                Trip::among(tour.planet, &r.renderer.forest.trunks_near(landing, 90.0))
+            });
+            let view = trip.view(self.time);
+            r.renderer.lander.pose = trip.lander(self.time);
             r.show(&view, false);
             return;
         }
         let controls = self.input.poll(dt);
         let terrain = &r.renderer.terrain;
         let drawn = |dir| terrain.drawn_height(dir);
-        let ground = Ground { planet: &self.planet, drawn: Some(&drawn) };
+        self.trees.follow(&r.renderer.forest, self.player.eye().position);
+        let ground = Ground { planet: &self.planet, drawn: Some(&drawn), trunks: &self.trees.near };
         self.player.step(&ground, &controls, dt);
         let eye = self.player.eye();
         let view = View {
@@ -127,7 +134,9 @@ impl Running {
 }
 
 struct Tour<'a> {
-    trip: Trip<'a>,
+    planet: &'a Planet,
+    /// Planned once the forest knows where its trees are.
+    trip: Option<Trip<'a>>,
     /// Seconds into the trip, and how long that frame took in milliseconds.
     frames: Vec<(f64, f64)>,
 }

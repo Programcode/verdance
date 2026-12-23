@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::flight::{Ground, Player};
+use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Device;
@@ -168,9 +169,10 @@ pub fn run(args: &[String]) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
-    let trip = Trip::new(&planet);
     let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
     renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
+    let trees = renderer.forest.trunks_near(planet.site().landing * PLANET_RADIUS, 90.0);
+    let trip = Trip::among(&planet, &trees);
     let target = Readback::new(&gpu, o.size);
     if o.played {
         return play(&gpu, &planet, &mut renderer, &target, &o);
@@ -255,7 +257,7 @@ pub fn run(args: &[String]) {
 
 /// Fly the real controls with a stand-in player at 60 steps a second.
 fn play(gpu: &Gpu, planet: &Planet, renderer: &mut Renderer, target: &Readback, o: &Options) {
-    let ground = Ground { planet, drawn: None };
+    let mut trees = Trees::default();
     let sun = Sun::new(planet);
     let mut player = Player::in_orbit(planet);
     let mut pilot = Pilot::default();
@@ -268,6 +270,8 @@ fn play(gpu: &Gpu, planet: &Planet, renderer: &mut Renderer, target: &Readback, 
             break;
         }
         let controls = pilot.controls(&player, TICK);
+        trees.follow(&renderer.forest, player.eye().position);
+        let ground = Ground { planet, drawn: None, trunks: &trees.near };
         player.step(&ground, &controls, TICK);
         let eye = player.eye();
         let view = View {

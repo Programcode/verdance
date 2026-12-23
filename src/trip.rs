@@ -6,6 +6,7 @@
 
 use glam::{DQuat, DVec2, DVec3, dvec2};
 
+use crate::forest::Trunk;
 use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
@@ -97,8 +98,8 @@ const LOOKS: [LookKey; 19] = [
     look(107.0, Subject::Ridge, SIDE, 0.74, 1.12),
     look(112.0, Subject::Path, 0.0, -0.10, 1.0),
     look(123.0, Subject::Path, 0.0, -0.22, 1.0),
-    look(129.0, Subject::Ridge, SIDE, 0.52, 1.18),
-    look(134.0, Subject::Ridge, SIDE, 0.44, 1.18),
+    look(129.0, Subject::Ridge, SIDE * 0.4, 0.40, 1.12),
+    look(134.0, Subject::Ridge, SIDE * 0.4, 0.34, 1.12),
     look(139.0, Subject::Path, 0.0, -0.10, 1.0),
     look(146.0, Subject::Path, 0.0, -0.20, 1.0),
     look(153.0, Subject::Ridge, SIDE, 0.60, 1.05),
@@ -179,6 +180,8 @@ pub struct Trip<'a> {
     /// +1 if the ridge falls away to the right of the summit, -1 if to the left.
     open: f64,
     legs: Vec<Leg>,
+    /// Trunks around the landing: place and radius.
+    trees: Vec<(DVec2, f64)>,
     sun: Sun,
     lander: (DVec3, DQuat),
     /// Extra height that keeps the flight clear of hills, ten a second.
@@ -187,6 +190,11 @@ pub struct Trip<'a> {
 
 impl<'a> Trip<'a> {
     pub fn new(planet: &'a Planet) -> Self {
+        Self::among(planet, &[])
+    }
+
+    /// The trip with its walk led round these trees.
+    pub fn among(planet: &'a Planet, trees: &[Trunk]) -> Self {
         let site = planet.site();
         let landing = site.landing;
         let onward = tangent(site.landmark, landing);
@@ -200,11 +208,16 @@ impl<'a> Trip<'a> {
             summit: surface_point(planet, site.landmark),
             open: 1.0,
             legs: Vec::new(),
+            trees: Vec::new(),
             sun: Sun::new(planet),
-            lander: parked(&Ground { planet, drawn: None }, landing, onward),
+            lander: parked(&Ground { planet, drawn: None, trunks: &[] }, landing, onward),
             lift: Vec::new(),
         };
         trip.open = if trip.depth_beside(1.0) >= trip.depth_beside(-1.0) { 1.0 } else { -1.0 };
+        let middle = landing * (PLANET_RADIUS + trip.base);
+        trip.trees = (trees.iter())
+            .map(|t| (dvec2((t.base - middle).dot(onward), (t.base - middle).dot(right)), t.radius as f64))
+            .collect();
         trip.plan_walk();
         trip.plan_lift();
         trip
@@ -241,6 +254,8 @@ impl<'a> Trip<'a> {
             let clear = if self.sees_summit(p) { 0.0 } else { 3.0 };
             s.forest as f64 * 1.5 - clear - (p.length() - 32.0).abs() / 25.0 + p.normalize().dot(into) * 1.2
                 - level(door, p)
+                - self.blocked(door, p, 1.6)
+                + self.framed(p) * 3.0
         });
         let rough = self.pick(|p, s| {
             let near = |d: DVec2| self.planet.height(self.spot(p + d), 0.0) - s.height;
@@ -252,6 +267,8 @@ impl<'a> Trip<'a> {
             bumps - (p.distance(trees) - 22.0).abs() / 5.0 - (p.length() - 25.0).abs() / 30.0 + turn * 3.0
                 - level(trees, p)
                 - level(p, door)
+                - self.blocked(trees, p, -1.2)
+                - self.blocked(p, door, 1.5)
         });
         let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, rough, 146.5, -1.2), (rough, 150.5, door, 166.5, 1.5)];
         let mut before = 0.0;
@@ -280,6 +297,33 @@ impl<'a> Trip<'a> {
                 sum / weight
             })
             .collect()
+    }
+
+    /// A large number if a walk between two places brushes a tree.
+    fn blocked(&self, from: DVec2, to: DVec2, bend: f64) -> f64 {
+        let leg = Leg { start: 0.0, end: 1.0, from, to, bend, before: 0.0, level: Vec::new() };
+        let near = |p: DVec2| self.trees.iter().map(|(t, r)| t.distance(p) - r).fold(f64::MAX, f64::min);
+        let worst = (0..=60).map(|i| near(leg.at(leg.length() * i as f64 / 60.0))).fold(f64::MAX, f64::min);
+        if worst < 1.0 { 20.0 } else { 0.0 }
+    }
+
+    /// How well trunks close by stand either side of the summit, 0 to 1.
+    fn framed(&self, p: DVec2) -> f64 {
+        let (mut left, mut right) = (0.0f64, 0.0f64);
+        for (tree, _) in &self.trees {
+            let d = *tree - p;
+            let (far, turn) = (d.length(), d.y.atan2(d.x));
+            if turn.abs() < 0.13 && far < 90.0 {
+                return -1.0;
+            }
+            let good = smooth((far - 3.0) / 3.0) * smooth((26.0 - far) / 12.0) * smooth((0.85 - turn.abs()) / 0.3);
+            if turn < 0.0 {
+                left = left.max(good);
+            } else {
+                right = right.max(good);
+            }
+        }
+        left.min(right) + 0.2 * left.max(right)
     }
 
     /// How rough a straight walk between two places is: the worst rise in a step.
@@ -599,5 +643,29 @@ mod tests {
             }
         }
         println!("sharpest view change {:.4} rad/s at {:.1} s", worst.1, worst.0);
+    }
+
+    /// Trees standing on the usual route must send the walk another way.
+    #[test]
+    fn the_walk_goes_round_trees() {
+        let planet = test_planet();
+        let plain = Trip::new(planet);
+        let trees: Vec<Trunk> = (plain.legs.iter())
+            .map(|l| {
+                let dir = plain.spot(l.at(l.length() * 0.6));
+                Trunk { base: surface_point(planet, dir), radius: 1.3, height: 40.0 }
+            })
+            .collect();
+        let trip = Trip::among(planet, &trees);
+        for i in 0..600 {
+            let time = STEP_OUT + 2.3 + i as f64 * 0.09;
+            let eye = trip.view(time).eye;
+            let up = eye.normalize();
+            for t in &trees {
+                let gap = eye - t.base;
+                let gap = (gap - up * gap.dot(up)).length() - t.radius as f64;
+                assert!(gap > 0.7, "{gap:.2} m from a trunk at {time:.1} s");
+            }
+        }
     }
 }
