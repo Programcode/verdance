@@ -25,6 +25,8 @@ const REACH: usize = 3;
 const RIVER_QUAD: f64 = 12.0;
 /// Widest quad that can hold a puddle, metres. Matches the level in tile.wgsl.
 const PUDDLE_QUAD: f64 = 1.3;
+/// How much closer to the ground, in quads, the other fold must bring a quad's middle.
+const FOLD_GAIN: f64 = 0.02;
 /// On tiles up to this size, metres, one sample per mesh vertex is enough to say what the ground is made of.
 const SPARSE_SIZE: f64 = 200.0;
 
@@ -60,6 +62,8 @@ pub struct TileData {
     pub id: TileId,
     pub origin: DVec3,
     pub verts: Vec<Vertex>,
+    /// Quads folded along the other diagonal, from the bottom right corner to the top left.
+    pub folds: Vec<bool>,
     pub water: Option<Vec<WaterVertex>>,
     /// Slope along the face's u and v axes, as half floats.
     pub relief: Vec<[u16; 2]>,
@@ -154,7 +158,7 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
             let (p, height) = world[grid_index(i, j)];
             let pos = p - origin;
             let coarse = parent.map_or(pos, |parent| {
-                let p = on_parent(id, i, j, |k| DVec3::from(glam::Vec3::from(parent.verts[k].pos).as_dvec3()));
+                let p = on_parent(id, i, j, &parent.folds, |k| DVec3::from(glam::Vec3::from(parent.verts[k].pos).as_dvec3()));
                 p + (parent.origin - origin)
             });
             verts.push(Vertex {
@@ -219,6 +223,15 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
         })
         .collect();
     let relief = slopes(id, radius, &around, ring);
+    // A crest or gully cuts across the squares of the mesh. Fold each square the way the ground runs through
+    // its middle, or crests break up into teeth.
+    let folds = (0..QUADS * QUADS)
+        .map(|k| {
+            let at = |x: usize, y: usize| around[(k / QUADS * 2 + y + REACH) * ring + k % QUADS * 2 + x + REACH];
+            let miss = |a: f64, b: f64| ((a + b) * 0.5 - at(1, 1)).abs();
+            miss(at(2, 0), at(0, 2)) + quad * FOLD_GAIN < miss(at(0, 0), at(2, 2))
+        })
+        .collect();
 
     let cover = to_cover(side, |k| {
         let s = &samples[k];
@@ -248,6 +261,7 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
         id,
         origin,
         verts,
+        folds,
         water,
         relief,
         cover,
@@ -301,12 +315,14 @@ pub fn edge_vertex(edge: usize, k: usize) -> (usize, usize) {
 }
 
 /// The point on the parent's drawn triangles above a child's grid vertex.
-fn on_parent(id: TileId, i: usize, j: usize, mut at: impl FnMut(usize) -> DVec3) -> DVec3 {
+fn on_parent(id: TileId, i: usize, j: usize, folds: &[bool], mut at: impl FnMut(usize) -> DVec3) -> DVec3 {
     let q = id.quadrant();
     let (a, b) = ((q & 1) * QUADS + i, (q >> 1) * QUADS + j);
-    let low = grid_index(a / 2, b / 2);
-    // Quads split along the diagonal from low to high corner, so midpoints on it stay on the surface.
-    let high = grid_index(a.div_ceil(2), b.div_ceil(2));
+    let (mut low, mut high) = (grid_index(a / 2, b / 2), grid_index(a.div_ceil(2), b.div_ceil(2)));
+    // The middle of a quad lies on its fold.
+    if a % 2 == 1 && b % 2 == 1 && folds.get(b / 2 * QUADS + a / 2) == Some(&true) {
+        (low, high) = (grid_index(a / 2 + 1, b / 2), grid_index(a / 2, b / 2 + 1));
+    }
     if low == high { at(low) } else { (at(low) + at(high)) * 0.5 }
 }
 
@@ -363,7 +379,7 @@ fn water_mesh(
                 let pos = body.center() + dir * (body.radius() + level.unwrap_or(0.0)) - origin;
                 let coarse = parent_water.map_or(pos, |(parent_origin, water)| {
                     let mut dry = false;
-                    let p = on_parent(id, i, j, |k| {
+                    let p = on_parent(id, i, j, &[], |k| {
                         dry |= water[k].wet == 0.0;
                         glam::Vec3::from(water[k].pos).as_dvec3()
                     });

@@ -28,7 +28,7 @@ use build::{Builders, COVER, PATCHES_PER_QUARTER, QUADS, RELIEF, SIDE, TileData,
 pub use ground::save_previews;
 use tree::{Focus, GROWTH, MAX_LEVEL, MORPH_START, TileId, below_horizon, finest_level, morph, tile_size};
 
-/// Tiles held at once. With their textures this is about 230 MB.
+/// Tiles held at once. With their textures this is about 250 MB.
 const SLOTS: usize = COLUMNS * 46;
 const COLUMNS: usize = 33;
 /// Tiles that may also carry a water surface.
@@ -303,9 +303,10 @@ impl Terrain {
                 mapped_at_creation: false,
             })
         };
-        let index = quarter_indices();
-        let indices = buffer("tile indices", index.len() * 2, wgpu::BufferUsages::INDEX);
-        gpu.queue.write_buffer(&indices, 0, bytemuck::cast_slice(&index));
+        // One list for each slot, then one for water, which is never folded.
+        let index = quarter_indices(&[]);
+        let indices = buffer("tile indices", (SLOTS + 1) * index.len() * 2, wgpu::BufferUsages::INDEX);
+        gpu.queue.write_buffer(&indices, (SLOTS * index.len() * 2) as u64, bytemuck::cast_slice(&index));
 
         let mut terrain = Self {
             pipeline,
@@ -611,6 +612,10 @@ impl Terrain {
         let data = bytemuck::cast_slice(&tile.verts);
         gpu.queue.write_buffer(&self.vertices, (slot * data.len()) as u64, data);
         self.stats.upload_bytes += data.len();
+        let index = quarter_indices(&tile.folds);
+        let data = bytemuck::cast_slice(&index);
+        gpu.queue.write_buffer(&self.indices, (slot * data.len()) as u64, data);
+        self.stats.upload_bytes += data.len();
         let (column, row) = (slot % COLUMNS, slot / COLUMNS);
         for (texture, cell, data) in [
             (&self.relief, RELIEF, bytemuck::cast_slice::<_, u8>(&tile.relief)),
@@ -679,10 +684,14 @@ impl Terrain {
             let (x, y) = (u * QUADS as f64, v * QUADS as f64);
             let (i, j) = ((x as usize).min(QUADS - 1), (y as usize).min(QUADS - 1));
             let (x, y) = (x - i as f64, y - j as f64);
-            let side = if x > y { (i + 1, j) } else { (i, j + 1) };
-            let [p, q, r] =
-                [(i, j), (i + 1, j + 1), side].map(|(i, j)| self.drawn_vertex(data, grid_index(i, j)));
-            let point = p + if x > y { (r - p) * (x - y) + (q - p) * y } else { (r - p) * (y - x) + (q - p) * x };
+            let [a, b, c, d] = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
+                .map(|(i, j)| self.drawn_vertex(data, grid_index(i, j)));
+            let point = match (data.folds[j * QUADS + i], x > y, x + y < 1.0) {
+                (false, true, _) => a + (b - a) * (x - y) + (d - a) * y,
+                (false, false, _) => a + (c - a) * (y - x) + (d - a) * x,
+                (true, _, true) => a + (b - a) * x + (c - a) * y,
+                (true, _, false) => d + (c - d) * (1.0 - x) + (b - d) * (1.0 - y),
+            };
             return Some(data.origin + point);
         }
     }
@@ -781,7 +790,6 @@ impl Terrain {
     }
 
     fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4, shaded: bool) -> (u32, u32) {
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         let mut count = (0, 0);
         let mut body = None;
         self.for_each_visible(matrix, |d, quarters| {
@@ -790,7 +798,9 @@ impl Terrain {
                 let air = self.globes[d.id.body as usize].body.has_air();
                 pass.set_pipeline(if air { &self.pipeline } else { &self.dust_pipeline });
             }
-            self.bind_tile(pass, d, &self.vertices, self.tiles[&d.id].slot * VERTS * size_of::<Vertex>());
+            let slot = self.tiles[&d.id].slot;
+            self.bind_tile(pass, d, &self.vertices, slot * VERTS * size_of::<Vertex>());
+            self.bind_indices(pass, slot);
             self.draw_quarters(pass, quarters);
             count.0 += 1;
             count.1 += quarters.count_ones() * self.quarter_indices / 3;
@@ -803,6 +813,11 @@ impl Terrain {
     fn bind_tile(&self, pass: &mut wgpu::RenderPass<'_>, d: &Drawn, vertices: &wgpu::Buffer, offset: usize) {
         pass.set_vertex_buffer(0, vertices.slice(offset as u64..));
         pass.set_vertex_buffer(1, self.instances.slice((d.instance as usize * size_of::<Instance>()) as u64..));
+    }
+
+    fn bind_indices(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize) {
+        let size = self.quarter_indices as u64 * 8;
+        pass.set_index_buffer(self.indices.slice(slot as u64 * size..(slot as u64 + 1) * size), wgpu::IndexFormat::Uint16);
     }
 
     fn draw_quarters(&self, pass: &mut wgpu::RenderPass<'_>, quarters: u8) {
@@ -836,7 +851,7 @@ impl Terrain {
 
     /// The water surfaces of the tiles in view. The caller sets the pipeline and its other bindings.
     pub(crate) fn draw_water(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) {
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        self.bind_indices(pass, SLOTS);
         let grid = (QUADS * QUADS / 4 * 6) as u32;
         self.for_each_visible(matrix, |d, quarters| {
             let Some(slot) = self.tiles[&d.id].water_slot else { return };
@@ -907,7 +922,8 @@ fn pipeline(
 }
 
 /// Triangles of each quarter in turn: its grid first, then the skirt on its outer edges.
-fn quarter_indices() -> Vec<u16> {
+/// Triangles of a tile, a quarter at a time: its squares, then its skirts.
+fn quarter_indices(folds: &[bool]) -> Vec<u16> {
     let half = QUADS / 2;
     let mut out = Vec::new();
     for q in 0..4 {
@@ -915,7 +931,8 @@ fn quarter_indices() -> Vec<u16> {
         for j in j0..j0 + half {
             for i in i0..i0 + half {
                 let [a, b, c, d] = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| grid_index(i, j) as u16);
-                out.extend([a, b, d, a, d, c]);
+                let folded = folds.get(j * QUADS + i) == Some(&true);
+                out.extend(if folded { [a, b, c, b, d, c] } else { [a, b, d, a, d, c] });
             }
         }
         for (edge, start) in [(q >> 1, i0), (2 + (q & 1), j0)] {
