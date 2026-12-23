@@ -154,7 +154,7 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
     // Dust sends light back the way it came, so the lit face stays bright to its rim, but
     // enough plain shading is left to see that it is round.
     let lit = max(sun, 0.0) * smoothstep(-0.05, 0.09, edge);
-    let light = mix(lit, 1.4 * lit / (lit + toward_eye), 0.4);
+    let light = 0.72 * mix(lit, 1.4 * lit / (lit + toward_eye), 0.4);
     // Light from the planet's day side on the dark part.
     let planet = max(dot(n, home), 0.0) * (0.5 - 0.5 * dot(home, frame.sun_dir)) * 0.0012;
     let color = skin.albedo * frame.sun_illuminance / 3.14159 * (light * vec3f(1.0, 0.97, 0.92) + planet * vec3f(0.55, 0.8, 1.2));
