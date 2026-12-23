@@ -170,8 +170,11 @@ pub fn run(args: &[String]) {
     std::fs::create_dir_all(&o.out).expect("could not create the output folder");
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
+    let start = Instant::now();
     let planet = Arc::new(Planet::new(1));
+    let planet_took = start.elapsed();
     let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
+    eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
     renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
     let trip = Trip::through(&planet, &renderer.forest.placement);
     let target = Readback::new(&gpu, o.size);
