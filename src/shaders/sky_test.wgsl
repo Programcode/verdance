@@ -21,5 +21,5 @@ fn ask(@builtin(global_invocation_id) id: vec3u) {
     }
     answers[id.x][0] = vec4f(air.through, 0.0);
     answers[id.x][1] = vec4f(air.light, 0.0);
-    answers[id.x][2] = vec4f((m.main + m.haze * haze_phase(ray.nu)) * frame.sun_illuminance, 0.0);
+    answers[id.x][2] = vec4f((spectral(m.main) + m.haze * haze_phase(ray.nu)) * frame.sun_illuminance, 0.0);
 }

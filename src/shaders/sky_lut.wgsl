@@ -44,6 +44,12 @@ fn transmittance(@builtin(global_invocation_id) id: vec3u) {
     textureStore(out_flat, id.xy, vec4f(exp(-depth), 1.0));
 }
 
+// Three colours of scattering come out short of red next to the full spectrum, which
+// turns blue skies violet. This puts it back.
+fn spectral(c: vec3f) -> vec3f {
+    return c + vec3f(0.045 * c.b, 0.0, 0.0);
+}
+
 struct Lit {
     // Air plus light that has bounced more than once.
     main: vec3f,
@@ -150,9 +156,9 @@ fn irradiance(@builtin(global_invocation_id) id: vec3u) {
     }
     // Light seen by a tilted surface, from the first two bands of the sky's light.
     let k = 4.0 * PI / f32(n);
-    textureStore(out_layers, id.xy, 0, vec4f(even * k * 0.25, 1.0));
-    textureStore(out_layers, id.xy, 1, vec4f(upward * k * 0.5, 1.0));
-    textureStore(out_layers, id.xy, 2, vec4f(sunward * k * 0.5, 1.0));
+    textureStore(out_layers, id.xy, 0, vec4f(spectral(even) * k * 0.25, 1.0));
+    textureStore(out_layers, id.xy, 1, vec4f(spectral(upward) * k * 0.5, 1.0));
+    textureStore(out_layers, id.xy, 2, vec4f(spectral(sunward) * k * 0.5, 1.0));
 }
 
 // A running sum along one ray from the eye.
@@ -206,7 +212,7 @@ fn sky(@builtin(global_invocation_id) id: vec3u) {
         let b = (i + 1.0) / after;
         advance(&m, ray, low + (span.end - low) * a * a, low + (span.end - low) * b * b);
     }
-    textureStore(out_layers, id.xy, 0, vec4f(m.main, m.depth.x));
+    textureStore(out_layers, id.xy, 0, vec4f(spectral(m.main), m.depth.x));
     textureStore(out_layers, id.xy, 1, vec4f(m.haze, m.depth.y));
 }
 
@@ -228,7 +234,7 @@ fn air(@builtin(global_invocation_id) id: vec3u) {
             advance(&m, ray, mid, next);
             t = next;
         }
-        textureStore(out_volume, vec3i(vec2i(id.xy), z), vec4f(m.main, m.depth.x));
+        textureStore(out_volume, vec3i(vec2i(id.xy), z), vec4f(spectral(m.main), m.depth.x));
         textureStore(out_volume, vec3i(vec2i(id.xy), z + slices), vec4f(m.haze, m.depth.y));
     }
 }

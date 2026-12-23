@@ -1,5 +1,7 @@
 //! Draws the air from set places and sun heights, to compare changes to the sky.
-//! cargo run --profile fast --example sky_views -- OUT [NAME...]
+//! cargo run --profile fast --example sky_views -- OUT [NAME...] [--sun DEGREES] [--haze DENSITY,DEPTH]
+//!
+//! Names are the views below or shots of the trip. `--sun` moves the sun of the trip shots.
 
 use std::sync::Arc;
 
@@ -7,6 +9,7 @@ use glam::DQuat;
 use verdance::gpu::Gpu;
 use verdance::planet::{PLANET_RADIUS, Planet, east_north_up};
 use verdance::renderer::Renderer;
+use verdance::trip;
 use verdance::view::View;
 
 /// Name, metres above ground, sun height, view azimuth from the sun, view pitch, field of view. Degrees.
@@ -30,38 +33,65 @@ const VIEWS: [(&str, f64, f64, f64, f64, f64); 16] = [
 ];
 
 fn main() {
+    let mut out = None;
+    let mut names: Vec<String> = Vec::new();
+    let (mut sun_height, mut haze) = (None, None);
     let mut args = std::env::args().skip(1);
-    let out = std::path::PathBuf::from(args.next().expect("give an output folder"));
-    let names: Vec<String> = args.collect();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--sun" => sun_height = Some(args.next().unwrap().parse::<f64>().unwrap()),
+            "--haze" => {
+                let v: Vec<f32> = args.next().unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+                haze = Some((v[0], v[1]));
+            }
+            _ if out.is_none() => out = Some(std::path::PathBuf::from(a)),
+            _ => names.push(a),
+        }
+    }
+    let out = out.expect("give an output folder");
     std::fs::create_dir_all(&out).unwrap();
+    if names.is_empty() {
+        names = VIEWS.map(|v| v.0.to_string()).to_vec();
+    }
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
     let size = (960, 540);
     let mut renderer = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
-    for (name, height, sun, azimuth, pitch, fov) in VIEWS {
-        if !names.is_empty() && !names.iter().any(|n| n == name) {
-            continue;
-        }
-        let dir = planet.site().landing;
-        let (east, north, up) = east_north_up(dir);
-        let eye = dir * (PLANET_RADIUS + planet.height(dir, 0.0).max(0.0) + height);
-        let (sin, cos) = f64::to_radians(sun).sin_cos();
-        let sun_dir = east * cos + up * sin;
-        let flat = DQuat::from_axis_angle(up, f64::to_radians(azimuth)) * east;
-        let (sin, cos) = f64::to_radians(pitch).sin_cos();
-        let ahead = flat * cos + up * sin;
-        let above = up * cos - flat * sin;
-        let _ = north;
-        let view = View {
-            eye,
-            rotation: View::look_at(eye, eye + ahead * 1e6, above),
-            fov_y: f64::to_radians(fov) as f32,
-            sun_dir: sun_dir.as_vec3(),
-            time: 0.0,
+    if let Some((density, depth)) = haze {
+        renderer.globals.haze.density = density;
+        renderer.globals.haze.depth = depth;
+    }
+    for name in names {
+        let view = match VIEWS.iter().find(|v| v.0 == name) {
+            Some(v) => place(&planet, v),
+            None => {
+                let mut view = trip::shot(&planet, &name).unwrap_or_else(|| panic!("no view called {name}"));
+                if let Some(height) = sun_height {
+                    let up = planet.site().landing;
+                    let sun = view.sun_dir.as_dvec3();
+                    let (sin, cos) = f64::to_radians(height).sin_cos();
+                    view.sun_dir = (sun.reject_from(up).normalize() * cos + up * sin).as_vec3();
+                }
+                view
+            }
         };
         while !renderer.stream(&gpu, &view) {}
         verdance::capture::render_image(&gpu, &mut renderer, &view, size).save(out.join(format!("{name}.png"))).unwrap();
         println!("{name}");
     }
+}
+
+fn place(planet: &Planet, &(_, height, sun, azimuth, pitch, fov): &(&str, f64, f64, f64, f64, f64)) -> View {
+    let dir = planet.site().landing;
+    let (east, _, up) = east_north_up(dir);
+    let eye = dir * (PLANET_RADIUS + planet.height(dir, 0.0).max(0.0) + height);
+    let (sin, cos) = f64::to_radians(sun).sin_cos();
+    let sun_dir = (east * cos + up * sin).as_vec3();
+    let flat = DQuat::from_axis_angle(up, f64::to_radians(azimuth)) * east;
+    let (sin, cos) = f64::to_radians(pitch).sin_cos();
+    let ahead = flat * cos + up * sin;
+    let above = up * cos - flat * sin;
+    let rotation = View::look_at(eye, eye + ahead * 1e6, above);
+    View { eye, rotation, fov_y: f64::to_radians(fov) as f32, sun_dir, time: 0.0 }
 }

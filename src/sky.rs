@@ -361,7 +361,7 @@ mod tests {
             case(11_000.0, -3.0, 190_000.0, 12.0),
             case(60_000.0, -45.0, 82_000.0, 30.0),
             case(400_000.0, -90.0, 399_000.0, 30.0),
-            case(400_000.0, -40.0, 660_000.0, 10.0),
+            case(400_000.0, -40.0, 650_000.0, 10.0),
             case(400_000.0, -20.5, 1_600_000.0, 10.0),
         ];
         let mut worst = 0.0f64;
@@ -388,13 +388,13 @@ mod tests {
             let want_sun = (-depth(&haze, there, there + s * out).1).exp();
             let off = (through.truncate().as_dvec3() - want).abs().max_element();
             let off_sun = (sunlight.truncate().as_dvec3() - want_sun).abs().max_element();
-            let off_light = ((light - slow).truncate().abs() / (slow.truncate() + 1e-3)).max_element() as f64;
+            let off_light = ((light - slow).truncate().abs() / (slow.truncate() + 0.1)).max_element() as f64;
             println!(
                 "{:>7} m {:>5} deg {:>9} m: through {:.4?} off {off:.4}, sun off {off_sun:.4}, light {:.4?} off {:.1}%",
                 c.height, c.pitch, c.distance, want.to_array(), slow.truncate().to_array(), off_light * 100.0
             );
-            worst = worst.max(off).max(off_sun).max(off_light * 0.3);
+            worst = worst.max(off).max(off_sun).max(off_light * 0.5);
         }
-        assert!(worst < 0.02, "tables are off by {worst}");
+        assert!(worst < 0.01, "tables are off by {worst}");
     }
 }

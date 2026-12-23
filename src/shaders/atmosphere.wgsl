@@ -169,13 +169,15 @@ fn sky_coord(dir: vec3f) -> vec3f {
     return vec3f(azimuth, sqrt(above / (angles.x - angles.y)), 0.0);
 }
 
-// Distances near the eye get the most slices near the ground. Higher up, both ends do.
+// Low down, distances near the eye get the most slices. Higher up both ends do, so that
+// looking down still resolves the haze on the ground.
+const LOW_EYE: f32 = 3000.0;
 fn slice_of(x: f32) -> f32 {
     let t = clamp(x, 0.0, 1.0);
-    return select(acos(1.0 - 2.0 * t) / PI, pow(t, 1.0 / 3.0), frame.eye_height < 12000.0);
+    return select(acos(1.0 - 2.0 * t) / PI, pow(t, 1.0 / 3.0), frame.eye_height < LOW_EYE);
 }
 fn slice_distance(w: f32) -> f32 {
-    return select(0.5 - 0.5 * cos(w * PI), w * w * w, frame.eye_height < 12000.0);
+    return select(0.5 - 0.5 * cos(w * PI), w * w * w, frame.eye_height < LOW_EYE);
 }
 
 // Slices stop well past anything solid instead of running out to space.
