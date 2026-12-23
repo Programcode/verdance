@@ -203,6 +203,10 @@ impl Planet {
             if shore < 4_000.0 {
                 let beach = smoothstep(170.0, 60.0, (DVec2::new(x, y) - self.landing).length());
                 let (side, level, half) = (mix(|f| &f.side), mix(|f| &f.level), mix(|f| &f.half));
+                // Nothing beside a river lies lower than its water, or it would be flooded.
+                if height > 0.0 {
+                    height += (level + 2.5 - height).max(0.0) * smoothstep(4_000.0, 2_500.0, shore);
+                }
                 let (h, b, c) = self.river_bed(p, beach, side, shore, level, half, height, min_wavelength);
                 height = noise::lerp(height, h, in_country);
                 bank = b;
@@ -229,18 +233,21 @@ impl Planet {
         let rough = Roughness {
             relief: {
                 let wild = 7.0 + 170.0 * relief.powf(1.3);
-                let home = 15.0 + 60.0 * steep.min(1.0) + 75.0 * cliff;
+                // The steeper the face, the taller a bump must be to stand out from it.
+                let home = 15.0 + 60.0 * steep.min(1.0) + cliff * (120.0 + 180.0 * (steep - 1.0).clamp(0.0, 5.0));
                 let r = wild + (home - wild) * in_country as f32;
                 let r = r * (1.0 - 0.72 * calm) * (1.0 - 0.5 * clearing);
                 // Ocean floors are smooth, and coasts keep a little shape.
                 r.min(3.0 + 0.3 * (height as f32).abs()) * if height < 0.0 { 0.5 } else { 1.0 }
             },
-            falloff: 0.84,
+            // Cliffs break in big pieces, soil in small ones.
+            falloff: 0.84 + 0.28 * cliff,
             ridged: (relief * 0.9).max(cliff).min(0.85),
             country: in_country as f32,
             valley: in_valley as f32,
         };
-        let (bumps, g) = self.detail.sample(p, dir.as_vec3(), &rough, min_wavelength);
+        // On a cliff, neighbouring samples are far apart along the rock. Leave out what would only show as scales.
+        let (bumps, g) = self.detail.sample(p, dir.as_vec3(), &rough, min_wavelength * (1.0 + 1.6 * cliff as f64));
         height += bumps as f64;
         let (mut sx, mut sy) = (gx, gy);
         if x != f64::MAX {

@@ -175,7 +175,7 @@ fn valley(country: &Patch, rivers: &[Vec<Bank>], seed: u32) -> Vec<f32> {
                         // Bring the cliffs back to full sharpness at each finer grid.
                         let sharp = home_ground(p, FLOOR, away, seed) + ridge;
                         let c = c[i] as f64;
-                        lerp(c, sharp.min(c + 450.0).max(c - 90.0), hard * 0.7) + bump * cell * lerp(0.022, 0.16, hard)
+                        lerp(c, sharp.min(c + 450.0).max(c - 90.0), hard * 0.7) + bump * cell * lerp(0.022, 0.05, hard)
                     }
                     None => {
                         let (h, ..) = country.height.sample(p.x, p.y, 0);
@@ -189,7 +189,7 @@ fn valley(country: &Patch, rivers: &[Vec<Bank>], seed: u32) -> Vec<f32> {
                 [
                     h as f32,
                     lerp(soft, 0.045, hard.powf(0.5)) as f32,
-                    lerp(steep, 5.0, hard * hard) as f32,
+                    lerp(steep, 14.0, hard * hard) as f32,
                     if away < 55.0f64.max(cell * 0.7) { 1.0 } else { 0.0 },
                 ]
             })
@@ -203,6 +203,10 @@ fn valley(country: &Patch, rivers: &[Vec<Bank>], seed: u32) -> Vec<f32> {
         for _ in 0..steps {
             erosion::step(&mesh, &mut height, &fixed, &Rock { softness: &softness, steepest: &steepest, uplift: &uplift }, 9.0);
             erosion::creep(&mesh, &mut height, &fixed, |i| 0.10 * softness[i].min(1.0));
+        }
+        // Water steps from cell to cell. On a cliff those steps show as scales, so even them out.
+        for _ in 0..3 {
+            erosion::creep(&mesh, &mut height, &fixed, |i| if softness[i] < 0.3 { 0.19 } else { 0.0 });
         }
     }
     height

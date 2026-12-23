@@ -169,7 +169,7 @@ const BLADES: &[(f64, f64, f64, f64, f64)] = &[
     (75.5, 2560.0, 8.0, 1.9, 1.8),
     (89.5, 1700.0, 3.0, 1.3, 1.3),
     // The horn.
-    (99.0, 4550.0, 11.5, 2.7, 2.6),
+    (99.0, 4220.0, 11.5, 2.7, 2.6),
     (106.5, 1980.0, 3.0, 1.7, 1.2),
     (119.6, 2090.0, 2.4, 3.8, 0.5),
     (129.5, 1500.0, 3.0, 1.4, 1.0),
@@ -252,10 +252,13 @@ pub fn ridge(p: DVec2, seed: u32) -> (f64, f64) {
     let rib = at(DVec3::new(along, s * 0.25, 0.0), 1300.0, seed + 83);
     let buttress = 1.0 - 2.0 * (rib * rib + 0.01).sqrt() - 0.25;
     let small = at(DVec3::new(along, s * 0.3, 40.0), 420.0, seed + 84);
+    // Flutes the rain has cut into the face, sharp between and rounded within.
+    let flute = |w: f64, k: u32| 0.3 - (at(DVec3::new(along + s * 0.2, s * 0.35, 80.0), w, seed + k).powi(2) + 0.01).sqrt();
+    let flutes = 330.0 * flute(330.0, 89) + 130.0 * flute(150.0, 92);
     let part = if s < 0.0 {
         // The wall: an upper cliff, a ledge, a lower cliff, then a skirt of fallen rock
         // that reaches furthest below the chutes.
-        let s = -s - buttress * 300.0 * smoothstep(20.0, 500.0, -s) + small * 85.0 * smoothstep(20.0, 300.0, -s);
+        let s = -s - buttress * 400.0 * smoothstep(20.0, 500.0, -s) + (small * 85.0 - flutes) * smoothstep(0.0, 200.0, -s);
         let step = |a: f64, b: f64| smoothstep(a, b, s);
         let share = 0.12 * at(DVec3::new(along, 0.0, 90.0), 3400.0, seed + 88);
         let upper = (0.50 + share) * step(-90.0, 520.0);
@@ -265,7 +268,8 @@ pub fn ridge(p: DVec2, seed: u32) -> (f64, f64) {
         1.0 - upper - lower - ledge - skirt
     } else {
         // The back: long ramps of tilted rock between deep furrows.
-        let s = s * (1.0 + 0.32 * buttress * smoothstep(100.0, 900.0, s) + 0.12 * small);
+        let s = s * (1.0 + 0.32 * buttress * smoothstep(100.0, 900.0, s) + 0.12 * small) - flutes * 1.5 * smoothstep(0.0, 250.0, s);
+        let s = s.max(0.0);
         (-(s / 1500.0).powf(0.92)).exp()
     };
     // The crown is a row of thin blades, cut off sharply on both faces.
