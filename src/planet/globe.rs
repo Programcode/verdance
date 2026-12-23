@@ -1,17 +1,16 @@
 //! Continents, mountain belts, ocean floor and climate for the whole planet, worn down by rivers.
 
-use super::erosion::{self, AROUND, Mesh, Rock};
+use super::erosion::{self, AROUND, Mesh, Rock, Work};
 use super::grid::{Cube, face_dir, main_face, on_face};
 use super::noise::{at, fbm, hash, lerp, smoothstep, unit};
 use super::local::Local;
-use super::{PLANET_RADIUS as R, cache::Cache};
+use super::PLANET_RADIUS as R;
 use glam::DVec3;
 use rayon::prelude::*;
 
-const N: usize = 1024;
-const CLIMATE_N: usize = 256;
-
-pub const CODE: &[&str] = &[include_str!("globe.rs"), include_str!("erosion.rs"), include_str!("grid.rs"), include_str!("noise.rs"), include_str!("local.rs")];
+pub const N: usize = 1024;
+pub const CLIMATE_N: usize = 256;
+pub const RELIEF_N: usize = 256;
 
 pub struct Globe {
     pub height: Cube,
@@ -167,82 +166,119 @@ impl Mesh for CubeMesh {
     }
 }
 
-fn carve(plan: &Plan) -> Vec<f32> {
-    let mut height: Vec<f32> = Vec::new();
-    for (n, steps) in [(256usize, 36), (512, 10), (N, 4)] {
-        let mesh = CubeMesh { n };
-        let coarse = (!height.is_empty()).then(|| Cube::new(n / 2, &height, 1));
-        let cells: Vec<(f32, f32, f32)> = (0..mesh.len())
+/// The planet on its way to full detail.
+pub struct Draft {
+    n: usize,
+    height: Vec<f32>,
+    /// Ground before rivers, and how fast it rises.
+    raw: Cube,
+    uplift: Cube,
+}
+
+impl Draft {
+    /// Half of full detail: enough to start on the finer grids around the landmark.
+    pub fn new(plan: &Plan) -> Self {
+        let mut draft: Option<Self> = None;
+        for (n, steps, pace) in [(128usize, 36, 1.0), (256, 10, 1.0), (512, 4, 2.0)] {
+            let mesh = CubeMesh { n };
+            let raw: Vec<(f32, f32)> = (0..mesh.len())
+                .into_par_iter()
+                .map(|i| {
+                    let r = plan.raw(mesh.dir(i));
+                    (r.height as f32, r.uplift as f32)
+                })
+                .collect();
+            let (height, uplift): (Vec<f32>, Vec<f32>) = raw.into_iter().unzip();
+            draft = Some(Self {
+                n,
+                height: refine(plan, n, &height, &uplift, draft.as_ref(), steps, pace),
+                raw: Cube::new(n, &height, 1),
+                uplift: Cube::new(n, &uplift, 1),
+            });
+        }
+        draft.unwrap()
+    }
+
+    /// The last doubling. The plan holds nothing finer than the draft already shows.
+    pub fn finish(&self, plan: &Plan) -> Vec<f32> {
+        let mesh = CubeMesh { n: N };
+        let raw: Vec<(f32, f32)> = (0..mesh.len())
             .into_par_iter()
             .map(|i| {
                 let dir = mesh.dir(i);
-                let raw = plan.raw(dir);
-                let cell = R * 1.4 / n as f64;
-                let h = match &coarse {
-                    // Land keeps its rivers. The sea floor and the coast come straight from the plan.
-                    Some(c) if raw.height > 0.0 => {
-                        let bump = at(dir * R, cell * 2.5, plan.seed + 40 + n as u32) * (15.0 + 140.0 * raw.uplift);
-                        (c.sample(dir, 0) as f64 + bump).max(2.0)
-                    }
-                    _ => raw.height,
-                };
-                let soft = 0.6 + 0.8 * unit(hash(i as i32, 0, 0, plan.seed));
-                (h as f32, raw.uplift as f32, soft as f32)
+                (self.raw.sample(dir, 0), self.uplift.sample(dir, 0))
             })
             .collect();
-        height = cells.iter().map(|c| c.0).collect();
-        let fixed: Vec<bool> = height.iter().map(|&h| h <= 0.0).collect();
-        let softness: Vec<f32> = cells.iter().map(|c| c.2).collect();
-        let uplift: Vec<f32> = cells.iter().map(|c| 3.0 + 190.0 * c.1).collect();
-        let steepest = vec![0.35; mesh.len()];
-        for _ in 0..steps {
-            erosion::step(&mesh, &mut height, &fixed, &Rock { softness: &softness, steepest: &steepest, uplift: &uplift }, 55.0);
-        }
+        let (height, uplift): (Vec<f32>, Vec<f32>) = raw.into_iter().unzip();
+        refine(plan, N, &height, &uplift, Some(self), 2, 2.0)
     }
+
+    pub fn heights(&self) -> Cube {
+        Cube::new(self.n, &self.height, 1)
+    }
+
+    /// Steepness of the surroundings.
+    pub fn relief(&self) -> Vec<f32> {
+        let mesh = CubeMesh { n: self.n };
+        let h = |i: usize| self.height[i].max(0.0);
+        let steep: Vec<f32> = (0..mesh.len())
+            .into_par_iter()
+            .map(|i| {
+                let slopes = mesh.neighbours(i).into_iter().enumerate().map(|(k, j)| (h(j as usize) - h(i)).abs() / mesh.distance(i, k));
+                (slopes.fold(0.0, f32::max) / 0.075).min(1.4)
+            })
+            .collect();
+        Cube::averaged(&steep, self.n, (self.n / RELIEF_N).ilog2())
+    }
+
+    pub fn rain(&self, plan: &Plan) -> Vec<f32> {
+        rain(plan, &Cube::averaged(&self.height, self.n, (self.n / CLIMATE_N).ilog2()))
+    }
+}
+
+/// Carries a coarser grid's rivers over to a finer one and lets them work on.
+fn refine(plan: &Plan, n: usize, raw: &[f32], uplift: &[f32], from: Option<&Draft>, steps: usize, pace: f32) -> Vec<f32> {
+    let mesh = CubeMesh { n };
+    let coarse = from.map(|d| d.heights());
+    let cell = R * 1.4 / n as f64;
+    let mut height: Vec<f32> = (0..mesh.len())
+        .into_par_iter()
+        .map(|i| match &coarse {
+            // Land keeps its rivers. The sea floor and the coast come straight from the plan.
+            Some(c) if raw[i] > 0.0 => {
+                let dir = mesh.dir(i);
+                let bump = at(dir * R, cell * 2.5, plan.seed + 40 + n as u32) as f32 * (15.0 + 140.0 * uplift[i]);
+                (c.sample(dir, 0) + bump).max(2.0)
+            }
+            _ => raw[i],
+        })
+        .collect();
+    let fixed: Vec<bool> = height.iter().map(|&h| h <= 0.0).collect();
+    let softness: Vec<f32> = (0..mesh.len()).into_par_iter().map(|i| (0.6 + 0.8 * unit(hash(i as i32, 0, 0, plan.seed))) as f32).collect();
+    let uplift: Vec<f32> = uplift.iter().map(|u| 3.0 + 190.0 * u).collect();
+    let steepest = vec![0.35; mesh.len()];
+    let rock = Rock { softness: &softness, steepest: &steepest, uplift: &uplift };
+    erosion::run(&mesh, &mut height, &fixed, &rock, &Work { steps, strength: 55.0, pace }, None);
     height
 }
 
 impl Globe {
-    pub fn new(plan: &Plan, cache: &Cache) -> Self {
-        let height = cache.get("globe", CODE, 6 * N * N, || carve(plan));
-
-        let mesh = CubeMesh { n: N };
-        // Steepness of each cell, softened by averaging into the coarser grid.
-        let steep: Vec<f32> = (0..mesh.len())
-            .into_par_iter()
-            .map(|i| {
-                let mut top = 0.0f32;
-                for (k, j) in mesh.neighbours(i).into_iter().enumerate() {
-                    top = top.max((height[j as usize].max(0.0) - height[i].max(0.0)).abs() / mesh.distance(i, k));
-                }
-                (top / 0.09).min(1.4)
-            })
-            .collect();
-        let relief = Cube::new(N / 4, &Cube::averaged(&steep, N, 2), 1);
-
-        let small = Cube::averaged(&height, N, 2);
-        let rain = Cube::new(CLIMATE_N, &rain(plan, &small), 1);
-        Self { height: Cube::new(N, &height, 6), relief, rain }
+    pub fn new(height: &[f32], relief: &[f32], rain: &[f32]) -> Self {
+        Self { height: Cube::new(N, height, 6), relief: Cube::new(RELIEF_N, relief, 1), rain: Cube::new(CLIMATE_N, rain, 1) }
     }
+}
 
-    /// Takes over a finer grid's heights where it is authoritative. `inner` gives weight and height at local metres.
-    pub fn adopt(&mut self, local: &Local, inner: impl Fn(f64, f64) -> (f64, f32) + Sync) {
-        let mesh = CubeMesh { n: N };
-        let height = self.height.unpadded();
-        let new: Vec<f32> = (0..mesh.len())
-            .into_par_iter()
-            .map(|i| {
-                let dir = mesh.dir(i);
-                if !local.faces(dir) {
-                    return height[i];
-                }
-                let (x, y) = local.to_local(dir);
-                let (w, h) = inner(x, y);
-                lerp(height[i] as f64, h as f64, w) as f32
-            })
-            .collect();
-        self.height = Cube::new(N, &new, 6);
-    }
+/// Takes over a finer grid's heights where it is authoritative. `inner` gives weight and height at local metres.
+pub fn adopt(height: &mut [f32], local: &Local, inner: impl Fn(f64, f64) -> (f64, f32) + Sync) {
+    let mesh = CubeMesh { n: N };
+    height.par_iter_mut().enumerate().for_each(|(i, old)| {
+        let dir = mesh.dir(i);
+        if local.faces(dir) {
+            let (x, y) = local.to_local(dir);
+            let (w, h) = inner(x, y);
+            *old = lerp(*old as f64, h as f64, w) as f32;
+        }
+    });
 }
 
 /// Carries moist air along the prevailing winds. Sea wets it, land and mountains wring it out.

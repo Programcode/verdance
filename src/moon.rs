@@ -12,8 +12,8 @@ const DISTANCE: f64 = 42_164_000.0;
 /// Five degrees across from the ground.
 const RADIUS: f64 = 1_737_000.0;
 /// Where it stands seen from the landing spot, degrees above and right of the summit.
-const ABOVE: f64 = -6.0;
-const ASIDE: f64 = -9.8;
+const ABOVE: f64 = -8.5;
+const ASIDE: f64 = -15.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Moon {

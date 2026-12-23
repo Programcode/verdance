@@ -36,7 +36,8 @@ fn star_layer(dir: vec3f, cells: f32, seed: f32, pixel: f32) -> vec3f {
     let size = max(pixel * 0.6, 0.0003);
     let away = (p - cell - 0.15 - 0.7 * r.xy) * 2.0 * m / cells;
     let spot = exp(-dot(away, away) / (size * size));
-    let brightness = pow(r.z, 26.0) * 1.3 + 0.012;
+    // Like the real sky: for every bright star there are hundreds of faint ones.
+    let brightness = min(0.004 * pow(max(1.0 - r.z, 1e-4), -0.67), 1.6);
     let warm = hash33(vec3f(cell, face.z + seed + 90.0));
     let tint = mix(vec3f(1.0, 0.78, 0.58), vec3f(0.68, 0.82, 1.0), warm.x);
     let twinkle = 1.0 + 0.35 * exp(-eye_km() / 12.0) * sin(frame.time * (3.0 + 5.0 * warm.y) + warm.z * 40.0);

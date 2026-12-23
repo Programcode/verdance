@@ -294,6 +294,7 @@ fn main() {
         ("100km", site.landmark, 1e5),
         ("40km", site.valley, 4e4),
         ("10km", site.landing, 1e4),
+        ("summit", site.landmark, 2.6e3),
         ("1km", site.landing, 1e3),
         ("100m", site.landing, 1e2),
     ];
@@ -315,6 +316,7 @@ fn main() {
     let views = [
         ("ground", from(0.0, 0.0, 1.7), summit(1500.0), 1.25, false),
         ("ground-trees", from(0.0, 0.0, 1.7), summit(1500.0), 1.25, true),
+        ("horn", from(0.0, 0.0, 1.7), summit(2100.0), 0.42, false),
         ("ground-south", from(0.0, 0.0, 1.7), from(-2000.0, -9000.0, 100.0), 1.25, false),
         ("bank", from(-150.0, -350.0, 3.0), from(300.0, 500.0, 2.0), 1.1, false),
         ("low", from(500.0, -5000.0, 700.0), summit(1300.0), 1.3, false),
