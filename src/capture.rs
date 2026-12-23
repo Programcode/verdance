@@ -91,6 +91,8 @@ struct FrameMetrics {
     terrain: TerrainStats,
     /// Drawn ground minus the ground the feet stand on, only on foot.
     foot_gap_m: Option<f64>,
+    /// Metres from the eye to the nearest bark, only on foot.
+    trunk_m: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -171,8 +173,7 @@ pub fn run(args: &[String]) {
     let planet = Arc::new(Planet::new(1));
     let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
     renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
-    let trees = renderer.forest.trunks_near(planet.site().landing * PLANET_RADIUS, 90.0);
-    let trip = Trip::among(&planet, &trees);
+    let trip = Trip::through(&planet, &renderer.forest.placement);
     let target = Readback::new(&gpu, o.size);
     if o.played {
         return play(&gpu, &planet, &mut renderer, &target, &o);
@@ -218,6 +219,7 @@ pub fn run(args: &[String]) {
             frame_ms: ms(drawn),
             loaded,
             terrain: renderer.terrain.stats.clone(),
+            trunk_m: Trip::on_foot(seconds).then(|| trip.nearest_trunk(view.eye)).flatten(),
             foot_gap_m: Trip::on_foot(seconds)
                 .then(|| renderer.terrain.drawn_height(dir).map(|h| h - ground))
                 .flatten(),
