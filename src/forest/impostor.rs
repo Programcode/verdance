@@ -6,9 +6,9 @@ use super::VERTEX;
 use crate::gpu::{DEPTH_FORMAT, Gpu, texture_entry};
 
 /// Pixels along one page. A page is 8 x 8 views.
-const PAGE: u32 = 1024;
+const PAGE: u32 = 768;
 const VIEWS: u32 = 8;
-const MIPS: u32 = 6;
+const MIPS: u32 = 5;
 pub const ALBEDO: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub const DETAIL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
