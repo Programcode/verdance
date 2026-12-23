@@ -57,7 +57,7 @@ fn cs() {
     }
     let level = select(0.0, sum / weight, weight > 0.0);
     // Dim places stay a little dim and bright places a little bright.
-    let goal = clamp(-1.1 - 0.84 * level + meter.bias, -5.0, 6.0);
+    let goal = clamp(-1.45 - 0.84 * level + meter.bias, -5.0, 6.0);
     var now = exposure[1];
     let rate = select(1.1, 2.2, goal < now);
     now = mix(now, goal, 1.0 - exp(-meter.step * rate));
@@ -67,7 +67,7 @@ fn cs() {
     exposure[0] = exp2(now);
     exposure[1] = now;
     // Takes most of the veil away, so every picture has true darks.
-    let veil = min(exp2(dark) * 0.75, 0.12 / exposure[0]);
+    let veil = min(exp2(dark) * 0.4, 0.04 / exposure[0]);
     exposure[2] = select(mix(exposure[2], veil, 1.0 - exp(-meter.step * 1.5)), veil, meter.snap > 0.5);
     exposure[3] = level;
 }

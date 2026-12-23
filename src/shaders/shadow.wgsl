@@ -145,7 +145,7 @@ fn sky_tap(p: vec3f, away: vec2f) -> f32 {
 }
 
 // The deepest shade still gets a little light, from gaps too small for the map.
-const DEEP_SHADE: f32 = 0.05;
+const DEEP_SHADE: f32 = 0.17;
 
 fn sky_place(pos: vec3f) -> vec4f {
     let info = shadow.zenith.info;
