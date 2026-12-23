@@ -98,7 +98,7 @@ fn matter(s: Spot, layer: i32, period: f32) -> Matter {
         let tall = thickness[layer] * s.close;
         if tall > 0.001 && w.z > 0.3 {
             // Walk down the line of sight until it meets the material.
-            let run = s.eye.xy / max(s.eye.z, 0.22) * tall;
+            let run = s.eye.xy * s.n.z / max(dot(s.eye, s.n), 0.25) * tall;
             var last = 0.0;
             var low = 0.0;
             for (var i = 0; i < 10; i++) {
@@ -114,7 +114,7 @@ fn matter(s: Spot, layer: i32, period: f32) -> Matter {
             p -= run * min(low, 1.0);
             // Then back up towards the sun.
             let top = 1.0 - low;
-            let climb = s.sun.xy / max(s.sun.z, 0.12) * tall;
+            let climb = s.sun.xy * s.n.z / max(dot(s.sun, s.n), 0.15) * tall;
             var blocked = 0.0;
             for (var i = 1; i <= 4; i++) {
                 let up = (1.0 - top) * f32(i) * 0.2;
@@ -161,7 +161,7 @@ fn cover_with(a: Matter, b: Matter, amount: f32) -> Matter {
 
 // Rock keeps structure at every distance by fading between ever larger copies of itself.
 fn rock_matter(s: Spot, dist: f32) -> Matter {
-    let octave = min(max(log2(dist / 11.0) * 0.5, 0.0), 4.999);
+    let octave = clamp(log2(dist / 11.0) * 0.5, -1.0, 4.999);
     let period = 4.0 * exp2(2.0 * floor(octave));
     let near = matter(s, ROCK, period);
     // The larger copy is always there, turned a quarter, so neither shows its repeats.

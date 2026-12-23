@@ -149,7 +149,8 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
         Sphere {
             center: origin + mid,
             radius: points().map(|p| p.distance(mid)).fold(0.0, f64::max),
-            top: points().map(|p| (origin + p).length()).fold(0.0, f64::max).max(PLANET_RADIUS),
+            // Coarse tiles miss the sharpest peaks, so leave room for them.
+            top: points().map(|p| (origin + p).length()).fold(PLANET_RADIUS, f64::max) + (size * 0.02).min(1_500.0),
         }
     });
     let mut patches = Vec::with_capacity(4 * PATCHES_PER_QUARTER);

@@ -434,7 +434,7 @@ fn roots() -> Patch {
     });
     // Each growing tip: place, heading, thickness, steps left.
     let mut tips: Vec<(Vec2, f32, f32, i32)> =
-        p.scatter(30, 93).map(|(at, r, _)| (at, r[0] * 6.283, 0.045 + 0.085 * r[1] * r[1], 220)).collect();
+        p.scatter(17, 93).map(|(at, r, _)| (at, r[0] * 6.283, 0.035 + 0.075 * r[1], 260)).collect();
     let mut n = 0;
     while let Some((mut at, mut heading, mut thick, steps)) = tips.pop() {
         let seed = 9_000 + n;
@@ -442,7 +442,7 @@ fn roots() -> Patch {
         for i in 0..steps {
             let r = |k: i32| unit(hash(i, k, seed));
             let along = i as f32 * 0.03;
-            heading += 0.09 * (along * 2.1 + seed as f32).sin() + 0.16 * (r(0) - 0.5);
+            heading += 0.022 * (along * 2.7 + seed as f32).sin() + 0.13 * (r(0) - 0.5);
             at += Vec2::from_angle(heading) * 0.03;
             thick *= 0.9935;
             if thick < 0.010 {
@@ -451,7 +451,7 @@ fn roots() -> Patch {
             // Sinks into the earth here and there.
             let rise = thick * (0.35 + 0.75 * (along * 0.9 + seed as f32 * 1.7).sin());
             p.lay_root(at, heading, thick, rise, seed);
-            if r(1) < 0.022 && thick > 0.022 && n < 220 {
+            if r(1) < 0.014 && thick > 0.020 && n < 90 {
                 let side = if r(2) < 0.5 { 1.0 } else { -1.0 };
                 tips.push((at, heading + side * (0.5 + 0.5 * r(3)), thick * 0.72, steps - i));
             }
