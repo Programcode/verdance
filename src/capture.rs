@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::flight::{Ground, Player};
 use crate::forest::Trees;
+use crate::forest::PlantsMissing;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Device;
@@ -74,6 +75,7 @@ struct Summary {
     foot_gap_worst_m: f64,
     unfinished_frames: usize,
     tiles_missing_worst: usize,
+    plants_missing_worst: PlantsMissing,
     level_changes: u32,
 }
 
@@ -92,6 +94,7 @@ struct FrameMetrics {
     /// False if something was still loading when the picture was taken.
     loaded: bool,
     terrain: TerrainStats,
+    plants_missing: PlantsMissing,
     /// Drawn ground minus the ground the feet stand on, only on foot.
     foot_gap_m: Option<f64>,
     /// Metres from the eye to the nearest bark, only on foot.
@@ -227,6 +230,7 @@ pub fn run(args: &[String]) {
             frame_ms: ms(drawn),
             loaded,
             terrain: renderer.terrain.stats.clone(),
+            plants_missing: renderer.forest.missing(),
             trunk_m: Trip::on_foot(seconds).then(|| trip.nearest_trunk(view.eye)).flatten(),
             foot_gap_m: Trip::on_foot(seconds)
                 .then(|| renderer.terrain.drawn_height(dir).map(|h| h - ground))
@@ -256,6 +260,7 @@ pub fn run(args: &[String]) {
             foot_gap_worst_m: worst(|f| f.foot_gap_m.unwrap_or(0.0).abs()),
             unfinished_frames: frames.iter().filter(|f| !f.loaded).count(),
             tiles_missing_worst: frames.iter().map(|f| f.terrain.tiles_missing).max().unwrap_or(0),
+            plants_missing_worst: frames.iter().map(|f| f.plants_missing).max_by_key(|m| m.cells).unwrap_or_default(),
             level_changes: frames.iter().map(|f| f.terrain.switches).sum(),
         },
         frames,

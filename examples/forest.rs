@@ -2,7 +2,7 @@
 //!
 //! NAME is one of PLACES below, or `t105` for second 105 of the scripted trip.
 //!
-//! cargo run --profile fast --example forest -- OUT [NAME ...] [--size 1280x720] [--census]
+//! cargo run --profile fast --example forest -- OUT [NAME ...] [--size 1280x720] [--samples 8] [--census]
 
 use std::sync::Arc;
 
@@ -37,11 +37,14 @@ fn main() {
     let mut size = (1280, 720);
     let mut names = Vec::new();
     let mut census = false;
+    let mut samples = 8;
     while let Some(a) = args.next() {
         if a == "--size" {
             let v = args.next().unwrap();
             let (w, h) = v.split_once('x').unwrap();
             size = (w.parse().unwrap(), h.parse().unwrap());
+        } else if a == "--samples" {
+            samples = args.next().unwrap().parse().unwrap();
         } else if a == "--census" {
             census = true;
         } else {
@@ -97,11 +100,11 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let loaded = start.elapsed();
-        let image = camera.draw(&gpu, &mut renderer, &view, 8);
+        let image = camera.draw(&gpu, &mut renderer, &view, samples);
         image.save(out.join(format!("{name}.png"))).unwrap();
         let stats = renderer.forest.stats(&gpu);
         println!(
-            "{name}: loaded in {loaded:.1?}, drawn in {:.1?}. {} plants loaded, {} drawn, {} impostors, {:.2} M triangles, shadows {:.2?} M, {:.0} MB",
+            "{name}: loaded in {loaded:.1?}, drawn in {:.1?}. {} plants loaded, {} drawn, {} impostors, {:.2} M triangles, shadows {:.2?} M, {:.0} MB, {:.0}% of pages",
             start.elapsed() - loaded,
             stats.plants_loaded,
             stats.plants_drawn,
@@ -109,6 +112,7 @@ fn main() {
             stats.triangles as f64 / 1e6,
             stats.shadow_triangles.iter().map(|t| *t as f64 / 1e6).collect::<Vec<_>>(),
             stats.megabytes,
+            stats.pages_used * 100.0,
         );
         all.push((name, stats));
     }
