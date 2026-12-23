@@ -175,7 +175,7 @@ fn valley(country: &Patch, rivers: &[Vec<Bank>], seed: u32) -> Vec<f32> {
                         // Bring the cliffs back to full sharpness at each finer grid.
                         let sharp = home_ground(p, FLOOR, away, seed) + ridge;
                         let c = c[i] as f64;
-                        lerp(c, sharp.min(c + 90.0).max(c - 90.0), hard * 0.7) + bump * cell * lerp(0.022, 0.16, hard)
+                        lerp(c, sharp.min(c + 450.0).max(c - 90.0), hard * 0.7) + bump * cell * lerp(0.022, 0.16, hard)
                     }
                     None => {
                         let (h, ..) = country.height.sample(p.x, p.y, 0);

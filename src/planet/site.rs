@@ -30,7 +30,11 @@ const RIVERS: [Course; 2] = [
         (1.2, -1.2, 386.5, 21.0),
         (4.0, 1.4, 384.6, 22.0),
         (3.3, 4.6, 382.4, 22.0),
-        (0.3, 5.75, 380.4, 23.0),
+        (1.15, 5.62, 380.9, 25.0),
+        // A still pool at the clearing: wide enough to hold the whole horn upside down.
+        (0.45, 5.78, 380.5, 52.0),
+        (-0.2, 5.8, 380.4, 47.0),
+        (-0.95, 5.66, 380.0, 25.0),
         (-2.6, 5.1, 378.9, 24.0),
         (-5.4, 3.7, 376.8, 23.0),
         (-8.3, 5.2, 372.0, 19.0),
@@ -126,7 +130,8 @@ pub struct Crest {
     pub angle: f64,
     /// Metres outward from the crest line. Negative is inside the curl, towards the valley.
     pub out: f64,
-    /// Crest height above the valley floor here.
+    /// Height of the wall above the valley floor here, and of the crown on it.
+    pub wall: f64,
     pub top: f64,
 }
 
@@ -137,44 +142,53 @@ fn radius(angle: f64) -> f64 {
     17_500.0 - 10_200.0 * (angle - TAIL) / (HEAD - TAIL)
 }
 
-/// The unbroken wall under the blades: angle and height.
+/// The wall under the crown: angle and height.
 const WALL: &[(f64, f64)] = &[
-    (-62.0, 0.0), (-50.0, 190.0), (-34.0, 430.0), (-12.0, 760.0), (8.0, 1090.0), (28.0, 1480.0), (48.0, 1840.0), (68.0, 2240.0),
-    (86.0, 2640.0), (100.0, 2820.0), (112.0, 2500.0), (126.0, 2130.0), (136.0, 1890.0), (140.5, 1690.0), (143.5, 260.0), (145.5, 0.0),
-    // The gap where the river leaves.
-    (152.5, 0.0), (154.5, 300.0), (157.5, 1560.0), (165.0, 1690.0), (170.0, 620.0), (174.0, 700.0), (180.0, 880.0), (184.5, 230.0),
-    (188.0, 330.0), (192.5, 420.0), (197.0, 90.0), (208.0, 0.0),
+    (-62.0, 0.0), (-50.0, 170.0), (-34.0, 380.0), (-16.0, 640.0), (-4.0, 700.0), (10.0, 980.0), (18.0, 1120.0), (26.0, 900.0), (40.0, 1240.0),
+    (49.0, 1460.0), (57.0, 1050.0), (70.0, 1330.0), (78.0, 1560.0), (86.0, 1240.0), (99.0, 1750.0), (108.0, 1330.0), (112.0, 1020.0),
+    (120.0, 1420.0), (128.0, 1010.0), (137.0, 1380.0), (140.0, 1200.0), (142.5, 160.0), (144.0, 0.0),
+    // The gap where the river leaves, with one pillar still standing in it.
+    (156.6, 0.0), (158.2, 420.0), (160.5, 900.0), (162.6, 420.0), (164.2, 0.0), (170.0, 120.0), (175.0, 560.0), (181.0, 640.0), (185.5, 160.0),
+    (190.0, 330.0), (195.0, 260.0), (199.0, 40.0), (208.0, 0.0),
 ];
 
-/// Blades of rock that break out of the wall: angle, height, reach back towards the tail and forward towards the head in degrees,
-/// and how hollow the climb is (below 1 swells, above 1 sags).
-/// Each climbs towards the head of the curl and then breaks off, so the skyline reads as a row of leaning fins.
+/// What breaks out of the wall: angle, height, reach back towards the tail and forward towards the head in degrees,
+/// and how hollow the climb is (below 1 swells, above 1 sags). No two alike, and one twice as tall as the rest.
 const BLADES: &[(f64, f64, f64, f64, f64)] = &[
-    (-41.0, 560.0, 13.0, 2.6, 1.3),
-    (-24.0, 860.0, 9.0, 2.0, 1.0),
-    (-9.0, 1290.0, 14.0, 2.6, 1.5),
-    (3.0, 1380.0, 6.0, 1.7, 0.9),
-    (17.5, 1960.0, 15.0, 2.6, 1.5),
-    (25.5, 1790.0, 5.0, 1.6, 1.0),
-    (40.0, 2520.0, 17.0, 2.8, 1.6),
-    (52.0, 2380.0, 7.0, 2.0, 1.1),
-    (66.5, 3080.0, 17.0, 2.9, 1.6),
-    (74.0, 2790.0, 5.0, 1.8, 0.9),
-    (97.0, 3980.0, 27.0, 4.2, 1.9),
-    (105.0, 3130.0, 6.0, 2.2, 1.0),
-    (117.5, 2990.0, 11.0, 2.4, 1.4),
-    (124.5, 2480.0, 5.0, 1.6, 1.0),
-    (138.0, 2620.0, 14.0, 3.4, 1.5),
-    (164.5, 2500.0, 11.0, 4.0, 1.4),
-    (180.0, 1500.0, 7.5, 3.0, 1.3),
-    (192.8, 830.0, 5.5, 2.8, 1.2),
+    (-38.0, 610.0, 13.0, 2.2, 1.4),
+    (-15.0, 1180.0, 16.0, 2.4, 1.6),
+    (-7.0, 890.0, 4.0, 1.6, 0.9),
+    (5.0, 1290.0, 6.0, 1.5, 1.6),
+    (13.5, 2010.0, 8.0, 2.4, 1.7),
+    (32.0, 1530.0, 6.0, 1.8, 1.2),
+    // Two fins grown together.
+    (43.5, 2480.0, 11.0, 1.6, 1.9),
+    (46.6, 2190.0, 2.6, 2.4, 1.0),
+    // A snapped stump, broken off on a slant.
+    (60.5, 1960.0, 3.4, 5.0, 0.4),
+    (75.5, 2560.0, 8.0, 1.9, 1.8),
+    (89.5, 1700.0, 3.0, 1.3, 1.3),
+    // The horn.
+    (99.0, 4550.0, 11.5, 2.7, 2.6),
+    (106.5, 1980.0, 3.0, 1.7, 1.2),
+    (119.6, 2090.0, 2.4, 3.8, 0.5),
+    (129.5, 1500.0, 3.0, 1.4, 1.0),
+    (136.8, 2520.0, 7.0, 2.6, 1.9),
+    // The pillar.
+    (160.6, 2060.0, 1.9, 1.5, 0.5),
+    (178.5, 1120.0, 4.5, 2.4, 1.2),
+    (192.0, 560.0, 3.5, 2.0, 1.1),
 ];
-pub const SUMMIT: f64 = 97.0;
+pub const SUMMIT: f64 = 99.0;
 
-fn crest_height(angle: f64) -> f64 {
+/// Notches cut nearly to the floor, so low sun pours through: angle, half width in degrees, what is left standing.
+const NOTCHES: &[(f64, f64, f64)] = &[(21.0, 3.0, 0.32), (53.2, 3.2, 0.14), (82.4, 3.4, 0.09), (113.4, 2.7, 0.24)];
+
+/// Height of the wall, and of whatever stands on it.
+fn crest_height(angle: f64) -> (f64, f64) {
     let i = WALL.partition_point(|w| w.0 <= angle);
     if i == 0 || i == WALL.len() {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let (a, b) = (WALL[i - 1], WALL[i]);
     let wall = lerp(a.1, b.1, smoothstep(a.0, b.0, angle));
@@ -182,12 +196,16 @@ fn crest_height(angle: f64) -> f64 {
     for &(a, h, back, front, hollow) in BLADES {
         let d = angle - a;
         if d > -back && d < front {
-            let f = if d < 0.0 { (1.0 + d / back).powf(hollow) } else { (1.0 - d / front).powf(0.8) };
+            let f = if d < 0.0 { (1.0 + d / back).powf(hollow) } else { (1.0 - d / front).powf(0.7) };
             // Grow out of the wall instead of starting at its foot.
             top = top.max(wall + (h - wall).max(0.0) * f);
         }
     }
-    top
+    let mut left = 1.0;
+    for &(a, half, rest) in NOTCHES {
+        left *= lerp(rest, 1.0, smoothstep(0.22, 1.0, (angle - a).abs() / half));
+    }
+    (wall * left, top * left)
 }
 
 pub fn crest(p: DVec2, seed: u32) -> Crest {
@@ -211,7 +229,8 @@ pub fn crest(p: DVec2, seed: u32) -> Crest {
     // A chipped skyline.
     let along = DVec3::new(angle.to_radians() * radius(angle), 0.0, 0.0);
     let chips = at(along, 640.0, seed + 86) * 0.045 + at(along, 230.0, seed + 87) * 0.025;
-    Crest { angle, out, top: crest_height(angle) * (1.0 + chips) }
+    let (wall, top) = crest_height(angle);
+    Crest { angle, out, wall: wall * (1.0 + chips), top: top * (1.0 + chips) }
 }
 
 pub fn on_crest(angle: f64) -> DVec2 {
@@ -226,7 +245,7 @@ pub fn ridge(p: DVec2, seed: u32) -> (f64, f64) {
     }
     let q = DVec3::new(p.x, p.y, 0.0);
     // Low parts are also thinner.
-    let size = 0.35 + 0.65 * (c.top / 3000.0).powf(0.8);
+    let size = 0.35 + 0.65 * (c.wall / 2200.0).powf(0.8);
     let s = c.out / size;
     let along = c.angle.to_radians() * radius(c.angle);
     // Ribs and chutes that run down the wall. Crests are narrow, chutes are broad.
@@ -249,11 +268,32 @@ pub fn ridge(p: DVec2, seed: u32) -> (f64, f64) {
         let s = s * (1.0 + 0.32 * buttress * smoothstep(100.0, 900.0, s) + 0.12 * small);
         (-(s / 1500.0).powf(0.92)).exp()
     };
+    // The crown is a row of thin blades, cut off sharply on both faces.
+    let blade = if s < 0.0 {
+        smoothstep(430.0 + 90.0 * small, -20.0, -s)
+    } else {
+        smoothstep(1_050.0 * (1.0 + 0.3 * buttress), 0.0, s).powf(1.3)
+    };
     let q_noise = at(q, 700.0, seed + 85);
     let high = part.clamp(0.0, 1.0);
+    let height = c.wall * high + (c.top - c.wall) * blade;
     let hard = if s < 0.0 { smoothstep(0.17, 0.3, high) } else { smoothstep(0.25, 0.75, high + 0.12 * q_noise) * 0.9 };
     let strength = smoothstep(150.0, 700.0, c.top);
-    (c.top * high, hard * strength)
+    (height, hard.max(blade) * strength)
+}
+
+/// How far the horn curls over: metres sideways for ground `above` the valley floor at `p`.
+/// One height per place cannot hang over itself, so the drawn rock is shifted instead.
+pub fn curl(p: DVec2, above: f64) -> DVec2 {
+    let tip = on_crest(SUMMIT);
+    let near = smoothstep(2_300.0, 1_300.0, (p - tip).length());
+    let high = ((above - 1_600.0) / 3_100.0).clamp(0.0, 1.1);
+    if near == 0.0 || high == 0.0 {
+        return DVec2::ZERO;
+    }
+    // Along the crest towards the head of the curl, and a little out over the valley.
+    let way = tip.normalize().perp() - tip.normalize() * 0.28;
+    way * (2_100.0 * high.powf(1.9) * near)
 }
 
 /// Distance to the river (left bank positive), its level and half width, painted on a square grid.
