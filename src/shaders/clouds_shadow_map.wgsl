@@ -7,9 +7,9 @@ struct CloudShade {
     // xy: centre relative to the eye along those axes. z: half width in metres.
     levels: array<vec4f, 3>,
 };
-@group(0) @binding(8) var<uniform> cloud_shade: CloudShade;
-@group(0) @binding(9) var cloud_shade_tex: texture_2d_array<f32>;
-@group(0) @binding(10) var cloud_shade_sampler: sampler;
+@group(1) @binding(4) var<uniform> cloud_shade: CloudShade;
+@group(1) @binding(5) var cloud_shade_tex: texture_2d_array<f32>;
+@group(1) @binding(6) var cloud_shade_sampler: sampler;
 
 // How much cloud the sun crosses to reach an eye-relative position, in optical depths.
 fn cloud_depth_to_sun(pos: vec3f) -> f32 {
