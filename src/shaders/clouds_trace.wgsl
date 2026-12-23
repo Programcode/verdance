@@ -22,8 +22,8 @@ fn scattered(depth: f32, mu: f32) -> f32 {
     for (var i = 0; i < 4; i++) {
         let phase = mix(cloud_lobe(mu, -0.18 * g), cloud_lobe(mu, 0.8 * g), 0.62);
         sum += gain * phase * exp(-depth * reach);
-        gain *= 0.72;
-        reach *= 0.32;
+        gain *= 0.84;
+        reach *= 0.27;
         g *= 0.45;
     }
     return sum;
@@ -176,7 +176,9 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let p = ray * middle;
         let up = up_at(p);
         let sun = frame.sun_illuminance * sun_transmittance(p);
-        let sky = sky_irradiance(p, up) / 3.14159;
+        var sky = sky_irradiance(p, up) / 3.14159;
+        // Bouncing around inside greys the sky's blue.
+        sky = mix(sky, vec3f(dot(sky, vec3f(0.25, 0.6, 0.15))), 0.4);
         let bounce = (sun * max(dot(up, frame.sun_dir), 0.0) * 0.1 + sky_irradiance(p, up) * 0.1) / 3.14159;
         let color = (sun * sunlit + sky * above + bounce * below) / seen;
         added = apply_haze(color, p) * seen;

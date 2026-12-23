@@ -7,6 +7,7 @@
 
 struct Paint {
     site: vec4f,
+    // w: kilometres from the landmark to the landing spot
     east: vec4f,
     // w: half width of the fine map, metres
     north: vec4f,
@@ -143,6 +144,9 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
     let broad = fbm(q * 3.1 + 5.0, 5) * 1.25;
     let streaks = fbm((q + curl * 0.035) * vec3f(9.0, 24.0, 9.0), 7 + extra);
     let lumps = fbm((q + curl * 0.02) * 46.0, 5 + extra);
+    // Only the fine map can hold these: clumps and lanes a few kilometres across.
+    var clumps = 0.0;
+    if extra > 0 { clumps = fbm((q + curl * 0.004) * vec3f(420.0, 560.0, 420.0), 5); }
     let front = 1.0 - abs(fbm((q + curl * 0.02) * 4.3 + 9.0, 5 + extra)) * 2.6;
 
     var c = 0.36 + broad * 0.62 + streaks * 0.52 + lumps * 0.24;
@@ -160,6 +164,8 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
         let which = smoothstep(-0.12, 0.12, fbm(dir * 7.0 + 3.0, 4));
         c = mix(c, 0.2 + mix(open * 0.62, closed * 0.6, which) + lumps * 0.3, quilt * 0.85);
     }
+
+    c += clumps * 0.42 * smoothstep(0.05, 0.4, c);
 
     let deep = clamp(wet * 0.75 + s.cloud * 0.45 + stormy * 0.2 + lumps * 0.8 + 0.22, 0.0, 1.0);
     let kind = mix(deep, 0.12, quilt * 0.8) * smoothstep(0.15, 0.7, c) + 0.12;
@@ -179,23 +185,29 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     var p = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
     let w = dir * r / 1000.0;
     p += vec2f(fbm(w / 26.0, 5), fbm(w / 26.0 + 9.0, 5)) * 15.0;
-    p.x -= 9.0;
-    let d = length(p / vec2f(44.0, 25.0));
-    let bank = smoothstep(0.86, 1.2, d);
-    let far = smoothstep(1.6, 4.5, d);
+    p.x += 5.0;
+    let d = length(p / vec2f(29.0, 31.0));
+    let bank = smoothstep(0.86, 1.14, d);
+    let far = smoothstep(1.6, 5.0, d);
 
     // A solid deck around the opening, tallest at its rim, so the edge reads from space.
     let rolls = fbm(w / 11.0 + 3.0, 5);
     var deck = base;
-    deck.r = max(base.r, 0.66 + rolls * 0.45);
-    deck.g = max(base.g, 0.42 + hump(d, 1.3, 0.35) * 0.35 + rolls * 0.3);
+    deck.r = max(base.r, 0.72 + rolls * 0.55);
+    deck.g = max(base.g, 0.4 + hump(d, 1.25, 0.3) * 0.36 + rolls * 0.4);
     deck.b = base.b * 0.4;
     deck.a = 0.35;
     // Inside: small fair-weather heaps that keep off the ridge itself.
     let clear = smoothstep(7.0, 15.0, length(at));
     let heaps = smoothstep(0.05, 0.5, fbm(w / 7.0 - 6.0, 4)) * 0.42 * clear;
     let inside = vec4f(heaps, 0.3, base.b * 0.35, 0.5);
-    let near = mix(inside, deck, bank);
+    var near = mix(inside, deck, bank);
+
+    // One headland of the deck reaches in under the flight path: the way down goes
+    // through its shoulder and out into the open with the ridge ahead.
+    let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 17.5, 0.0);
+    let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(6.5, 8.0)));
+    near = vec4f(max(near.r, lobe * 0.9), mix(near.g, 0.86, lobe), near.b, mix(near.a, 0.4, lobe));
     return clamp(mix(near, base, far), vec4f(0.0), vec4f(1.0));
 }
 

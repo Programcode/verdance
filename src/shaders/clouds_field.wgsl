@@ -87,7 +87,9 @@ fn body(p: vec3f, w: vec4f, cover: f32, blur: f32) -> f32 {
     let a = textureSampleLevel(big_noise, tiled, field.big.xyz + p * field.big.w, max(lod, 0.0));
     let turned = vec3f(p.y, p.z, p.x);
     let b = textureSampleLevel(big_noise, tiled, field.broad.xyz + turned * field.broad.w, max(lod - 2.0, 0.0));
-    let n = clamp(a.r * 0.62 + b.r * 0.38 + (a.g - 0.5) * 0.12, 0.0, 1.0);
+    var n = clamp(a.r * 0.55 + b.r * 0.45 + (a.g - 0.5) * 0.12, 0.0, 1.0);
+    // Sheets are gentler than heaps.
+    n = mix(0.5 + (n - 0.5) * 0.55, n, smoothstep(0.15, 0.55, w.g));
     return clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0);
 }
 
