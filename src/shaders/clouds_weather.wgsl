@@ -205,7 +205,7 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
     let deep = clamp(wet * 0.75 + s.cloud * 0.45 + stormy * 0.2 + lumps * 0.8 + 0.22, 0.0, 1.0);
     let kind = max(mix(deep, 0.12, quilt * 0.8) * smoothstep(0.15, 0.7, c) + 0.12, wall * (0.8 + lumps * 0.5));
     let wind = fbm((q + curl * 0.05) * vec3f(5.0, 17.0, 5.0) + 31.0, 7 + extra);
-    let high = clamp(wind * 1.5 + broad * 0.5 + s.high * 0.55 + wet * 0.15 - dry * 0.15 - country * 0.22, 0.0, 1.0);
+    let high = clamp(wind * 1.5 + broad * 0.5 + s.high * 0.55 + wet * 0.15 - dry * 0.15 - country * 0.4, 0.0, 1.0);
     let ragged = clamp(0.5 + fbm(q * 14.0 + 2.0, 4) * 0.9 + s.clear * 0.3, 0.0, 1.0);
     return vec4f(clamp(c, 0.0, 1.0), clamp(kind, 0.0, 1.0), high, ragged);
 }
@@ -219,50 +219,56 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     // Kilometres along and across the way down. The opening reaches further towards the player.
     var p = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
     let w = dir * r / 1000.0;
-    p += vec2f(fbm(w / 26.0, 5), fbm(w / 26.0 + 9.0, 5)) * 15.0;
-    p.x += 4.0;
-    let d = length(p / vec2f(44.0, 43.0));
-    let bank = smoothstep(0.86, 1.14, d);
+    p += vec2f(fbm(w / 26.0, 5), fbm(w / 26.0 + 9.0, 5)) * 13.0;
+    p.x += 1.0;
+    let d = length(p / vec2f(36.0, 37.0));
+    let bank = smoothstep(0.93, 1.07, d);
     let bands = fbm(vec3f(w.x + w.y, w.y * 2.2, w.z) / 34.0 - 7.0, 5);
-    let far = smoothstep(1.3, 2.9, d + bands * 1.2);
+    let far = smoothstep(1.5, 3.2, d + bands * 1.2);
 
     // A solid deck around the opening, tallest at its rim, so the edge reads from space.
     let rolls = fbm(w / 11.0 + 3.0, 5);
     var deck = base;
-    deck.r = 0.72 + rolls * 0.5 + bands * 0.55;
+    deck.r = 0.9 + rolls * 0.4 + bands * 0.4;
     deck.g = 0.36 + hump(d, 1.22, 0.25) * 0.36 + rolls * 0.45 + bands * 0.5;
-    deck.b = base.b * 0.4;
+    // High cloud keeps to one patch beyond the ridge on the right, towards the light.
+    let patch_at = vec2f(dot(at, along) + 30.0, dot(at, vec2f(-along.y, along.x)) - 42.0) / vec2f(42.0, 30.0);
+    let high = 0.7 * falling(0.3, 1.0, length(patch_at));
+    deck.b = high;
     deck.a = 0.35;
-    // Inside: small fair-weather heaps that keep off the ridge itself.
-    let clear = smoothstep(7.0, 15.0, length(at));
+    // Inside: small fair-weather heaps that keep off the ridge itself
+    // and never stand between it and the low sun on its right.
+    let clear = smoothstep(9.0, 17.0, length(at)) * falling(-6.0, 2.0, dot(at, vec2f(-along.y, along.x)));
     let heaps = smoothstep(0.05, 0.5, fbm(w / 7.0 - 6.0, 4)) * 0.42 * clear;
-    let inside = vec4f(heaps, 0.3, base.b * 0.35, 0.5);
+    let inside = vec4f(heaps, 0.3, high, 0.5);
     var near = mix(inside, deck, bank);
 
     // One headland of the deck reaches in under the flight path: the way down goes
     // through its shoulder and out into the open with the ridge ahead.
-    let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 14.5, -1.0);
-    let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(5.2, 6.5)));
+    let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 17.0, -7.5);
+    let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(4.6, 6.5)));
     near = vec4f(max(near.r, lobe * 0.8), mix(near.g, 0.86, lobe), near.b, mix(near.a, 0.4, lobe));
     // Towers behind the summit, for the ridge to stand against from the clearing.
     let stage = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
     let bent = stage + vec2f(rolls * 1.5 + fbm(w / 5.0, 4), fbm(w / 6.0 + 2.0, 5)) * 4.5;
     // Where, how wide, how tall: three peaks on a range that grows out of the deck behind.
     let spots = array<vec4f, 8>(
-        vec4f(-15.0, -5.5, 6.0, 0.98), vec4f(-17.5, 4.0, 7.5, 1.0), vec4f(-14.0, 11.5, 5.0, 0.86),
-        vec4f(-20.0, -14.0, 7.0, 0.9), vec4f(-22.0, 13.0, 7.5, 0.7), vec4f(-26.0, -2.0, 9.0, 0.75),
-        vec4f(-29.0, -13.0, 9.0, 0.6), vec4f(-33.0, 6.0, 11.0, 0.62));
+        vec4f(-29.0, -9.0, 7.0, 0.98), vec4f(-30.0, 6.0, 8.0, 1.0), vec4f(-28.0, 17.0, 6.0, 0.88),
+        vec4f(-32.0, -20.0, 7.0, 0.9), vec4f(-37.0, 14.0, 8.5, 0.75), vec4f(-38.0, -2.0, 9.0, 0.78),
+        vec4f(-39.0, -16.0, 9.0, 0.66), vec4f(-43.0, 6.0, 11.0, 0.62));
     var tower = 0.0;
     var foot = 0.0;
     for (var i = 0; i < 8; i++) {
         let r = length(bent - spots[i].xy) / spots[i].z;
-        tower = max(tower, spots[i].w * (1.0 - smoothstep(0.15, 1.1, r) * 0.6));
+        tower = max(tower, spots[i].w * (1.0 - smoothstep(0.05, 1.1, r) * 0.75));
         foot = max(foot, 1.0 - smoothstep(0.7, 1.05, r));
     }
     // Turrets, so that no peak is a plain cone.
-    tower = clamp(tower * (0.93 + fbm(w / 4.6 + 4.0, 2) * 0.5), 0.0, 1.0) * foot;
+    tower = clamp(tower * (0.88 + fbm(w / 4.6 + 4.0, 2) * 0.55), 0.0, 1.0) * foot;
     near = vec4f(max(near.r, foot * (0.7 + tower * 0.25)), max(near.g, tower), near.b, mix(near.a, 0.3, foot));
-    return clamp(mix(near, base, far), vec4f(0.0), vec4f(1.0));
+    var out = mix(near, base, far);
+    out.b = max(high, base.b * smoothstep(3.0, 6.0, d));
+    return clamp(out, vec4f(0.0), vec4f(1.0));
 }
 
 fn face_dir(face: u32, uv: vec2f) -> vec3f {

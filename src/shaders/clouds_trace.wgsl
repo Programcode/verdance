@@ -70,13 +70,15 @@ fn high_cloud(ray: vec3f, limit: f32) -> vec2f {
     if w.b < 0.03 { return vec2f(0.0); }
     // Squeezing the noise's coordinates along the wind draws it out into streaks.
     let along = field.wind.xyz;
-    let q = (p - along * dot(p, along) * field.wind.w) * field.high.w;
     let lod = max(log2(t * field.pick.w * field.high.w * 128.0), 0.0);
-    let bend = textureSampleLevel(big_noise, tiled, field.high.xyz + q, lod);
-    let n = bend.a;
-    let m = textureSampleLevel(fine_noise, tiled, field.high.xyz * 3.0 + q * 3.0 + bend.arg * 0.16, max(lod + 0.6, 0.0)).a;
+    // Slow swirls bend the streaks and tear gaps in them.
+    let swirl = textureSampleLevel(big_noise, tiled, field.broad.xyz + p.yzx * field.broad.w, max(lod - 1.5, 0.0));
+    let q = (p - along * dot(p, along) * field.wind.w) * field.high.w + (swirl.arb - 0.5) * 0.7;
+    let n = textureSampleLevel(big_noise, tiled, field.high.xyz + q, lod).a;
+    let m = textureSampleLevel(fine_noise, tiled, field.high.xyz * 3.0 + q * 3.0, max(lod + 0.6, 0.0)).a;
+    let gaps = smoothstep(0.35, 0.65, swirl.a);
     let fade = smoothstep(0.0, 900.0, abs(frame.eye_height - HIGH_CLOUD)) * smoothstep(0.0, 1500.0, t);
-    let thin = clamp(w.b * 1.3 - 0.2 + (n - 0.5) * 0.7 + (m - 0.5) * 0.55, 0.0, 1.0);
+    let thin = clamp(w.b * 1.2 - 0.3 + (n - 0.5) * 0.8 + (m - 0.5) * 0.5, 0.0, 1.0) * gaps;
     let slant = 1.0 / max(abs(dot(ray, up_at(p))), 0.12);
     return vec2f(t, (1.0 - exp(-thin * thin * 0.7 * min(slant, 1.6))) * fade);
 }

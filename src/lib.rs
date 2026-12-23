@@ -2,6 +2,7 @@
 //! See docs/architecture.md for how the pieces fit.
 
 pub mod app;
+pub mod bench;
 pub mod capture;
 pub mod clouds;
 pub mod flight;

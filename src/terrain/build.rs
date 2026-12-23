@@ -16,6 +16,8 @@ pub const VERTS: usize = SIDE * SIDE + 4 * SIDE;
 /// Slope texels along an edge. Edge texels lie exactly on the tile border.
 pub const RELIEF: usize = 129;
 pub const COVER: usize = 65;
+/// Shortest ripple kept in the slopes, in texels. Any shorter and they alias into a weave.
+const RIPPLE: f64 = 4.0;
 /// Cover texels between a point and the neighbours that decide how hollow it is.
 const REACH: usize = 3;
 /// Widest mesh quad that still follows a river, metres. Matches the level in terrain.wgsl.
@@ -83,6 +85,11 @@ fn pack_depth(depth: f64) -> u8 {
     ((0.5 + 0.5 * s) * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
+/// Distance to a river's edge up to a kilometre, finest close to it. 0.5 is the edge itself.
+fn pack_bank(bank: f32) -> u8 {
+    unorm(0.5 + 0.5 * (bank.abs() / 1000.0).min(1.0).sqrt() * bank.signum())
+}
+
 fn unorm(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
@@ -98,6 +105,13 @@ fn half(v: f32) -> u16 {
         1..=30 => sign | ((exp as u32) << 10 | mantissa >> 13) as u16,
         _ => sign | 0x7bff,
     }
+}
+
+#[cfg(test)]
+pub fn unhalf(v: u16) -> f32 {
+    let sign = if v >> 15 == 1 { -1.0 } else { 1.0 };
+    let (exp, mantissa) = ((v >> 10 & 31) as i32, (v & 1023) as f32);
+    sign * if exp == 0 { mantissa * 2f32.powi(-24) } else { (1.0 + mantissa / 1024.0) * 2f32.powi(exp - 15) }
 }
 
 pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData {
@@ -180,46 +194,19 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
         }
     }
 
-    // Slopes come from a finer grid than the mesh, with one extra row outside each border.
-    let wide = RELIEF + 2;
-    let mut heights = vec![0f64; wide * wide];
-    let mut dirs = vec![DVec3::ZERO; wide * wide];
-    for j in 0..wide {
-        for i in 0..wide {
-            let step = 1.0 / (RELIEF - 1) as f64;
-            let dir = id.dir((i as f64 - 1.0) * step, (j as f64 - 1.0) * step);
-            dirs[j * wide + i] = dir;
-            heights[j * wide + i] = planet.height(dir, texel * 2.0);
-        }
-    }
-    let mut relief = Vec::with_capacity(RELIEF * RELIEF);
-    for j in 1..=RELIEF {
-        for i in 1..=RELIEF {
-            let slope = |a: usize, b: usize| {
-                ((heights[b] - heights[a]) / (dirs[a].distance(dirs[b]) * PLANET_RADIUS)) as f32
-            };
-            let k = j * wide + i;
-            relief.push([half(slope(k - 1, k + 1)), half(slope(k - wide, k + wide))]);
-        }
-    }
-
-    let mut cover = Vec::with_capacity(COVER * COVER);
-    let mut extra = Vec::with_capacity(COVER * COVER);
+    // Heights every other slope texel, reaching a little past the border.
     let cover_step = size / (COVER - 1) as f64;
-    // Heights every other relief texel, reaching a little past the border.
     let ring = COVER + 2 * REACH;
     let around: Vec<f64> = (0..ring * ring)
         .map(|k| {
-            let (i, j) = ((k % ring) as isize - REACH as isize, (k / ring) as isize - REACH as isize);
-            let inside = 0..COVER as isize;
-            if inside.contains(&i) && inside.contains(&j) {
-                heights[(j as usize * 2 + 1) * wide + i as usize * 2 + 1]
-            } else {
-                let step = 1.0 / (COVER - 1) as f64;
-                planet.height(id.dir(i as f64 * step, j as f64 * step), texel * 2.0)
-            }
+            let at = |c: usize| (c as f64 - REACH as f64) / (COVER - 1) as f64;
+            planet.height(id.dir(at(k % ring), at(k / ring)), texel * RIPPLE)
         })
         .collect();
+    let relief = slopes(id, &around, ring);
+
+    let mut cover = Vec::with_capacity(COVER * COVER);
+    let mut extra = Vec::with_capacity(COVER * COVER);
     for j in 0..COVER {
         for i in 0..COVER {
             let dir = id.dir(i as f64 / (COVER - 1) as f64, j as f64 / (COVER - 1) as f64);
@@ -233,7 +220,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
                 .map(|(di, dj)| around[(j + dj) * ring + i + di] - here)
                 .sum();
             let hollow = sum / (4.0 * REACH as f64 * cover_step);
-            extra.push([unorm(s.moisture), unorm(0.5 + hollow as f32), pack_depth(depth), unorm(0.5 + s.bank / (8.0 * cover_step as f32))]);
+            extra.push([unorm(s.moisture), unorm(0.5 + hollow as f32), pack_depth(depth), pack_bank(s.bank)]);
         }
     }
 
@@ -250,6 +237,38 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
         patches,
         build_ms: start.elapsed().as_secs_f32() * 1e3,
     }
+}
+
+/// Slopes at every relief texel from heights at every other one. A cubic through them loses nothing
+/// that `RIPPLE` had left in. Neighbouring tiles share the heights, so they agree along their border.
+fn slopes(id: TileId, heights: &[f64], ring: usize) -> Vec<[u16; 2]> {
+    // Value and change per step on a node, or halfway to the next one.
+    let value = |h: [f64; 4], halfway: bool| {
+        if halfway { (9.0 * (h[1] + h[2]) - h[0] - h[3]) / 16.0 } else { h[1] }
+    };
+    let change = |h: [f64; 4], halfway: bool| {
+        if halfway { 1.375 * (h[2] - h[1]) + 0.125 * (h[0] - h[3]) } else { 0.5 * (h[2] - h[0]) }
+    };
+    let step = 1.0 / (COVER - 1) as f64;
+    let mut out = Vec::with_capacity(RELIEF * RELIEF);
+    for j in 0..RELIEF {
+        for i in 0..RELIEF {
+            let (x, y) = (i / 2 + REACH - 1, j / 2 + REACH - 1);
+            let (mid_x, mid_y) = (i % 2 == 1, j % 2 == 1);
+            let at = |dx: usize, dy: usize| heights[(y + dy) * ring + x + dx];
+            let along_u: [f64; 4] = std::array::from_fn(|dx| value(std::array::from_fn(|dy| at(dx, dy)), mid_y));
+            let along_v: [f64; 4] = std::array::from_fn(|dy| value(std::array::from_fn(|dx| at(dx, dy)), mid_x));
+            // Metres in a step, which varies a little across a cube face.
+            let (u, v) = (i as f64 * 0.5 * step, j as f64 * 0.5 * step);
+            let here = id.dir(u, v);
+            let metres = |d: DVec3| here.distance(d) * PLANET_RADIUS;
+            out.push([
+                half((change(along_u, mid_x) / metres(id.dir(u + step, v))) as f32),
+                half((change(along_v, mid_y) / metres(id.dir(u, v + step))) as f32),
+            ]);
+        }
+    }
+    out
 }
 
 /// Grid position of the k-th vertex along an edge: bottom, top, left, right.

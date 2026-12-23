@@ -1,11 +1,26 @@
-# Builds the Mac and Windows downloads and draws the named shots on the Mac runner's Metal device.
 # Started by hand only. Standard runners cost nothing on a public repository.
+#   package   the Mac and Windows downloads
+#   pictures  the named shots on the Mac runner's Metal device, checked against Linux
+#   bench     frame times on the Mac runner's Metal device, a slice of an M1
 name: package
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        type: choice
+        options: [package, pictures, bench]
+        default: package
+      arguments:
+        description: Extra arguments for `verdance bench`
+        default: ''
+      base:
+        description: Also time this commit on the same machine, for a fair before and after
+        default: ''
 permissions:
   contents: read
 jobs:
   build:
+    if: inputs.job == 'package'
     strategy:
       fail-fast: false
       matrix:
@@ -31,10 +46,83 @@ jobs:
         run: mkdir dist; copy target/release/verdance.exe dist/
       - uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: dist }
-      - name: Draw the shots
-        continue-on-error: true
-        timeout-minutes: 10
-        run: ./target/release/verdance capture --out shots
+
+  draw:
+    if: inputs.job != 'bench'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: fast-${{ matrix.os }}-${{ github.sha }}
+          restore-keys: fast-${{ matrix.os }}-
+      - name: Software graphics
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -qq mesa-vulkan-drivers
+      - run: cargo build --profile fast --bins --example draw_offsets
+      - name: What the driver honours
+        run: ./target/fast/examples/draw_offsets
+      - name: Draw the named shots
+        env: { VERDANCE_QUALITY: high }
+        run: ./target/fast/verdance capture --all-shots --size 640x360 --jpeg --out shots
+      - name: Keep the program for comparing
+        if: runner.os == 'Linux'
+        run: cp target/fast/verdance shots/
+      - uses: actions/upload-artifact@v7
+        with: { name: 'shots-${{ matrix.os }}', path: shots }
+
+  same:
+    needs: draw
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+      - name: The Mac must draw what Linux draws
+        run: |
+          chmod +x shots-ubuntu-24.04/verdance
+          ./shots-ubuntu-24.04/verdance compare shots-ubuntu-24.04 shots-macos-15 --limit 12 --out linux-mac-difference
       - uses: actions/upload-artifact@v7
         if: always()
-        with: { name: '${{ matrix.name }}-shots', path: shots, if-no-files-found: ignore }
+        with: { name: linux-mac-difference, path: linux-mac-difference }
+
+  bench:
+    if: inputs.job == 'bench'
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      ARGUMENTS: ${{ inputs.arguments }}
+      BASE: ${{ inputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: fast-macos-15-${{ github.sha }}
+          restore-keys: fast-macos-15-
+      - name: Build
+        run: |
+          mkdir -p numbers
+          if [ -n "$BASE" ]; then
+            git checkout -q "$BASE" && cargo build --profile fast && cp target/fast/verdance base
+            git checkout -q "$GITHUB_SHA"
+          fi
+          cargo build --profile fast && cp target/fast/verdance new
+      - name: Before
+        if: inputs.base != ''
+        run: ./base bench --out numbers/before.json --pictures numbers/before $ARGUMENTS
+      - name: Now
+        run: /usr/bin/time -l ./new bench --out numbers/now.json --pictures numbers/now $ARGUMENTS
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: numbers, path: numbers }
