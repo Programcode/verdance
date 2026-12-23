@@ -3,9 +3,10 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("capture") => verdance::capture::run(&args[1..]),
         Some("compare") => verdance::capture::compare(&args[1..]),
-        None => verdance::app::run(),
+        Some("tour") => verdance::app::run(true),
+        None => verdance::app::run(false),
         Some(other) => {
-            eprintln!("Unknown command `{other}`. Run without arguments to fly, or use `capture --out DIR` or `compare A B --out DIR`.");
+            eprintln!("Unknown command `{other}`. Run without arguments to fly, or use `tour`, `capture --out DIR` or `compare A B --out DIR`.");
             std::process::exit(2);
         }
     }

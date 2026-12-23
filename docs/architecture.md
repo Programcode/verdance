@@ -54,6 +54,7 @@ All light uses one scale: linear HDR where the sun at the top of the atmosphere 
 
 ```
 cargo run --release                          fly it
+cargo run --release -- tour                  watch the trip in a window, then print real frame times
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --at SECONDS, --from S --to S          one moment, or part of the trip
