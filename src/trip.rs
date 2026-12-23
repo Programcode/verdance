@@ -326,6 +326,10 @@ impl<'a> Trip<'a> {
         walk_over(self.landing, (self.onward * p.x + self.right * p.y) / far, far)
     }
 
+    fn along(&self, heading: DVec2, up: DVec3) -> DVec3 {
+        tangent(self.onward * heading.x + self.right * heading.y, up)
+    }
+
     /// Walk the whole flight once and note where hills would come too close,
     /// then spread each correction out so the camera never notices.
     fn plan_lift(&mut self) {
@@ -379,7 +383,12 @@ impl<'a> Trip<'a> {
             let lift = self.lift.get(a).map_or(0.0, |v| v + (self.lift[b] - v) * i.fract());
             let floor = self.planet.height(dir, 0.0).max(0.0) + EYE;
             let r = PLANET_RADIUS + (self.base + height + lift).max(floor);
-            return (dir * r, self.onward, 0.0);
+            // Still facing the way the last step went, until the view turns away.
+            let heading = match self.legs.last() {
+                Some(leg) if time >= LIFT_OFF => self.along(leg.heading(leg.length()), dir),
+                _ => self.onward,
+            };
+            return (dir * r, heading, 0.0);
         }
         let i = self.legs.iter().rposition(|l| time >= l.start).unwrap_or(0);
         let leg = &self.legs[i];
@@ -393,7 +402,7 @@ impl<'a> Trip<'a> {
             let turn = heading.angle_to(next.heading(0.0));
             heading = DVec2::from_angle(turn * smooth((time - leg.end) / (next.start - leg.end))).rotate(heading);
         }
-        let heading = tangent(self.onward * heading.x + self.right * heading.y, self.spot(here));
+        let heading = self.along(heading, self.spot(here));
 
         const STRIDE: f64 = 0.92;
         let step = (leg.before + walked) / STRIDE;
