@@ -103,7 +103,7 @@ fn mirror(pos: vec3f, dir: vec3f, noise: f32) -> Mirror {
                 }
                 let c = frame.view_proj * vec4f(b, 1.0);
                 let at = c.xy / c.w * vec2f(0.5, -0.5) + 0.5;
-                let edge = smoothstep(0.0, 0.03, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
+                let edge = smoothstep(0.0, 0.10, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
                 return Mirror(textureSampleLevel(scene_color, scene_sampler, at, 0.0).rgb, edge);
             }
         }
@@ -167,7 +167,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     let fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0) / (1.0 + 12.0 * sqrt(rough2));
     var dir = reflect(-v, n);
     dir = normalize(dir + up * max(0.02 - dot(dir, up), 0.0));
-    var reflected = sky_radiance(dir);
+    let air = sky_air(dir);
+    let moon = moon_in_sky(dir, 0.002 + 0.5 * sqrt(rough2) * sea);
+    var reflected = air.light + moon.rgb * moon.a * air.through;
     if sea < 0.5 {
         // Off the screen, a low ray most likely meets dark trees.
         let trees = (1.0 - smoothstep(0.12, 0.42, dot(dir, up))) * (1.0 - sea);

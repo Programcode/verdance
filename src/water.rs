@@ -51,7 +51,7 @@ impl Water {
                 },
             ],
         });
-        let module = gpu.shader_parts("water", &[shadow::WGSL, TILE_SHADER, include_str!("shaders/water.wgsl")]);
+        let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, include_str!("shaders/water.wgsl")]);
         let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water"),
             bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
