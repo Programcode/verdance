@@ -7,7 +7,7 @@
 // Metres to the middle of the cloud
 @group(2) @binding(3) var distance_out: texture_storage_2d<r32float, write>;
 
-fn lobe(mu: f32, g: f32) -> f32 {
+fn cloud_lobe(mu: f32, g: f32) -> f32 {
     let k = 1.0 + g * g - 2.0 * g * mu;
     return (1.0 - g * g) / (12.566 * k * sqrt(k));
 }
@@ -20,7 +20,7 @@ fn scattered(depth: f32, mu: f32) -> f32 {
     var reach = 1.0;
     var g = 1.0;
     for (var i = 0; i < 4; i++) {
-        let phase = mix(lobe(mu, -0.18 * g), lobe(mu, 0.8 * g), 0.62);
+        let phase = mix(cloud_lobe(mu, -0.18 * g), cloud_lobe(mu, 0.8 * g), 0.62);
         sum += gain * phase * exp(-depth * reach);
         gain *= 0.72;
         reach *= 0.32;
@@ -185,7 +185,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     let high = high_cloud(ray, limit);
     if high.y > 0.0 {
         let p = ray * high.x;
-        let phase = lobe(mu, 0.75) * 0.5 + lobe(mu, 0.2) * 0.9;
+        let phase = cloud_lobe(mu, 0.75) * 0.5 + cloud_lobe(mu, 0.2) * 0.9;
         let color = frame.sun_illuminance * sun_transmittance(p) * phase + sky_irradiance(p, up_at(p)) * 0.3;
         let lit = apply_haze(color, p) * high.y;
         if high.x < middle || seen <= 0.0 {
