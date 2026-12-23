@@ -20,7 +20,7 @@ use crate::terrain::TerrainStats;
 use crate::trip::{self, Sun, Trip};
 use crate::view::View;
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Clock used to look for camera jumps and to pace live loading.
 const TICK: f64 = 1.0 / 60.0;
 
@@ -32,7 +32,7 @@ capture --out DIR
   --from S --to S        part of the trip
   --size 1280x720        picture size
   --fps 2                pictures per second of trip
-  --samples 8            frames averaged into each picture
+  --samples 8            frames averaged into each picture, 0 to draw as in play
   --played               fly with the real controls and a stand-in player, and show the hints
   --live-streaming       load on the clock instead of waiting, to show stalls and popping
 compare A B --out DIR    differences between two capture folders";
@@ -148,7 +148,7 @@ fn parse(args: &[String]) -> Options {
                     .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
                     .unwrap_or_else(|| fail("--size looks like 1280x720"));
             }
-            "--samples" => o.samples = number(value()).max(1.0) as u32,
+            "--samples" => o.samples = number(value()) as u32,
             "--played" => o.played = true,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
@@ -386,7 +386,7 @@ impl Readback {
         Self { size, stride, texture, buffer }
     }
 
-    /// `samples` frames of the same instant are averaged into one clean picture.
+    /// `samples` frames of the same instant are averaged into one clean picture. 0 draws one live frame, for judging motion.
     pub fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View, samples: u32) -> RgbaImage {
         self.draw_with(gpu, renderer, view, samples, None)
     }
@@ -400,7 +400,11 @@ impl Readback {
         hud: Option<&Hud>,
     ) -> RgbaImage {
         let output = self.texture.create_view(&Default::default());
-        renderer.render_still(gpu, view, samples, &output);
+        if samples == 0 {
+            renderer.render(gpu, view, &output);
+        } else {
+            renderer.render_still(gpu, view, samples, &output);
+        }
         if let Some(hud) = hud {
             hud.draw(gpu, &output);
         }

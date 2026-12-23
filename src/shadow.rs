@@ -2,6 +2,9 @@
 //! wider than the last. Near ones resolve leaves, the widest catches whole ridges.
 //! Climbing drops the finest map and adds a wider one, so the same texel grid
 //! stays put on the ground from a few metres up to orbit.
+//!
+//! One more map looks straight down. It tells how much sky a spot under the trees
+//! can see. The same bind group carries the nearest glowing plants as small lights.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat3, DVec3, DVec4, Mat4, Vec3, Vec4};
@@ -11,11 +14,18 @@ use crate::gpu::Gpu;
 use crate::quality::Quality;
 use crate::renderer::Globals;
 
-const MAX_LEVELS: usize = 6;
+/// The most maps there can be, counting the one that looks down.
+pub const MAX_LEVELS: usize = 6;
+const MAX_GLOWS: usize = 16;
+/// Half width of the map that looks down on the canopy, metres.
+const ZENITH_RADIUS: f64 = 130.0;
 const FINEST: f64 = 14.0;
 const RATIO: f64 = 5.0;
 /// Half the angle the sun covers in the sky, a touch wide to look soft.
 const SUN_RADIUS: f32 = 0.0065;
+
+/// Radians. A tree's shadow moves about a centimetre per step.
+const SUN_STEP: f64 = 0.000_35;
 
 /// One map being redrawn. Casters are drawn with `view_proj`, already bound as group 1.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +50,17 @@ impl Cascade {
         let along = d.dot(self.sun);
         (d - self.sun * along).length() < self.radius * 1.42 + radius && along > -self.radius * 2.0 - radius
     }
+}
+
+/// A small light: a luminous plant or animal.
+#[derive(Clone, Copy, Debug)]
+pub struct Glow {
+    pub pos: DVec3,
+    /// Colour times strength: the light on a surface one metre away, on the scale where
+    /// the sun is `SUN_ILLUMINANCE`. A bright fungus in deep shade is about 0.1.
+    pub color: Vec3,
+    /// Metres at which it has faded to nothing.
+    pub reach: f32,
 }
 
 /// Where a map was last drawn.
@@ -75,6 +96,8 @@ struct Uniform {
     levels: [LevelUniform; MAX_LEVELS],
     params: Vec4,
     sun: Vec4,
+    zenith: LevelUniform,
+    glows: [[Vec4; 2]; MAX_GLOWS],
 }
 
 pub struct Shadow {
@@ -85,9 +108,15 @@ pub struct Shadow {
     pub caster_layout: wgpu::BindGroupLayout,
     buffer: wgpu::Buffer,
     levels: Vec<Level>,
+    zenith: Level,
+    /// Every luminous thing nearby, set before `update`. The strongest at the eye are used.
+    pub glows: Vec<Glow>,
     resolution: u32,
     taps: u32,
     turn: usize,
+    /// The sun the maps are drawn for. It moves in steps too small to see, because
+    /// any turn of the light shifts the texel grid and makes edges crawl.
+    sun: DVec3,
     /// Redraw every map every frame, so a capture never depends on what came before.
     pub redraw_all: bool,
 }
@@ -112,10 +141,10 @@ pub fn caster_depth() -> wgpu::DepthStencilState {
 impl Shadow {
     pub fn new(gpu: &Gpu, quality: &Quality, clouds: &CloudShade) -> Self {
         let (resolution, taps) = (quality.shadow_resolution, quality.shadow_taps);
-        let count = quality.shadow_levels.clamp(2, MAX_LEVELS);
+        let count = quality.shadow_levels.clamp(2, MAX_LEVELS - 1);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow maps"),
-            size: wgpu::Extent3d { width: resolution, height: resolution, depth_or_array_layers: count as u32 },
+            size: wgpu::Extent3d { width: resolution, height: resolution, depth_or_array_layers: count as u32 + 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -160,7 +189,7 @@ impl Shadow {
                 entry(3, all, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering)),
             ], &CloudShade::layout_entries()[..]].concat(),
         });
-        let levels = (0..count)
+        let mut levels: Vec<_> = (0..=count)
             .map(|i| {
                 let buffer = uniform("shadow caster", 64);
                 let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -188,6 +217,7 @@ impl Shadow {
                 }
             })
             .collect();
+        let zenith = levels.pop().unwrap();
         let buffer = uniform("shadow", size_of::<Uniform>() as u64);
         let compare = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow compare"),
@@ -211,7 +241,7 @@ impl Shadow {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&point) },
             ], &clouds.entries()[..]].concat(),
         });
-        Self { layout, bind_group, caster_layout, buffer, levels, resolution, taps, turn: 0, redraw_all: false }
+        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), resolution, taps, turn: 0, sun: DVec3::ZERO, redraw_all: false }
     }
 
     /// Place the maps for this frame. Returns the ones that need drawing: the two
@@ -220,6 +250,10 @@ impl Shadow {
     pub fn update(&mut self, gpu: &Gpu, globals: &Globals, ground: f64) -> Vec<Cascade> {
         let view = &globals.view;
         let sun = view.sun_dir.as_dvec3().normalize();
+        if self.redraw_all || self.sun.dot(sun) < SUN_STEP.cos() {
+            self.sun = sun;
+        }
+        let sun = self.sun;
         let count = self.levels.len();
         // A rung is useful once it can reach the ground at all.
         let first = ((ground * 0.45 / FINEST).max(1.0).ln() / RATIO.ln()).floor() as i32;
@@ -275,6 +309,33 @@ impl Shadow {
             }
         }
 
+        // The canopy hardly changes, so this map is only drawn again after a few steps.
+        let canopy = ground < 250.0;
+        let z = &mut self.zenith;
+        if canopy && (self.redraw_all || z.at.rung < 0 || z.at.center.distance(view.eye) > ZENITH_RADIUS * 0.15) {
+            let right = side.cross(up).normalize();
+            z.at = Placement {
+                rung: 0,
+                center: view.eye,
+                axes: DMat3::from_cols(right, up.cross(right), up),
+                radius: ZENITH_RADIUS,
+                ahead: 160.0,
+                behind: 160.0,
+            };
+            let view_proj = z.at.to_clip(view.eye);
+            gpu.queue.write_buffer(&z.buffer, 0, bytemuck::bytes_of(&view_proj));
+            redraw.push(Cascade {
+                index: count,
+                center: z.at.center,
+                radius: ZENITH_RADIUS,
+                texel: 2.0 * ZENITH_RADIUS / self.resolution as f64,
+                sun: up,
+                view_proj,
+            });
+        } else if !canopy {
+            z.at.rung = -1;
+        }
+
         let clip_to_map = Mat4::from_translation(Vec3::new(0.5, 0.5, 0.0)) * Mat4::from_scale(Vec3::new(0.5, -0.5, 1.0));
         let mut uniform = Uniform::zeroed();
         for step in 0..count {
@@ -290,11 +351,33 @@ impl Shadow {
                 ),
             };
         }
+        uniform.zenith = LevelUniform {
+            to_map: clip_to_map * self.zenith.at.to_clip(view.eye),
+            info: Vec4::new(
+                (2.0 * ZENITH_RADIUS / self.resolution as f64) as f32,
+                (self.zenith.at.ahead + self.zenith.at.behind) as f32,
+                count as f32,
+                canopy as u32 as f32,
+            ),
+        };
+        let glows = self.place_glows(view.eye, &mut uniform.glows);
         let noise = (globals.frame.frame_index % 64) as f32 * 0.618_034 % 1.0;
         uniform.params = Vec4::new(count as f32, self.taps as f32, SUN_RADIUS, noise);
-        uniform.sun = sun.as_vec3().extend(0.0);
+        uniform.sun = view.sun_dir.extend(glows as f32);
         gpu.queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
         redraw
+    }
+
+    /// Pick the glows that matter most at the eye. The weakest fade out as others overtake them.
+    fn place_glows(&mut self, eye: DVec3, out: &mut [[Vec4; 2]; MAX_GLOWS]) -> usize {
+        let weight = |g: &Glow| g.color.element_sum() as f64 / (g.pos.distance_squared(eye) + 4.0);
+        self.glows.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
+        let next = self.glows.get(MAX_GLOWS).map_or(0.0, weight);
+        for (slot, g) in out.iter_mut().zip(&self.glows) {
+            let shown = (2.0 * (1.0 - next / weight(g).max(1e-12))).clamp(0.0, 1.0) as f32;
+            *slot = [(g.pos - eye).as_vec3().extend(g.reach), (g.color * shown).extend(0.0)];
+        }
+        self.glows.len().min(MAX_GLOWS)
     }
 
     /// Start drawing one map. Groups 0 and 1 are bound; casters add their own from 2 up.
@@ -304,7 +387,7 @@ impl Shadow {
         encoder: &'e mut wgpu::CommandEncoder,
         cascade: &Cascade,
     ) -> wgpu::RenderPass<'e> {
-        let level = &self.levels[cascade.index];
+        let level = self.levels.get(cascade.index).unwrap_or(&self.zenith);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow"),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

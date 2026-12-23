@@ -46,7 +46,8 @@ fn mist_density(p: vec3f, dist: f32) -> f32 {
         let banks = value_noise(q / 32.0, 128.0) * 0.65 + value_noise(q / 8.0, 512.0) * 0.35;
         density *= mix(0.35 + 1.3 * smoothstep(0.2, 0.8, banks), 1.0, smoothstep(300.0, 900.0, dist));
     }
-    return density;
+    // The haze in atmosphere.wgsl fills the far valley. This keeps only enough there for ridge shadows.
+    return density * mix(0.05, 1.0, exp(-dist / 260.0));
 }
 
 @fragment
@@ -84,11 +85,21 @@ fn fs(in: Screen) -> @location(0) vec4f {
         let density = mist_density(p, t);
         let pass_through = exp(-density * (far - last));
         if density > 1e-7 {
-            let lit = sunlight * shadow_fast(p) * clouds + skylight;
-            light += through * (1.0 - pass_through) * lit * lens.quality.z;
+            let lit = sunlight * lens.quality.z * shadow_fast(p) * clouds + skylight * sky_open_fast(p, fract(noise + i * 0.618));
+            light += through * (1.0 - pass_through) * lit;
         }
         through *= pass_through;
         last = far;
+    }
+
+    // Halos around luminous plants: light falling off with distance, summed along the ray.
+    let air = max(mist_density(vec3f(0.0), 0.0), 0.004);
+    for (var i = 0u; i < u32(shadow.sun.w); i++) {
+        let g = shadow.glows[i];
+        let along = dot(g.pos.xyz, dir);
+        let off = sqrt(max(dot(g.pos.xyz, g.pos.xyz) - along * along, 0.0) + 0.02);
+        let swept = (atan((end - along) / off) + atan(along / off)) / off;
+        light += g.color.rgb * swept * air * saturate(1.0 - off / g.pos.w) / 12.566371;
     }
     return vec4f(light, through);
 }

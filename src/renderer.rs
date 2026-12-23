@@ -64,7 +64,7 @@ pub struct Targets {
 }
 
 impl Targets {
-    fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
         Self { size, hdr: gpu.target("hdr", size, HDR_FORMAT), depth: gpu.target("depth", size, DEPTH_FORMAT) }
     }
 }
@@ -98,8 +98,8 @@ impl Renderer {
         Self {
             terrain: Terrain::new(gpu, &globals, &shadow, planet.clone()),
             lander: Lander::new(gpu, &globals, &shadow),
-            forest: Forest::new(gpu, &globals, &targets),
-            water: Water::new(gpu, &globals, &targets),
+            forest: Forest::new(gpu, &globals, &shadow, planet.clone()),
+            water: Water::new(gpu, &globals, &targets, &shadow),
             sky: Sky::new(gpu, &globals, &targets),
             clouds,
             light: Light::new(gpu, &globals, &targets, &shadow, quality),
@@ -142,7 +142,9 @@ impl Renderer {
 
     /// Ask for everything this view needs. Returns true once nothing is left to load.
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
-        self.terrain.update(gpu, view, self.targets.size)
+        let ground = self.terrain.update(gpu, view, self.targets.size);
+        let plants = self.forest.stream(gpu, view);
+        ground && plants
     }
 
     pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) {
@@ -157,10 +159,13 @@ impl Renderer {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.sky.prepare(g, &mut encoder);
         self.clouds.prepare(gpu, g, &mut encoder);
+        self.forest.cull(gpu, g, t, &mut encoder);
+        self.forest.cull_shadows(gpu, g, &cascades, &mut encoder);
         for cascade in &cascades {
             let mut pass = self.shadow.begin(g, &mut encoder, cascade);
             self.terrain.draw_shadow(&mut pass, cascade);
             self.lander.draw_shadow(&mut pass, cascade);
+            self.forest.draw_shadow(&mut pass, cascade);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -181,12 +186,12 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            self.forest.draw(g, &self.shadow, &mut pass);
             self.terrain.draw(g, &self.shadow, &mut pass);
             self.lander.draw(&self.shadow, g, &mut pass);
         }
-        self.forest.draw(gpu, g, t, &mut encoder);
         self.light.draw_occlusion(g, t, &mut encoder);
-        self.water.draw(gpu, g, t, &mut encoder);
+        self.water.draw(g, t, &self.shadow, &self.terrain, &mut encoder);
         self.sky.draw(gpu, g, t, &mut encoder);
         self.clouds.draw(gpu, g, t, &mut encoder);
         self.light.draw(g, t, &self.shadow, &mut encoder);
@@ -237,7 +242,7 @@ impl Renderer {
 }
 
 impl Globals {
-    fn new(gpu: &Gpu, haze: Haze) -> Self {
+    pub fn new(gpu: &Gpu, haze: Haze) -> Self {
         let air = Tables::new(gpu);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
