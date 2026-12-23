@@ -584,13 +584,16 @@ impl<'a> Trip<'a> {
         let up = eye.normalize();
         let i = LOOKS.partition_point(|k| k.time <= time).clamp(1, LOOKS.len() - 1);
         let (a, b) = (&LOOKS[i - 1], &LOOKS[i]);
-        // Between a path and something else, hold the path still at its own
-        // moment. A walker turning on the spot must not swing the view about.
+        // Between a path and something else, follow only the leg the path is on.
+        // A walker turning on the spot must not swing the view about.
         let steady = matches!((a.subject, b.subject), (Subject::Path, Subject::Path));
         let aim = |k: &LookKey| match k.subject {
             Subject::Ridge => (self.summit - eye).normalize(),
             Subject::Path if steady => heading,
-            Subject::Path => tangent(self.place(k.time).1, up),
+            Subject::Path => {
+                let leg = self.legs.iter().rfind(|l| k.time >= l.start).unwrap_or(&self.legs[0]);
+                tangent(self.place(time.clamp(leg.start, leg.end)).1, up)
+            }
             Subject::Sun => tangent(self.sun.at(time), up),
         };
         // Heads turn level: blend heading and height apart, the short way round.
@@ -723,6 +726,14 @@ fn curve(keys: impl Iterator<Item = (f64, f64)>, time: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The forest as it really grows, so no test misses what it does to the route.
+    fn test_forest() -> &'static Placement {
+        static FOREST: std::sync::LazyLock<Placement> = std::sync::LazyLock::new(|| {
+            Placement::new(test_planet(), crate::forest::plants(&crate::flora::Flora::build(1)))
+        });
+        &FOREST
+    }
     use crate::flight::test_planet;
 
     /// The camera must move like something with weight, stay above ground and
@@ -730,7 +741,7 @@ mod tests {
     #[test]
     fn camera_is_steady() {
         let planet = test_planet();
-        let trip = Trip::new(planet);
+        let trip = Trip::through(planet, test_forest());
         println!("open side {}", trip.open);
         println!("{:?}", trip.legs.iter().map(|l| (l.from, l.to)).collect::<Vec<_>>());
         const DT: f64 = 1.0 / 60.0;
@@ -775,8 +786,7 @@ mod tests {
     #[test]
     fn the_walk_goes_round_trees() {
         let planet = test_planet();
-        let plants = crate::forest::plants(&crate::flora::Flora::build(1));
-        let trip = Trip::through(planet, &Placement::new(planet, plants));
+        let trip = Trip::through(planet, test_forest());
         println!("{} trees, walk {:?}", trip.trees.len(), trip.legs.iter().map(|l| (l.from, l.to)).collect::<Vec<_>>());
         let shows = |i: usize| trip.summit_shows(trip.legs[i].to);
         println!("summit shows {:.2} from under the canopy, {:.2} on the walk, {:.2} from the landing", shows(0), shows(1), trip.summit_shows(DVec2::ZERO));
