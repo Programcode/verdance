@@ -3,7 +3,7 @@
 use super::erosion::{self, Mesh, Rock, SquareMesh, Work};
 use super::globe::{self, Draft, Plan};
 use super::grid::{Cube, Square, double};
-use super::noise::{at, fbm, lerp, smoothstep};
+use super::noise::{at, fbm, lerp, simplex, smoothstep};
 use super::local::Local;
 use super::site::{self, Bank, FLOOR, RiverField};
 use glam::{DVec2, DVec3};
@@ -244,6 +244,29 @@ fn damp(height: &[f32], n: usize, cell: f64, spring: f32, drying: f32) -> Vec<f3
     wet
 }
 
+/// How dry the air over a place is, around 0. The same everywhere the grids do not reach.
+pub fn climate(p: DVec3, seed: u32) -> f64 {
+    0.10 + fbm(p, 46_000.0, 3, 0.55, seed + 170) + 1.2 * fbm(p, 1.3e6, 3, 0.5, seed + 173)
+}
+
+/// Dryness around home: broad belts, driest on high ground, never beside a stream.
+#[allow(clippy::too_many_arguments)]
+fn dryness(height: &[f32], n: usize, cell: f64, damp: Square, wave: f64, country: &Square, local: &Local, seed: u32) -> Vec<f32> {
+    (0..n * n)
+        .into_par_iter()
+        .map(|i| {
+            let c = centre(i, n, cell);
+            let p = local.to_dir(c.x, c.y) * super::PLANET_RADIUS;
+            // Water on flat ground runs straight from cell to cell. Bend that.
+            let (a, b) = simplex(p / wave, seed + 171);
+            let wet = damp.sample(c.x + wave * 0.09 * a as f64, c.y + wave * 0.05 * b.x.clamp(-2.0, 2.0) as f64, 0).0 as f64;
+            let above = (height[i] - country.sample(c.x, c.y, 4).0) as f64;
+            let air = 0.10 + fbm(p, 46_000.0, 5, 0.55, seed + 170) + 0.75 * at(p, 190_000.0, seed + 169);
+            (air + (above / 260.0).clamp(-0.6, 0.6) - 1.3 * wet) as f32
+        })
+        .collect()
+}
+
 fn smooth_start(gathered: f32) -> f32 {
     smoothstep(0.4, 1.2, gathered as f64) as f32
 }
@@ -255,8 +278,8 @@ pub struct Grids {
     pub rain: Vec<f32>,
     pub country: Vec<f32>,
     pub valley: Vec<f32>,
-    pub country_damp: Vec<f32>,
-    pub valley_damp: Vec<f32>,
+    pub country_dry: Vec<f32>,
+    pub valley_dry: Vec<f32>,
 }
 
 /// Grows all grids at once. Each finer place starts as soon as its surroundings are half done.
@@ -286,8 +309,12 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
     });
     let fine = Square::new(COUNTRY_N, COUNTRY_CELL, country.clone(), 6);
     globe::adopt(&mut globe, local, |x, y| (weight(fine.half(), x, y), fine.sample(x, y, 5).0));
-    let (country_damp, valley_damp) = rayon::join(|| damp(&country, COUNTRY_N, COUNTRY_CELL, 5.0, 0.34), || damp(&valley, VALLEY_N, VALLEY_CELL, 0.35, 0.15));
-    Grids { globe, relief, rain, country, valley, country_damp, valley_damp }
+    let dry = |height: &[f32], n, cell, wet: Vec<f32>, wave| dryness(height, n, cell, Square::new(n, cell, wet, 1), wave, &fine, local, seed);
+    let (country_dry, valley_dry) = rayon::join(
+        || dry(&country, COUNTRY_N, COUNTRY_CELL, damp(&country, COUNTRY_N, COUNTRY_CELL, 5.0, 0.34), 7_000.0),
+        || dry(&valley, VALLEY_N, VALLEY_CELL, damp(&valley, VALLEY_N, VALLEY_CELL, 0.35, 0.15), 900.0),
+    );
+    Grids { globe, relief, rain, country, valley, country_dry, valley_dry }
 }
 
 impl Grids {
@@ -298,18 +325,18 @@ impl Grids {
         + VALLEY_N * VALLEY_N;
 
     pub fn join(self) -> Vec<f32> {
-        [self.globe, self.relief, self.rain, self.country, self.valley, self.country_damp, self.valley_damp].concat()
+        [self.globe, self.relief, self.rain, self.country, self.valley, self.country_dry, self.valley_dry].concat()
     }
 
     pub fn split(mut all: Vec<f32>) -> Self {
         let mut take = |n: usize| all.split_off(all.len() - n);
-        let valley_damp = take(VALLEY_N * VALLEY_N);
-        let country_damp = take(COUNTRY_N * COUNTRY_N);
+        let valley_dry = take(VALLEY_N * VALLEY_N);
+        let country_dry = take(COUNTRY_N * COUNTRY_N);
         let valley = take(VALLEY_N * VALLEY_N);
         let country = take(COUNTRY_N * COUNTRY_N);
         let rain = take(6 * globe::CLIMATE_N * globe::CLIMATE_N);
         let relief = take(6 * globe::RELIEF_N * globe::RELIEF_N);
-        Self { globe: all, relief, rain, country, valley, country_damp, valley_damp }
+        Self { globe: all, relief, rain, country, valley, country_dry, valley_dry }
     }
 }
 
