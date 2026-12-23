@@ -17,7 +17,7 @@ use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Input;
 use crate::opening::Opening;
-use crate::planet::Planet;
+use crate::planet::{Planet, cache::SHAPING};
 use crate::renderer::Renderer;
 use crate::trip::{self, Sun, Trip};
 use crate::view::View;
@@ -138,10 +138,12 @@ impl App {
         }
         let Some(world) = &mut self.world else {
             // Only the first launch shapes the planet. Later ones read it back.
-            let note = match self.shaped.load(Relaxed) {
-                false if self.waited > 3.0 => Some("Shaping the planet. This happens once."),
-                true if self.waited > 3.0 => Some("Growing the forest"),
-                _ => None,
+            let note = if self.waited < 1.5 {
+                None
+            } else if self.shaped.load(Relaxed) {
+                Some("Growing the forest")
+            } else {
+                SHAPING.load(Relaxed).then_some("Shaping the planet. This happens once.")
             };
             s.hud.note(&s.gpu, note, size, dt);
             let (hud, opening, time) = (&s.hud, &s.opening, self.waited);

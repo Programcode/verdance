@@ -306,10 +306,10 @@ impl<'a> Trip<'a> {
             s.forest as f64 * 1.5 - clear - (p.length() - 32.0).abs() / 25.0 + p.normalize().dot(into) * 1.2
                 - level(door, p)
                 - self.blocked(door, p, 1.6)
-                + self.framed(p) * 3.0
-                + self.summit_shows(p).min(0.75) * 8.0
+                + self.framed(p) * 8.0
+                + self.summit_shows(p).min(0.9) * 8.0
                 + self.under_leaves(p) * 2.5
-                - self.crowded(p) * 4.0
+                - self.crowded(p) * 3.0
         });
         // Then the water's edge, where the low sun comes across the river.
         let sun = self.sun.at(140.0);
@@ -404,7 +404,7 @@ impl<'a> Trip<'a> {
 
     /// 1 with a trunk so close it fills the view, 0 with room to look.
     fn crowded(&self, p: DVec2) -> f64 {
-        self.trees.iter().map(|(t, r)| smooth((9.0 - (t.distance(p) - r)) / 3.0)).fold(0.0, f64::max)
+        self.trees.iter().map(|(t, r)| smooth((6.5 - (t.distance(p) - r)) / 2.5)).fold(0.0, f64::max)
     }
 
     /// 1 with branches overhead, 0 in the open.
@@ -419,7 +419,7 @@ impl<'a> Trip<'a> {
         for (tree, _) in &self.trees {
             let d = *tree - p;
             let (far, turn) = (d.length(), d.y.atan2(d.x));
-            let good = smooth((far - 6.0) / 3.0) * smooth((26.0 - far) / 12.0) * smooth((0.85 - turn.abs()) / 0.3) * smooth((turn.abs() - 0.12) / 0.1);
+            let good = smooth((far - 4.5) / 3.0) * smooth((32.0 - far) / 14.0) * smooth((0.9 - turn.abs()) / 0.2) * smooth((turn.abs() - 0.12) / 0.1);
             if turn < 0.0 {
                 left = left.max(good);
             } else {
@@ -439,20 +439,19 @@ impl<'a> Trip<'a> {
 
     /// Best dry, walkable spot within reach of the landing.
     fn pick(&self, score: impl Fn(DVec2, &crate::planet::Surface) -> f64) -> DVec2 {
-        let mut best = (f64::MIN, dvec2(20.0, 0.0));
-        for i in 0..300 {
-            let far = 14.0 + 28.0 * (i as f64 / 300.0);
-            let turn = i as f64 * 2.399_963;
-            let p = dvec2(turn.cos(), turn.sin()) * far;
+        let judge = |p: DVec2| {
             let s = self.planet.surface(self.spot(p), 0.0);
             let wet = if s.water > s.height { 50.0 } else { 0.0 };
-            let climb = ((s.height - self.base).abs() / far - 0.25).max(0.0) * 8.0;
-            let v = score(p, &s) - wet - climb;
-            if v > best.0 {
-                best = (v, p);
-            }
-        }
-        best.1
+            let climb = ((s.height - self.base).abs() / p.length() - 0.25).max(0.0) * 8.0;
+            score(p, &s) - wet - climb
+        };
+        let spiral = |i: usize| DVec2::from_angle(i as f64 * 2.399_963);
+        let best_of = |spots: &mut dyn Iterator<Item = DVec2>| {
+            spots.map(|p| (judge(p), p)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+        };
+        // Look everywhere, then shuffle a few steps for the better view.
+        let rough = best_of(&mut (0..300).map(|i| spiral(i) * (14.0 + 28.0 * i as f64 / 300.0)));
+        best_of(&mut (0..100).map(|i| rough + spiral(i) * 0.4 * (i as f64).sqrt()))
     }
 
     fn sees_summit(&self, p: DVec2) -> bool {

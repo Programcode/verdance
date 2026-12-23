@@ -3,6 +3,9 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+/// Set once anything has to be made rather than read back, so the window can say so.
+pub static SHAPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct Cache {
     folder: Option<PathBuf>,
     seed: u32,
@@ -43,6 +46,7 @@ impl Cache {
             }
         }
         eprintln!("Shaping the planet: {name}. This happens once.");
+        SHAPING.store(true, std::sync::atomic::Ordering::Relaxed);
         let started = std::time::Instant::now();
         let data = make();
         assert_eq!(data.len(), len);
