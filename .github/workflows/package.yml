@@ -160,3 +160,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: film, path: film }
+      - name: The ground was there all along
+        run: jq -e '.summary.ground_too_coarse_worst < 0.1' film/metrics.json

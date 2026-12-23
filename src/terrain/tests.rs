@@ -1,16 +1,24 @@
 use super::*;
+use crate::planet::PLANET_RADIUS;
 
 /// Neighbours on different cube faces must agree exactly on where their shared border is.
 #[test]
 fn tiles_meet_across_every_face_border() {
-    let planet = Planet::new(1);
+    let planet = Arc::new(Planet::new(1));
+    let bodies = crate::body::Bodies::new(planet, DVec3::X);
+    for body in bodies.list() {
+        meet_everywhere(&*body);
+    }
+}
+
+fn meet_everywhere(body: &dyn Ground) {
     let level = 3;
     let edges: Vec<Vec<DVec3>> = (0..6)
         .flat_map(|face| (0..4).map(move |edge| (face, edge)))
         .map(|(face, edge)| {
             let last = (1 << level) - 1;
             let (x, y) = [(2, 0), (2, last), (0, 2), (last, 2)][edge];
-            let tile = build::build(&planet, TileId { face, level, x, y }, None);
+            let tile = build::build(body, TileId { body: 0, face, level, x, y }, None);
             (0..SIDE)
                 .map(|k| {
                     let (i, j) = build::edge_vertex(edge, k);
@@ -54,7 +62,7 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
     let (face, a, b) = tree::locate(planet.site().landmark);
     for level in [10u8, 14, 17] {
         let cells = (1u32 << level) as f64;
-        let id = TileId { face, level, x: ((a * 0.5 + 0.5) * cells) as u32, y: ((b * 0.5 + 0.5) * cells) as u32 };
+        let id = TileId { body: 0, face, level, x: ((a * 0.5 + 0.5) * cells) as u32, y: ((b * 0.5 + 0.5) * cells) as u32 };
         let start = Instant::now();
         let tile = build::build(&planet, id, None);
         let took = start.elapsed();
@@ -63,7 +71,7 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
         for k in (0..RELIEF * RELIEF).step_by(7) {
             let (u, v) = ((k % RELIEF) as f64 * texel, (k / RELIEF) as f64 * texel);
             let (low, high) = (id.dir(u - texel, v), id.dir(u + texel, v));
-            let wave = id.size() * texel * 4.0;
+            let wave = id.size(PLANET_RADIUS) * texel * 4.0;
             let rise = planet.height(high, wave) - planet.height(low, wave);
             let straight = rise / (low.distance(high) * PLANET_RADIUS);
             let drawn = build::unhalf(tile.relief[k][0]) as f64;
@@ -80,12 +88,14 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
 /// that is already there, not even with a full store.
 #[test]
 fn climbing_away_keeps_the_ground() {
+    let begun = Instant::now();
     let gpu = Gpu::new(&crate::gpu::instance(), None);
     let planet = Arc::new(Planet::new(1));
     let globals = Globals::new(&gpu, &planet);
     let shade = crate::clouds::CloudShade::new(&gpu);
     let shadow = Shadow::new(&gpu, &crate::quality::Quality::LAPTOP, &shade);
     let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
+    println!("set up in {:.1?}", begun.elapsed());
     let site = *planet.site();
     let at = |dir: DVec3, height: f64, time: f64| View {
         eye: dir * (PLANET_RADIUS + planet.height(dir, 0.0).max(0.0) + height),
@@ -101,6 +111,7 @@ fn climbing_away_keeps_the_ground() {
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
         (done, terrain.stats.clone())
     };
+    let ready = Instant::now();
     // Fill the store on the way to the landing.
     for k in (0..5).rev() {
         let dir = (site.landing + site.landing.any_orthonormal_vector() * k as f64 * 0.004).normalize();
@@ -111,6 +122,7 @@ fn climbing_away_keeps_the_ground() {
         }
     }
     assert_eq!(step(&at(site.landing, 2.0, 0.0)).1.tiles_loaded, SLOTS, "the store should be full");
+    println!("filled in {:.1?}", ready.elapsed());
     // Up to 100 km in ten seconds, faster than the trip.
     let frames = 300;
     let start = Instant::now();
