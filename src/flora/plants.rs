@@ -28,13 +28,13 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
                 trunk_radius: 1.6,
                 scale: [0.85, 1.1],
                 max_slope: 0.7,
-                density: 26.0,
+                density: 18.0,
                 clumping: 0.15,
                 patch: 90.0,
                 ..base("finroot", Kind::Canopy)
             },
             tree::finroot,
-            3,
+            5,
         ),
         (
             Species {
@@ -130,6 +130,19 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
                 ..base("forest grass", Kind::Grass)
             },
             forest_grass,
+            4,
+        ),
+        (
+            Species {
+                max_slope: 1.4,
+                moisture: [0.2, 1.0],
+                density: 6000.0,
+                clumping: 0.3,
+                patch: 8.0,
+                align: 1.0,
+                ..base("carpet", Kind::Carpet)
+            },
+            carpet,
             4,
         ),
         (
@@ -319,7 +332,7 @@ pub fn ember_rosette(b: &mut Builder, seed: u32, at: Vec3, size: f32, n: usize, 
     }
 }
 
-fn sword_fern(seed: u32) -> Built {
+fn sword_fern(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let size = rng.range(0.75, 1.25);
     let n = 10 + rng.below(4);
@@ -343,7 +356,7 @@ fn sword_fern(seed: u32) -> Built {
                     full_frond(&mut b, &mut rng, &spine, 21, len * 0.165, true, tint, 0.05, phase);
                 }
                 1 => {
-                    let spine = arch(base, d, len, droop, 5);
+                    let spine = arch(base, d, len, droop, 9);
                     flat_frond(&mut b, &spine, len * 0.18, SWORD_FROND, 2, tint, 0.05, phase);
                 }
                 _ if i % 4 != 3 => {
@@ -374,7 +387,7 @@ fn crozier(b: &mut Builder, base: Vec3, dir: Vec3, len: f32, r: f32, side: Vec3,
     b.tube(&path, 5, layer::BARK_FERN, 0.7, 0.4, look);
 }
 
-fn tree_fern(seed: u32) -> Built {
+fn tree_fern(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let height = rng.range(2.6, 6.2);
     let reach = rng.range(2.0, 2.9);
@@ -447,9 +460,9 @@ fn tree_fern(seed: u32) -> Built {
 }
 
 /// Even variants: elephant leaves on long stalks. Odd: tall paddles that arch over.
-fn elephant_leaf(seed: u32) -> Built {
+fn elephant_leaf(seed: u32, variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
-    let paddle = seed % 2 == 1;
+    let paddle = variant % 2 == 0;
     let n = if paddle { 9 + rng.below(4) } else { 9 + rng.below(5) };
     let size = if paddle { rng.range(1.2, 1.9) } else { rng.range(0.55, 0.95) };
     let plan: Vec<_> = rosette(&mut rng, n, 1.45, if paddle { 0.95 } else { 0.80 })
@@ -462,7 +475,7 @@ fn elephant_leaf(seed: u32) -> Built {
     let mut lods = Vec::new();
     for lod in 0..3usize {
         let mut b = Builder::default();
-        let (rows, cols) = [(7, 4), (3, 2), (1, 1)][lod];
+        let (rows, cols) = [(7, 4), (4, 4), (1, 1)][lod];
         for &(d, k, t, tone, phase, twist) in &plan {
             let tint = Vec3::splat(tone).lerp(Vec3::new(1.35, 1.25, 1.0), (1.0 - t) * 0.4);
             let stalk = size * k * if paddle { 0.55 } else { 1.7 };
@@ -492,7 +505,7 @@ fn elephant_leaf(seed: u32) -> Built {
             let back = if paddle { 0.0 } else { paint::HEART_STALK * len };
             let mut spine = arch(end - dir * back, dir, len, droop, rows);
             if back > 0.0 {
-                let fix = end - spine[0].lerp(*spine.last().unwrap(), 0.0) - dir * back;
+                let fix = end - spine[0] - dir * back;
                 spine.iter_mut().for_each(|p| *p += fix);
             }
             let across = turn(dir.cross(Vec3::Y).normalize_or(perp(dir)), dir, twist * 0.4);
@@ -513,7 +526,7 @@ fn elephant_leaf(seed: u32) -> Built {
 }
 
 /// Whippy stems from one root, leafy from the knee up.
-fn thicket(seed: u32) -> Built {
+fn thicket(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let height = rng.range(1.6, 3.9);
     let count = 6 + rng.below(4);
@@ -571,9 +584,9 @@ fn thicket(seed: u32) -> Built {
 }
 
 /// Four kinds by variant: bare liana, leafy vine, root bundle, moss-hung liana.
-fn hanging_vine(seed: u32) -> Built {
+fn hanging_vine(seed: u32, variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
-    let kind = (seed / 101) % 4;
+    let kind = variant % 4;
     let len = [rng.range(14.0, 24.0), rng.range(7.0, 13.0), rng.range(9.0, 17.0), rng.range(9.0, 15.0)][kind as usize];
     let strands = [2, 2, 7, 1][kind as usize];
     let plan: Vec<_> = (0..strands)
@@ -607,7 +620,7 @@ fn hanging_vine(seed: u32) -> Built {
             });
             let (rect, half, step) = match kind {
                 1 => (Rect(0.0, 0.0, 0.5, 1.0), 0.22, 1.0),
-                3 => (Rect(0.5, 0.0, 0.5, 1.0), 0.30, 1.25),
+                3 => (Rect(0.5, 0.0, 0.5, 1.0), 0.15, 0.42),
                 _ => continue,
             };
             let cards = (len / step) as usize;
@@ -617,7 +630,7 @@ fn hanging_vine(seed: u32) -> Built {
                     continue;
                 }
                 let grow = [1.0, 1.5, 2.3][lod];
-                let l = 1.15 * k * grow;
+                let l = if kind == 3 { 0.85 } else { 1.15 } * k * grow;
                 let spine = [at(y), at((y + l * 0.5 / len).min(1.0)), at((y + l / len).min(1.0))];
                 b.ribbon(&spine[..], around(a), |_| half * k * grow, 0.0, rect, 1, |v, t, _| {
                     v.layer = layer::VINE;
@@ -635,7 +648,7 @@ fn hanging_vine(seed: u32) -> Built {
 }
 
 /// A low cushion with sprouts on it.
-fn moss_clump(seed: u32) -> Built {
+fn moss_clump(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let (r, h) = (rng.range(0.22, 0.55), rng.range(0.10, 0.2));
     let shape = |a: f32, t: f32| {
@@ -689,7 +702,7 @@ fn moss_clump(seed: u32) -> Built {
     Built { lods, attach: Vec::new() }
 }
 
-fn forest_grass(seed: u32) -> Built {
+fn forest_grass(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let size = rng.range(0.32, 0.62);
     let lods = (0..3usize)
@@ -743,7 +756,45 @@ fn forest_grass(seed: u32) -> Built {
     Built { lods, attach: Vec::new() }
 }
 
-fn fallen_log(seed: u32) -> Built {
+/// Low herbs lying outwards over the soil.
+fn carpet(seed: u32, variant: u32) -> Built {
+    let mut rng = Rng::new(seed, 1);
+    let size = rng.range(0.42, 0.55);
+    let lods = (0..3usize)
+        .map(|lod| {
+            let mut b = Builder::default();
+            let mut rng = Rng::new(seed, 2);
+            let n = [15, 10, 4][lod];
+            for i in 0..n {
+                let a = i as f32 * 2.3999 + rng.signed() * 0.3;
+                let ring = (i as f32 / n as f32).sqrt();
+                let base = around(a) * (ring * 0.75 - 0.45) * size;
+                let up = mix(1.0, 0.28, ring) + rng.signed() * 0.1;
+                let d = around(a) * up.cos() + Vec3::Y * up.sin();
+                let len = size * rng.range(0.75, 1.05) * [1.0, 1.1, 1.65][lod];
+                let spine = arch(base - Vec3::Y * 0.03, d, len, up + 0.25, [2, 1, 1][lod]);
+                let across = turn(d.cross(Vec3::Y).normalize_or(Vec3::X), d, rng.signed() * 0.25);
+                // Each clump leans to one of the two herbs.
+                let feather = rng.chance([0.15, 0.4, 0.65, 0.9][variant as usize % 4]);
+                let rect = Rect(if feather { 0.5 } else { 0.0 }, 0.0, 0.5, 1.0);
+                let (phase, tone) = (rng.f(), rng.range(0.8, 1.2));
+                b.ribbon(&spine, across, |_| len * 0.38, 0.0, rect, 1, |v, t, _| {
+                    v.layer = layer::CARPET;
+                    v.n = (v.n * 0.5 + Vec3::Y).normalize();
+                    v.tint = Vec3::splat(tone);
+                    v.sway = 0.1 * t;
+                    v.flutter = 0.5 * t;
+                    v.phase = phase;
+                    v.ao = mix(0.45, 1.0, t.max(ring * 0.7));
+                });
+            }
+            (b, [6.0, 18.0, 45.0][lod])
+        })
+        .collect();
+    Built { lods, attach: Vec::new() }
+}
+
+fn fallen_log(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let len = rng.range(5.0, 11.0);
     let r = rng.range(0.32, 0.62);
@@ -776,11 +827,10 @@ fn fallen_log(seed: u32) -> Built {
                 let t = t0 + torn(t0.round(), a) * edge;
                 let p = skin(t, a);
                 let up = a.sin();
-                let bare = smooth(0.12, 0.35, noise3(p * 0.8, seed + 8));
                 b.push(V {
                     p,
                     uv: glam::Vec2::new(c as f32 / cols as f32 * 2.0, t * len / 2.0),
-                    layer: if bare > 0.5 && lod < 2 && i > 0 { layer::BARK } else { layer::BARK },
+                    layer: layer::BARK,
                     moss: smooth(-0.15, 0.65, up + 0.6 * noise3(p * 1.4, seed + 7)),
                     ao: mix(0.25, 1.0, smooth(-0.9, 0.2, up)),
                     tint: Vec3::new(0.95, 0.85, 0.75),
@@ -908,7 +958,7 @@ fn shelf(b: &mut Builder, at: Vec3, out: Vec3, r: f32, rng: &mut Rng, fine: bool
     b.solid.extend(part.solid);
 }
 
-fn mossy_boulder(seed: u32) -> Built {
+fn mossy_boulder(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let size = Vec3::new(rng.range(0.8, 1.5), rng.range(0.55, 1.05), rng.range(0.8, 1.4));
     let cuts: Vec<(Vec3, f32)> = (0..11).map(|_| (rng.dir(), rng.range(0.62, 0.9))).collect();
@@ -977,7 +1027,7 @@ fn mossy_boulder(seed: u32) -> Built {
 }
 
 /// A crimson rosette with a crook that carries amber lanterns.
-fn ember_crown(seed: u32) -> Built {
+fn ember_crown(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let size = rng.range(0.7, 1.15);
     let crooks: Vec<_> = (0..1 + rng.below(3)).map(|i| (rng.angle() + i as f32 * 2.1, rng.range(1.3, 2.3) * size)).collect();
@@ -987,22 +1037,29 @@ fn ember_crown(seed: u32) -> Built {
             ember_rosette(&mut b, seed, Vec3::ZERO, size, [18, 13, 9][lod], [4, 2, 1][lod]);
             let mut rng = Rng::new(seed, 5);
             for &(a, h) in &crooks {
-                let out = around(a);
-                let rows = [16, 7, 3][lod];
+                // Straight at first, then curling in on itself like a young fern.
+                let side = around(a + std::f32::consts::FRAC_PI_2);
+                let mut line = vec![around(a) * 0.05 * h];
+                let mut d = (Vec3::Y + around(a) * 0.10).normalize();
+                for i in 0..32 {
+                    let t = (i as f32 + 0.5) / 32.0;
+                    d = turn(d, side, 0.008 + 0.34 * smooth(0.36, 1.0, t).powf(1.3));
+                    line.push(line[i] + d * h * 1.25 / 32.0);
+                }
                 let at = |t: f32| {
-                    let c = smooth(0.45, 1.0, t);
-                    out * (0.05 + 0.12 * t + 0.30 * c * c.sqrt()) * h
-                        + Vec3::Y * h * (0.92 * t - 0.62 * c * c * c + 0.05 * (c * 3.1).sin())
+                    let x = (t * 32.0).min(31.99);
+                    line[x as usize].lerp(line[x as usize + 1], x.fract())
                 };
+                let rows = [20, 8, 4][lod];
                 let path: Vec<Knot> = (0..=rows)
                     .map(|i| {
                         let t = i as f32 / rows as f32;
-                        Knot { p: at(t), r: h * mix(0.012, 0.0045, t), sway: 0.6 * t * t }
+                        Knot { p: at(t), r: h * mix(0.0125, 0.004, t), sway: 0.6 * t * t }
                     })
                     .collect();
-                b.tube(&path, [6, 4, 3][lod], layer::BARK_SMOOTH, 0.5, 0.2, |v| v.tint = Vec3::new(0.55, 0.16, 0.10));
+                b.tube(&path, [6, 4, 3][lod], layer::BARK_SMOOTH, 0.5, 0.2, |v| v.tint = Vec3::new(0.40, 0.13, 0.09));
                 for i in 0..4 {
-                    let t = [1.0, 0.86, 0.74, 0.62][i];
+                    let t = [0.90, 0.78, 0.69, 0.61][i];
                     let r = h.min(1.7) * rng.range(0.028, 0.044) * (1.0 - 0.09 * i as f32);
                     let drop = h * rng.range(0.05, 0.10);
                     let phase = rng.f();
@@ -1013,7 +1070,7 @@ fn ember_crown(seed: u32) -> Built {
                     if lod < 2 {
                         let k = |p, r| Knot { p, r, sway: 0.6 * t * t };
                         b.tube(&[k(at(t), r * 0.09), k(top, r * 0.09)], 3, layer::BARK_SMOOTH, 0.5, phase, |v| {
-                            v.tint = Vec3::new(0.55, 0.16, 0.10);
+                            v.tint = Vec3::new(0.40, 0.13, 0.09);
                         });
                     }
                     lantern(&mut b, top, r, [10, 6, 4][lod], [7, 4, 2][lod], 0.6 * t * t, phase);

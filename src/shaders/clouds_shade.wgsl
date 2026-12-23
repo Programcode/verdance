@@ -32,6 +32,7 @@ fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
             let h = height_at(p);
             let w = weather_at(p);
             let cover = envelope(w, h);
+            steepness = clamp(dot(sun, up_at(p)), 0.1, 1.0);
             if cover <= 0.0 { continue; }
             // Fine edges are missing here, so take their average bite.
             let d = clamp(body(p, w, cover, blur) * 1.15 - 0.15, 0.0, 1.0);

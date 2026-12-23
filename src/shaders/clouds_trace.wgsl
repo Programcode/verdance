@@ -22,7 +22,7 @@ fn scattered(depth: f32, mu: f32) -> f32 {
     for (var i = 0; i < 4; i++) {
         let phase = mix(cloud_lobe(mu, -0.18 * g), cloud_lobe(mu, 0.8 * g), 0.62);
         sum += gain * phase * exp(-depth * reach);
-        gain *= 0.72;
+        gain *= 0.8;
         reach *= 0.32;
         g *= 0.45;
     }
@@ -145,6 +145,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
                 continue;
             }
             let blur = max(t * field.pick.w, 0.2);
+            steepness = clamp(abs(dot(ray, up_at(p))), 0.1, 1.0);
             var d = body(p, w, cover, blur);
             if d > 0.0 {
                 let l = layer_of(w);
@@ -159,7 +160,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
                     let powder = mix(1.0, 1.0 - exp(-(deep * 1.4 + d * 1.6)), 0.55 * clamp(0.6 - mu * 0.6, 0.0, 1.0));
                     sunlit += share * scattered(deep, mu) * powder;
                     let open = 1.0 - 0.55 * d;
-                    above += share * mix(0.25, 1.0, y) * open;
+                    above += share * mix(0.2, 0.9, y) * open;
                     below += share * mix(0.8, 0.1, y) * open;
                     seen += share;
                     seen_at += share * t;
@@ -176,7 +177,9 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let p = ray * middle;
         let up = up_at(p);
         let sun = frame.sun_illuminance * sun_transmittance(p);
-        let sky = sky_irradiance(p, up) / 3.14159;
+        var sky = sky_irradiance(p, up) / 3.14159;
+        // Bouncing around inside greys the sky's blue.
+        sky = mix(sky, vec3f(dot(sky, vec3f(0.25, 0.6, 0.15))), 0.4);
         let bounce = (sun * max(dot(up, frame.sun_dir), 0.0) * 0.1 + sky_irradiance(p, up) * 0.1) / 3.14159;
         let color = (sun * sunlit + sky * above + bounce * below) / seen;
         added = apply_haze(color, p) * seen;

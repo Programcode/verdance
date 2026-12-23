@@ -428,7 +428,7 @@ pub fn broad(seed: u32) -> Canvas {
         veins: 8.0,
         lean: 0.55,
         fold: 0.22,
-        gloss: 0.36,
+        gloss: 0.44,
         thick: 0.38,
         ragged: 0.10,
         age: 0.25,
@@ -560,11 +560,13 @@ pub fn vine(seed: u32) -> Canvas {
         } else {
             vary(Vec3::new(0.09, 0.065, 0.035), &mut rng, 0.3)
         } * mix(0.55, 1.2, i as f32 / 70.0);
-        let (mut a, steps) = (Vec2::new(x, 0.0), 14);
+        let (mut a, steps) = (Vec2::new(mix(0.25, x, 0.38), 0.0), 14);
         let drift = rng.signed() * 0.05;
         for s in 0..steps {
             let t = (s + 1) as f32 / steps as f32;
-            let b = Vec2::new(x + drift * t + 0.008 * (t * 9.0 + x * 40.0).sin(), len * t);
+            // Strands leave one knot and spread out as they fall.
+            let spread = mix(0.25, x, smooth(-0.35, 0.5, t));
+            let b = Vec2::new(spread + drift * t + 0.008 * (t * 9.0 + x * 40.0).sin(), len * t);
             let r = mix(0.0042, 0.0014, t);
             c.twig(p, a, b, r, r * 0.9, color);
             if moss {
@@ -575,6 +577,56 @@ pub fn vine(seed: u32) -> Canvas {
             }
             a = b;
         }
+    }
+    c
+}
+
+/// Two low herbs, each 0.5 wide for 1 long. Left: round hearts. Right: creeping feathers.
+pub fn carpet(seed: u32) -> Canvas {
+    let mut c = Canvas::new();
+    let mut rng = Rng::new(seed, 0);
+    let half = |x| Paper {
+        at: Vec2::new(x, 0.0),
+        size: Vec2::new(0.5, 1.0),
+        aspect: 0.7,
+    };
+    let p = half(0.0);
+    let root = Vec2::new(0.35, 0.0);
+    for i in 0..44 {
+        let k = 1.0 - i as f32 / 44.0;
+        let a = rng.signed() * 0.75;
+        let end = root + up(a) * rng.range(0.55, 1.0) * mix(0.18, 0.80, k);
+        let len = rng.range(0.12, 0.19);
+        c.twig(p, root + (end - root) * 0.3, end, 0.003, 0.0025, STEM);
+        c.leaf(p, &Leaf {
+            base: end - up(a) * len * HEART_STALK,
+            angle: a + rng.signed() * 0.7,
+            len,
+            half: len * 0.46,
+            shape: Shape::Heart,
+            color: vary(Vec3::new(0.055, 0.115, 0.024), &mut rng, 0.28),
+            veins: 5.0,
+            tilt: Vec2::new(rng.signed(), rng.signed()) * 0.5,
+            gloss: 0.52,
+            age: (rng.f() * 1.4 - 0.8).max(0.0),
+            seed: rng.u32() >> 8,
+            ..Leaf::default()
+        });
+    }
+    let p = half(0.5);
+    let leaf = Leaf {
+        len: 0.070,
+        half: 0.017,
+        shape: Shape::Oval,
+        color: Vec3::new(0.075, 0.125, 0.022),
+        veins: 0.0,
+        ..Leaf::default()
+    };
+    for i in 0..15 {
+        let a = (i as f32 / 14.0 - 0.5) * 1.3 + rng.signed() * 0.15;
+        let at = root + up(a * 0.6) * rng.range(0.0, 0.25);
+        let len = rng.range(0.5, 0.75);
+        feather(&mut c, p, &mut rng, at, a, len, 13, leaf);
     }
     c
 }
@@ -592,8 +644,8 @@ pub fn accent(seed: u32) -> Canvas {
         len: 1.02,
         half: 0.092,
         shape: Shape::Lance,
-        color: Vec3::new(0.30, 0.020, 0.014),
-        vein: Vec3::new(0.62, 0.17, 0.03),
+        color: Vec3::new(0.175, 0.012, 0.010),
+        vein: Vec3::new(0.42, 0.095, 0.018),
         veins: 22.0,
         lean: 2.6,
         fold: 0.35,
@@ -622,8 +674,8 @@ pub fn accent(seed: u32) -> Canvas {
             let net = noise3(Vec3::new(u * 60.0, v * 26.0, 0.0), seed) * 0.5
                 + noise3(Vec3::new(u * 140.0, v * 60.0, 0.0), seed + 1) * 0.5;
             let web = smooth(0.12, 0.0, net.abs());
-            let mut rgb = Vec3::new(0.78, 0.30, 0.035).lerp(Vec3::new(0.62, 0.10, 0.02), smooth(0.35, 0.0, v));
-            rgb = rgb.lerp(Vec3::new(0.30, 0.045, 0.012), line * 0.85 + web * 0.22);
+            let mut rgb = Vec3::new(0.62, 0.20, 0.018).lerp(Vec3::new(0.48, 0.065, 0.012), smooth(0.35, 0.0, v));
+            rgb = rgb.lerp(Vec3::new(0.20, 0.028, 0.009), line * 0.85 + web * 0.22);
             c.color[i] = rgb.extend(1.0);
             c.height[i] = (1.0 - rib * rib) * 0.012;
             c.thick[i] = 0.12 + 0.5 * line + 0.15 * web;

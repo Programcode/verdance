@@ -76,9 +76,6 @@ impl Builder {
         self.cutout.extend(o.cutout.iter().map(|i| i + base));
     }
 
-    pub fn triangles(&self) -> usize {
-        (self.solid.len() + self.cutout.len()) / 3
-    }
 
     /// A grid of `cols + 1` by `rows + 1` vertices that were just pushed row by row.
     pub fn grid(&mut self, first: u32, cols: u32, rows: u32, cutout: bool) {
@@ -191,20 +188,12 @@ impl Builder {
         let (nx, ny, nz) = (dim.x as i32, dim.y as i32, dim.z as i32);
         let at = |x: i32, y: i32, z: i32| ((y * nz + z) * nx + x) as usize;
         let mut grid = vec![0.0f32; (nx * ny * nz) as usize];
-        let cutout = self.cutout.len();
-        for (i, t) in self.cutout.chunks(3).chain(self.solid.chunks(3)).enumerate() {
+        for t in self.cutout.chunks(3).chain(self.solid.chunks(3)) {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| self.verts[i as usize].p);
             let area = (b - a).cross(c - a).length() * 0.5;
-            let weight = if i * 3 < cutout { 0.5 } else { 0.5 };
             // Spread larger triangles over the cells they cross.
             let steps = ((area.sqrt() / cell).ceil() as i32).clamp(1, 6);
-            let mut n = 0;
-            for u in 0..steps {
-                for v in 0..steps - u {
-                    n += 1;
-                    let _ = v;
-                }
-            }
+            let n = steps * (steps + 1) / 2;
             for u in 0..steps {
                 for v in 0..steps - u {
                     let f = 1.0 / steps as f32;
@@ -212,7 +201,7 @@ impl Builder {
                     let q = ((a + (b - a) * s + (c - a) * t - lo) / cell).floor();
                     let (x, y, z) = (q.x as i32, q.y as i32, q.z as i32);
                     if x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz {
-                        grid[at(x, y, z)] += area * weight / n as f32 / (cell * cell);
+                        grid[at(x, y, z)] += 0.5 * area / n as f32 / (cell * cell);
                     }
                 }
             }

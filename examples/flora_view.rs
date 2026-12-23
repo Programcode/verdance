@@ -9,7 +9,7 @@
 //!     "c variants tree-fern"           all variants side by side
 //!     "d lods tree-fern 0"             all detail levels of variant 0
 //!     "e close finroot 0 X Y Z X Y Z"  from the first point, looking at the second
-//!     "f grove" / "g up"               a patch of forest, and the view up through it
+//!     "f grove" / "g up" / "h air"     a patch of forest from the ground, looking up, and from above
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -204,8 +204,6 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
 
     // Sun shadow map around the middle of the view.
     let far = items.iter().fold(8.0f32, |a, i| {
-        let v = &f.vertices[f.meshes[i.mesh].base_vertex as usize..];
-        let _ = v;
         a.max((i.at.w_axis.truncate() - view.target).length() + 45.0)
     });
     let size = items.iter().map(|i| mesh_size(f, i.mesh)).fold(1.0f32, f32::max);
@@ -540,12 +538,14 @@ fn draw(f: &Flora, out: &str, args: &[String]) {
             s.put(0, 0, 1280, &render(f, &it, &view, 1280, 800, true));
             s.save(out);
         }
-        "grove" | "up" => {
+        "grove" | "up" | "air" => {
             let items = grove(f);
             let tris: u32 = items.iter().map(|i| f.meshes[i.mesh].triangles()).sum();
             println!("{} plants, {} triangles", items.len(), tris);
             let view = if mode == "up" {
                 View { eye: Vec3::new(1.0, 1.7, 0.0), target: Vec3::new(8.0, 12.0, 4.0), fov: 75.0, haze: 0.003 }
+            } else if mode == "air" {
+                View { eye: Vec3::new(-75.0, 90.0, -40.0), target: Vec3::new(0.0, 25.0, 0.0), fov: 50.0, haze: 0.002 }
             } else {
                 View { eye: Vec3::new(0.0, 1.8, 0.0), target: Vec3::new(20.0, 4.2, 6.0), fov: 62.0, haze: 0.0055 }
             };
@@ -570,7 +570,7 @@ fn grove(f: &Flora) -> Vec<Item> {
         let reach: f32 = match s.kind {
             Kind::Canopy => 95.0,
             Kind::Midstorey | Kind::TreeFern => 60.0,
-            Kind::Grass | Kind::Moss => 14.0,
+            Kind::Grass | Kind::Moss | Kind::Carpet => 14.0,
             Kind::Fern | Kind::Broadleaf => 26.0,
             Kind::Shrub => 34.0,
             _ => 40.0,

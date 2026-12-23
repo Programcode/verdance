@@ -3,6 +3,7 @@
 use super::textures::SIZE;
 use super::util::*;
 use glam::{Vec2, Vec3, Vec4};
+use rayon::prelude::*;
 
 /// One layer before packing. Colour is linear.
 pub struct Canvas {
@@ -30,16 +31,17 @@ impl Canvas {
     }
 
     /// Fills every pixel of a repeating layer from its uv: colour, height, roughness.
-    pub fn solid(f: impl Fn(Vec2) -> (Vec3, f32, f32)) -> Self {
-        let mut c = Self::new();
-        for i in 0..SIZE * SIZE {
-            let uv = Vec2::new((i % SIZE) as f32 + 0.5, (i / SIZE) as f32 + 0.5) / SIZE as f32;
-            let (rgb, h, r) = f(uv);
-            c.color[i] = rgb.max(Vec3::ZERO).extend(1.0);
-            c.height[i] = h;
-            c.rough[i] = r;
+    pub fn solid(f: impl Fn(Vec2) -> (Vec3, f32, f32) + Sync) -> Self {
+        let at = |i: usize| {
+            f(Vec2::new((i % SIZE) as f32 + 0.5, (i / SIZE) as f32 + 0.5) / SIZE as f32)
+        };
+        let px: Vec<_> = (0..SIZE * SIZE).into_par_iter().with_min_len(SIZE * 16).map(at).collect();
+        Canvas {
+            color: px.iter().map(|p| p.0.max(Vec3::ZERO).extend(1.0)).collect(),
+            height: px.iter().map(|p| p.1).collect(),
+            rough: px.iter().map(|p| p.2).collect(),
+            ..Self::new()
         }
-        c
     }
 }
 
@@ -215,6 +217,9 @@ impl Canvas {
                 continue;
             }
             let y = y - bend(t.clamp(0.0, 1.0));
+            if y.abs() > l.half * 1.4 + soft {
+                continue;
+            }
             let mut w = l.shape.width(t) * l.half;
             if l.ragged > 0.0 {
                 let lobes = (t * l.veins * std::f32::consts::TAU).cos() * 0.12;
