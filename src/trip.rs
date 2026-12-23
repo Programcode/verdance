@@ -6,6 +6,7 @@
 
 use glam::{DQuat, DVec2, DVec3, Vec3, dvec2};
 
+use crate::flora::Kind;
 use crate::forest::{Placement, Trunk, place};
 use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
 use crate::planet::{PLANET_RADIUS, Planet};
@@ -180,14 +181,17 @@ struct Crown {
     low: f64,
     top: f64,
     radius: f64,
+    /// Rock or fallen wood: hides everything down to the ground and can't be walked through.
+    solid: bool,
 }
 
 /// Trees and small trees within sight of a place.
 fn crowns(planet: &Planet, forest: &Placement, around: DVec3) -> Vec<Crown> {
     let mut out = Vec::new();
-    for (layer, bare) in [(place::CANOPY, 0.45), (place::MID, 0.2)] {
+    for (layer, bare) in [(place::CANOPY, 0.45), (place::MID, 0.2), (place::SHRUB, 0.2)] {
         let mut cells = Vec::new();
-        forest.cells_near(planet, layer, around, 260.0, &mut cells);
+        let range = if layer == place::SHRUB { 60.0 } else { 260.0 };
+        forest.cells_near(planet, layer, around, range, &mut cells);
         for (id, _) in cells {
             let patch = forest.grow(planet, id);
             out.extend(patch.plants.iter().filter_map(|p| {
@@ -195,11 +199,14 @@ fn crowns(planet: &Planet, forest: &Placement, around: DVec3) -> Vec<Crown> {
                 let shape = &forest.plants[(p.shape_sky_random & 0xfff) as usize];
                 let scale = (p.yaw_scale >> 16) as f64 / 4096.0;
                 let (ground, height) = (base.length() - PLANET_RADIUS, shape.height as f64 * scale);
-                (height > 3.0 && base.distance(around) < 260.0).then(|| Crown {
+                let solid = matches!(shape.kind, Kind::Boulder | Kind::Log | Kind::Giant);
+                let seen = height > if solid { 0.7 } else { 2.0 };
+                (seen && base.distance(around) < range).then(|| Crown {
                     base,
-                    low: ground + height * bare,
+                    low: if solid { ground - 1.0 } else { ground + height * bare },
                     top: ground + height,
                     radius: shape.crown_radius as f64 * scale,
+                    solid,
                 })
             }));
         }
@@ -362,7 +369,10 @@ impl<'a> Trip<'a> {
     /// A large number if a walk between two places brushes a tree.
     fn blocked(&self, from: DVec2, to: DVec2, bend: f64) -> f64 {
         let leg = Leg { start: 0.0, end: 1.0, from, to, bend, before: 0.0, level: Vec::new() };
-        let near = |p: DVec2| self.trees.iter().map(|(t, r)| t.distance(p) - r).fold(f64::MAX, f64::min);
+        // Long things are about as wide as a third of their length.
+        let stones = self.crowns.iter().filter(|(_, c)| c.solid).map(|(at, c)| (*at, c.radius * 0.6));
+        let solid: Vec<_> = self.trees.iter().copied().chain(stones).filter(|(t, _)| t.length() < 70.0).collect();
+        let near = |p: DVec2| solid.iter().map(|(t, r)| t.distance(p) - r).fold(f64::MAX, f64::min);
         let worst = (0..=60).map(|i| near(leg.at(leg.length() * i as f64 / 60.0))).fold(f64::MAX, f64::min);
         if worst < 1.6 { 20.0 } else { 0.0 }
     }
@@ -380,7 +390,9 @@ impl<'a> Trip<'a> {
             !self.crowns.iter().any(|(at, c)| {
                 let d = *at - p;
                 let (along, aside) = (d.dot(ray), d.perp_dot(ray).abs());
-                let height = eye + along * rise * up;
+                // Fallen giants stand tallest at one end, which may be the near one.
+                let reach = if c.solid { (along - c.radius).max(1.0) } else { along };
+                let height = eye + reach * rise * up;
                 along > 1.0 && ((aside < c.radius * 0.75 && height > c.low && height < c.top) || (aside < 0.8 && height < c.low))
             })
         });
@@ -409,7 +421,7 @@ impl<'a> Trip<'a> {
 
     /// 1 with branches overhead, 0 in the open.
     fn under_leaves(&self, p: DVec2) -> f64 {
-        let over = |(at, c): &(DVec2, Crown)| smooth((c.radius - at.distance(p)) / 3.0) * smooth((c.top - self.base - 15.0) / 10.0);
+        let over = |(at, c): &(DVec2, Crown)| smooth((c.radius - at.distance(p)) / 3.0) * smooth((c.top - self.base - 15.0) / 10.0) * if c.solid { 0.0 } else { 1.0 };
         self.crowns.iter().map(over).fold(0.0, f64::max)
     }
 
