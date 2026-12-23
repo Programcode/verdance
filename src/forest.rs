@@ -9,6 +9,7 @@ mod impostor;
 pub mod place;
 mod stream;
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -33,6 +34,8 @@ const DRAW: &str = include_str!("shaders/forest.wgsl");
 const VISIBLE: u32 = 300_000;
 const CASTING: u32 = 150_000;
 const LODS: usize = 3;
+/// Rings of far trees around the eye, nearest first. Matches forest_common.wgsl.
+const FAR_RINGS: usize = 8;
 
 const VERTEX: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: size_of::<Vertex>() as u64,
@@ -158,9 +161,6 @@ pub struct Forest {
     texture_bytes: u64,
     /// Multiplies the distance at which plants swap to simpler meshes.
     pub detail: f32,
-    /// Use every pipeline once without drawing any plant. The first use can take most of a second,
-    /// which must not happen on the way down.
-    pub warming: bool,
 }
 
 impl Forest {
@@ -189,9 +189,9 @@ impl Forest {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        // Bin 0 is the impostors, then three per shape. Two draws per bin: solid, then leaves.
+        // The rings of impostors come first, then three bins per shape. Two draws per bin: solid, then leaves.
         let mut shapes = Vec::new();
-        let mut args = vec![DrawArgs { index_count: 6, ..Default::default() }, DrawArgs::default()];
+        let mut args = [DrawArgs { index_count: 6, ..Default::default() }, DrawArgs::default()].repeat(FAR_RINGS);
         let mut subjects = Vec::new();
         for species in &flora.species {
             for v in &species.variants {
@@ -285,8 +285,11 @@ impl Forest {
         let cull = Cull::new(gpu);
         let module = gpu.shader_parts("forest", &[shadow::WGSL, COMMON, DRAW]);
         let layouts = |group_1| [Some(&globals.layout), group_1, Some(&draw_layout), Some(&texture_layout)];
-        let pipelines = Pipelines::new(device, &module, &layouts(Some(&shadow.layout)), false);
-        let casters = Pipelines::new(device, &module, &layouts(Some(&shadow.caster_layout)), true);
+        let (lit, shaded) = (layouts(Some(&shadow.layout)), layouts(Some(&shadow.caster_layout)));
+        let (pipelines, casters) = std::thread::scope(|threads| {
+            let casters = threads.spawn(|| Pipelines::new(device, &module, &shaded, true));
+            (Pipelines::new(device, &module, &lit, false), casters.join().expect("plant shadows could not be set up"))
+        });
         let view = |most| Viewpoint::new(device, &cull, &draw_layout, &stream, &shape_buffer, &bin_buffer, bins, most);
         let main = view(VISIBLE);
         let shadows = (0..shadow::MAX_LEVELS).map(|_| view(CASTING)).collect();
@@ -312,7 +315,6 @@ impl Forest {
             bin_step,
             texture_bytes,
             detail: 1.6,
-            warming: false,
         }
     }
 
@@ -332,6 +334,20 @@ impl Forest {
     /// Lights of luminous plants near the eye.
     pub fn glows(&self, eye: DVec3) -> Vec<Glow> {
         self.stream.glows(eye, 70.0)
+    }
+
+    /// Grow the one nearest cell of every layer right away, or take them out again.
+    pub fn sample(&mut self, gpu: &Gpu, eye: DVec3) {
+        self.stream.sample(&gpu.queue, eye);
+    }
+
+    pub fn clear(&mut self) {
+        self.stream.clear();
+    }
+
+    /// Plants and cells in memory.
+    pub fn loaded(&self) -> (usize, usize) {
+        self.stream.loaded()
     }
 
     /// Trunks near `pos`, to bump into.
@@ -389,55 +405,47 @@ impl Forest {
         self.draw_view(&self.shadows[cascade.index], &self.casters, pass);
     }
 
-    /// Meshes only, then far trees only: what `draw` does in one go, for timing.
-    pub fn draw_meshes(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
+    /// Some of what `draw` or `draw_shadow` does in one go, for timing: solid parts, leaves, far trees.
+    pub fn draw_part(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>, parts: Range<usize>) {
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
-        self.draw_parts(&self.main, &self.pipelines, pass, true, false);
+        self.draw_parts(&self.main, &self.pipelines, pass, parts);
     }
 
-    pub fn draw_far(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_bind_group(0, &globals.bind_group, &[]);
-        pass.set_bind_group(1, &shadow.bind_group, &[]);
-        self.draw_parts(&self.main, &self.pipelines, pass, false, true);
+    pub fn draw_shadow_part(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade, part: usize) {
+        self.draw_parts(&self.shadows[cascade.index], &self.casters, pass, part..part + 1);
     }
 
     fn draw_view(&self, v: &Viewpoint, p: &Pipelines, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_parts(v, p, pass, true, true);
+        self.draw_parts(v, p, pass, 0..3);
     }
 
-    fn draw_parts(&self, v: &Viewpoint, p: &Pipelines, pass: &mut wgpu::RenderPass<'_>, meshes: bool, far: bool) {
-        if v.pages.is_empty() && !self.warming {
+    fn draw_parts(&self, v: &Viewpoint, p: &Pipelines, pass: &mut wgpu::RenderPass<'_>, parts: Range<usize>) {
+        if v.pages.is_empty() {
             return;
         }
         pass.set_bind_group(3, &self.textures, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        if meshes {
-            // Solid parts first: trunks and rocks hide a lot of leaves.
-            for (kind, pipeline) in [&p.solid, &p.leaf].into_iter().enumerate() {
-                pass.set_pipeline(pipeline);
-                if self.warming {
-                    pass.set_bind_group(2, &v.draw, &[0]);
-                    pass.draw_indexed(0..3, 0, 0..1);
-                    continue;
-                }
-                for bin in 1..self.bins {
-                    let draw = bin as usize * 2 + kind;
+        // Solid parts first: trunks and rocks hide a lot of leaves.
+        for (kind, pipeline) in [&p.solid, &p.leaf].into_iter().enumerate().filter(|(k, _)| parts.contains(k)) {
+            pass.set_pipeline(pipeline);
+            // The most detailed meshes are the nearest.
+            for lod in 0..LODS {
+                for bin in (FAR_RINGS + lod..self.bins as usize).step_by(LODS) {
+                    let draw = bin * 2 + kind;
                     if self.args[draw].index_count > 0 {
-                        pass.set_bind_group(2, &v.draw, &[bin * self.bin_step]);
+                        pass.set_bind_group(2, &v.draw, &[bin as u32 * self.bin_step]);
                         pass.draw_indexed_indirect(&v.draws, (draw * size_of::<DrawArgs>()) as u64);
                     }
                 }
             }
         }
-        if far {
+        if parts.contains(&2) {
             pass.set_pipeline(&p.far);
-            pass.set_bind_group(2, &v.draw, &[0]);
-            if self.warming {
-                pass.draw(0..6, 0..1);
-            } else {
-                pass.draw_indirect(&v.draws, 0);
+            for ring in 0..FAR_RINGS {
+                pass.set_bind_group(2, &v.draw, &[ring as u32 * self.bin_step]);
+                pass.draw_indirect(&v.draws, (ring * 2 * size_of::<DrawArgs>()) as u64);
             }
         }
     }
@@ -490,7 +498,7 @@ impl Forest {
 
     /// Triangles in one plant of a bin.
     fn bin_triangles(&self, bin: usize) -> u64 {
-        if bin == 0 { 2 } else { (self.args[bin * 2].index_count + self.args[bin * 2 + 1].index_count) as u64 / 3 }
+        if bin < FAR_RINGS { 2 } else { (self.args[bin * 2].index_count + self.args[bin * 2 + 1].index_count) as u64 / 3 }
     }
 
     /// Read back what the last frame drew. Waits for the GPU.
@@ -499,9 +507,9 @@ impl Forest {
         let total = |counts: Vec<u32>| counts.iter().enumerate().map(|(i, n)| *n as u64 * self.bin_triangles(i)).sum();
         let shadow_triangles = self.shadows.iter().map(|v| total(self.counts(gpu, v))).collect();
         let (plants_loaded, cells_loaded) = self.stream.loaded();
-        let mut out = Stats { plants_loaded, cells_loaded, pages_used: self.stream.pages_used(), impostors_drawn: counts[0], shadow_triangles, ..Default::default() };
-        out.triangles = counts[0] as u64 * 2;
-        let mut bin = 1;
+        let mut out = Stats { plants_loaded, cells_loaded, pages_used: self.stream.pages_used(), impostors_drawn: counts[..FAR_RINGS].iter().sum(), shadow_triangles, ..Default::default() };
+        out.triangles = out.impostors_drawn as u64 * 2;
+        let mut bin = FAR_RINGS;
         for s in &self.flora.species {
             let mut by_lod = [0; LODS];
             for _ in &s.variants {
@@ -722,12 +730,18 @@ impl Pipelines {
                 cache: None,
             })
         };
-        Self {
-            // Both sides of a trunk cast the same shadow, so solid parts need no fragment shader there.
-            solid: make("trunks", "vs", (!casts).then_some("fs_solid"), &[Some(VERTEX)], Some(wgpu::Face::Back)),
-            leaf: make("leaves", "vs", Some(if casts { "fs_leaf_depth" } else { "fs_leaf" }), &[Some(VERTEX)], None),
-            far: make("far trees", "vs_far", Some(if casts { "fs_far_depth" } else { "fs_far" }), &[], None),
-        }
+        // The driver takes a good while over each, so side by side.
+        let far = || make("far trees", "vs_far", Some(if casts { "fs_far_depth" } else { "fs_far" }), &[], None);
+        let leaf = || make("leaves", "vs", Some(if casts { "fs_leaf_depth" } else { "fs_leaf" }), &[Some(VERTEX)], None);
+        std::thread::scope(|threads| {
+            let (far, leaf) = (threads.spawn(far), threads.spawn(leaf));
+            Self {
+                // Both sides of a trunk cast the same shadow, so solid parts need no fragment shader there.
+                solid: make("trunks", "vs", (!casts).then_some("fs_solid"), &[Some(VERTEX)], Some(wgpu::Face::Back)),
+                leaf: leaf.join().expect("the leaves could not be set up"),
+                far: far.join().expect("the far trees could not be set up"),
+            }
+        })
     }
 }
 
@@ -792,9 +806,7 @@ impl Viewpoint {
         stream.visible_pages(eye, &uniform.planes, &mut self.pages);
         uniform.chunks = self.pages.len() as u32;
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        // One empty page rather than none, so the first plants to come into view find warm pipelines.
-        let pages: &[[u32; 2]] = if self.pages.is_empty() { &[[0; 2]] } else { &self.pages };
-        gpu.queue.write_buffer(&self.chunks, 0, bytemuck::cast_slice(pages));
+        gpu.queue.write_buffer(&self.chunks, 0, bytemuck::cast_slice(&self.pages));
         gpu.queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(args));
         encoder.clear_buffer(&self.counts, 0, None);
     }
@@ -803,10 +815,10 @@ impl Viewpoint {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("forest cull"), timestamp_writes: None });
         pass.set_bind_group(1, &self.cull, &[]);
         pass.set_pipeline(&cull.count);
-        pass.dispatch_workgroups(self.pages.len().max(1) as u32, 1, 1);
+        pass.dispatch_workgroups(self.pages.len() as u32, 1, 1);
         pass.set_pipeline(&cull.offsets);
         pass.dispatch_workgroups(1, 1, 1);
         pass.set_pipeline(&cull.list);
-        pass.dispatch_workgroups(self.pages.len().max(1) as u32, 1, 1);
+        pass.dispatch_workgroups(self.pages.len() as u32, 1, 1);
     }
 }

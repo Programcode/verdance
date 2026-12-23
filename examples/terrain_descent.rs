@@ -19,7 +19,7 @@ fn main() {
     let (from, to) = (number(1, 60.0), number(2, 104.0));
     let faster = number(3, 1.0);
     let seconds = to - from;
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = verdance::gpu::instance();
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
     let size = (1920, 1080);

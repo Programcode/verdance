@@ -6,6 +6,15 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const GLOBALS: &str = include_str!("shaders/globals.wgsl");
 pub const ATMOSPHERE: &str = include_str!("shaders/atmosphere.wgsl");
 
+/// Where every graphics device comes from.
+pub fn instance() -> wgpu::Instance {
+    let mut about = wgpu::InstanceDescriptor::new_without_display_handle();
+    // Draw arguments written on the graphics card would each be checked by a compute pass first.
+    // Only our own culling writes them, and there are hundreds in a frame.
+    about.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+    wgpu::Instance::new(about)
+}
+
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,

@@ -18,7 +18,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (folder, size, spots) = (&args[0], args[1].split_once('x').expect("WIDTHxHEIGHT"), &args[2..]);
     let size = (size.0.parse().unwrap(), size.1.parse().unwrap());
-    let gpu = Gpu::new(&wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None);
+    let gpu = Gpu::new(&verdance::gpu::instance(), None);
     let planet = Arc::new(Planet::new(1));
     let mut renderer = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
     renderer.bare = std::env::var_os("BARE").is_some();

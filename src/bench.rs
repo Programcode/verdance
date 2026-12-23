@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::capture::{FORMAT, Readback, save, settle};
 use crate::gpu::Gpu;
 use crate::planet::Planet;
+use crate::quality::{Governor, Quality};
 use crate::renderer::{Probe, Renderer};
 use crate::trip::{self, Trip};
 use crate::view::View;
@@ -19,6 +20,8 @@ bench
   --size 1280x800        picture size, may be repeated. Default 1280x800 and 1440x900
   --shot NAME            a named camera position, `descending`, `flying` or `walking`, may be repeated
   --frames 150           timed frames per shot
+  --cold SHOT            only this shot, every frame part by part, then the parts of its longest frames
+  --steady MINUTES       keep walking to and fro as in play, lowering the resolution when late
   --out FILE             where the numbers go, bench.json by default
   --pictures DIR         also save the last live frame of each shot";
 
@@ -84,6 +87,16 @@ struct Report {
     teraflops: f64,
     start: Start,
     shots: Vec<Shot>,
+    /// Every half minute of `--steady`.
+    endurance: Vec<Stretch>,
+}
+
+#[derive(Serialize)]
+struct Stretch {
+    minute: f64,
+    frame_ms: Spread,
+    longest_ms: f64,
+    drawn: (u32, u32),
 }
 
 /// Seconds from nothing to the first picture.
@@ -107,6 +120,8 @@ pub fn run(args: &[String]) {
     let mut frames = 150usize;
     let mut out = PathBuf::from("bench.json");
     let mut pictures: Option<PathBuf> = None;
+    let mut steady = 0.0f64;
+    let mut cold: Option<String> = None;
     let mut args = args.iter();
     while let Some(a) = args.next() {
         let value = args.next().unwrap_or_else(|| fail(&format!("{a} needs a value")));
@@ -119,6 +134,8 @@ pub fn run(args: &[String]) {
             ),
             "--shot" => names.push(value.clone()),
             "--frames" => frames = value.parse().unwrap_or_else(|_| fail("--frames takes a number")),
+            "--cold" => cold = Some(value.clone()),
+            "--steady" => steady = value.parse().unwrap_or_else(|_| fail("--steady takes minutes")),
             "--out" => out = value.into(),
             "--pictures" => pictures = Some(value.into()),
             other => fail(&format!("unknown option {other}")),
@@ -126,6 +143,10 @@ pub fn run(args: &[String]) {
     }
     if sizes.is_empty() {
         sizes = vec![(1280, 800), (1440, 900)];
+    }
+    if let Some(name) = &cold {
+        names = vec![name.clone()];
+        sizes.truncate(1);
     }
     if names.is_empty() {
         names = trip::SHOTS.iter().map(|s| s.to_string()).chain(STRETCHES.map(|s| s.0.to_string())).collect();
@@ -143,7 +164,7 @@ pub fn run(args: &[String]) {
 
     let mut clock = Instant::now();
     let mut lap = || std::mem::replace(&mut clock, Instant::now()).elapsed().as_secs_f64();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = crate::gpu::instance();
     let gpu = Gpu::new(&instance, None);
     let graphics_s = lap();
     let planet = Arc::new(Planet::new(1));
@@ -166,6 +187,9 @@ pub fn run(args: &[String]) {
     );
     let teraflops = strength(&gpu);
     println!("Raw speed of this graphics card: {teraflops:.2} teraflops");
+    if cold.is_some() {
+        return dissect(&gpu, &mut renderer, &trip, &target, wanted[0].1, frames);
+    }
     println!("{:>9} {:>9}  {:>8} {:>8} {:>16} {:>8} {:>8}  passes alone, ms", "size", "shot", "frame", "slow 1%", "longest", "cpu", "gpu sum");
 
     let mut shots = Vec::new();
@@ -195,6 +219,10 @@ pub fn run(args: &[String]) {
             shots.push(shot);
         }
     }
+    let mut endurance = Vec::new();
+    if steady > 0.0 {
+        endurance = endure(&gpu, &mut renderer, &trip, steady);
+    }
     let info = gpu.adapter.get_info();
     let report = Report {
         adapter: info.name,
@@ -204,6 +232,7 @@ pub fn run(args: &[String]) {
         teraflops,
         start,
         shots,
+        endurance,
     };
     std::fs::write(&out, serde_json::to_string_pretty(&report).unwrap()).expect("could not write the numbers");
 }
@@ -312,6 +341,85 @@ fn gather(times: &[(String, f64)]) -> Vec<Part> {
             Part { name: name.to_string(), ms: Spread::of(sums.into_values().collect()), share }
         })
         .collect()
+}
+
+/// Fly a stretch nothing has been drawn of before, timing every part of every frame, and name what
+/// the longest ones were made of.
+fn dissect(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, target: &Readback, from: f64, frames: usize) {
+    let output = target.view();
+    let mut all = Vec::new();
+    for i in 0..frames {
+        let at = from + i as f64 * STEP;
+        renderer.probe = Some(Probe::default());
+        renderer.lander.pose = trip.lander(at);
+        let start = Instant::now();
+        renderer.render(gpu, &trip.view(at), &output);
+        wait(gpu, None);
+        let whole = start.elapsed().as_secs_f64() * 1e3;
+        let probe = renderer.probe.take().unwrap();
+        let (tiles, uploaded) = (renderer.terrain.stats.tiles_drawn, renderer.terrain.stats.upload_bytes);
+        all.push((whole, at, probe, tiles, uploaded, renderer.forest.loaded()));
+    }
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by(|a, b| all[*b].0.total_cmp(&all[*a].0));
+    println!("typical frame, part by part: {:.0} ms", all[order[all.len() / 2]].0);
+    for i in order.into_iter().take(6) {
+        let (whole, at, probe, tiles, uploaded, (plants, cells)) = &all[i];
+        let list = |parts: Vec<Part>| {
+            let mut parts: Vec<_> = parts.into_iter().map(|p| (p.name, p.ms.median)).collect();
+            parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+            parts.iter().take(6).map(|(n, ms)| format!("{n} {ms:.1}")).collect::<Vec<_>>().join(", ")
+        };
+        println!("{whole:.0} ms at {at:.2} s, {tiles} tiles drawn, {uploaded} bytes of ground, {plants} plants in {cells} cells");
+        println!("    graphics: {}", list(gather(&probe.gpu)));
+        println!("    processor: {}", list(gather(&probe.cpu)));
+    }
+}
+
+/// Walk to and fro without pause. Heat takes minutes to build up in a laptop without a fan.
+fn endure(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, minutes: f64) -> Vec<Stretch> {
+    const FROM: f64 = 139.5;
+    const SPAN: f64 = 24.0;
+    let mut governor = Governor::new(&Quality::chosen(gpu));
+    let output = Readback::new(gpu, renderer.output_size()).view();
+    settle(gpu, renderer, &trip.view(FROM));
+    println!("{:>7} {:>8} {:>8} {:>8}  drawn at", "minute", "frame", "slow 1%", "longest");
+    let (start, mut last, mut noted) = (Instant::now(), Instant::now(), Instant::now());
+    let (mut out, mut ms, mut before, mut clock) = (Vec::new(), Vec::new(), None, 0.0f64);
+    while start.elapsed().as_secs_f64() < minutes * 60.0 {
+        let along = clock % (SPAN * 2.0);
+        let at = FROM + if along < SPAN { along } else { SPAN * 2.0 - along };
+        // The camera goes back and forth, the wind and the sun only forward.
+        let view = View { time: FROM + clock, ..trip.view(at) };
+        renderer.lander.pose = trip.lander(at);
+        let sent = renderer.render(gpu, &view, &output);
+        if let Some(b) = before.replace(sent) {
+            wait(gpu, Some(b));
+        }
+        let took = last.elapsed().as_secs_f64();
+        last = Instant::now();
+        clock += took.min(0.1);
+        ms.push(took * 1e3);
+        if governor.frame(took as f32) {
+            renderer.set_scale(gpu, governor.scale);
+        }
+        if noted.elapsed().as_secs_f64() > 30.0 {
+            noted = Instant::now();
+            let ms = std::mem::take(&mut ms);
+            let s = Stretch {
+                minute: start.elapsed().as_secs_f64() / 60.0,
+                longest_ms: ms.iter().copied().fold(0.0, f64::max),
+                frame_ms: Spread::of(ms),
+                drawn: renderer.targets.size,
+            };
+            println!(
+                "{:>7.1} {:>8.1} {:>8.1} {:>8.0}  {}x{}",
+                s.minute, s.frame_ms.median, s.frame_ms.worst_1_percent, s.longest_ms, s.drawn.0, s.drawn.1
+            );
+            out.push(s);
+        }
+    }
+    out
 }
 
 /// How fast the card multiplies and adds, so numbers from one machine can be scaled to another.

@@ -52,7 +52,7 @@ fn main() {
         }
     }
     std::fs::create_dir_all(&out).unwrap();
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = verdance::gpu::instance();
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
     let start = std::time::Instant::now();

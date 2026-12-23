@@ -15,7 +15,7 @@ struct Out { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) see
 @fragment fn fs(o: Out) -> @location(0) vec4u { return o.seen; }";
 
 fn main() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = verdance::gpu::instance();
     let gpu = Gpu::new(&instance, None);
     let device = &gpu.device;
     println!("missing: {:?}", wgpu::DownlevelFlags::all() - gpu.adapter.get_downlevel_capabilities().flags);

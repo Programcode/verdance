@@ -80,12 +80,11 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
 /// that is already there, not even with a full store.
 #[test]
 fn climbing_away_keeps_the_ground() {
-    let gpu = Gpu::new(&wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None);
+    let gpu = Gpu::new(&crate::gpu::instance(), None);
     let planet = Arc::new(Planet::new(1));
     let globals = Globals::new(&gpu, &planet);
-    let targets = crate::renderer::Targets::new(&gpu, (16, 16));
-    let clouds = crate::clouds::Clouds::new(&gpu, &globals, &targets, planet.site());
-    let shadow = Shadow::new(&gpu, &crate::quality::Quality::LAPTOP, &clouds.shade);
+    let shade = crate::clouds::CloudShade::new(&gpu);
+    let shadow = Shadow::new(&gpu, &crate::quality::Quality::LAPTOP, &shade);
     let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
     let site = *planet.site();
     let at = |dir: DVec3, height: f64, time: f64| View {

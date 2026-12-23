@@ -79,7 +79,11 @@ fn mirror(pos: vec3f, dir: vec3f, noise: f32) -> Mirror {
     var reach = max(length(pos) * 0.03, 0.15);
     var p = pos + dir * reach * (0.3 + 0.7 * noise);
     var before = pos;
-    for (var i = 0; i < 28; i++) {
+    // Laptops take fewer, longer steps.
+    let quick = shadow.params.y < 10.0;
+    let steps = select(28, 18, quick);
+    let growth = select(1.3, 1.5, quick);
+    for (var i = 0; i < steps; i++) {
         let clip = frame.view_proj * vec4f(p, 1.0);
         if clip.w <= 0.05 {
             break;
@@ -108,7 +112,7 @@ fn mirror(pos: vec3f, dir: vec3f, noise: f32) -> Mirror {
             }
         }
         before = p;
-        reach *= 1.3;
+        reach *= growth;
         p += dir * reach;
     }
     return Mirror(vec3f(0.0), 0.0);

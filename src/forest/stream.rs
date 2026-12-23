@@ -161,6 +161,23 @@ impl Stream {
         ready
     }
 
+    /// Grow the one nearest cell of every layer right away.
+    pub fn sample(&mut self, queue: &wgpu::Queue, eye: DVec3) {
+        for (i, layer) in LAYERS.iter().enumerate() {
+            let mut near = Vec::new();
+            self.placement.cells_near(&self.planet, i, eye, square_size(layer.cell), &mut near);
+            if let Some((id, _)) = near.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)) {
+                let patch = self.placement.grow(&self.planet, id);
+                self.take_in(queue, patch, f64::MIN);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        let all: Vec<_> = self.cells.keys().copied().collect();
+        all.into_iter().for_each(|id| self.drop_cell(id));
+    }
+
     fn refresh_wanted(&mut self, eye: DVec3) {
         let mut changed = false;
         for (i, w) in self.wanted.iter_mut().enumerate() {

@@ -6,7 +6,7 @@ use std::time::Instant;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
 
-use crate::clouds::Clouds;
+use crate::clouds::{CloudShade, Clouds};
 use crate::forest::Forest;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
 use crate::lander::Lander;
@@ -135,16 +135,29 @@ impl Renderer {
         let quality = Quality::chosen(gpu);
         let globals = Globals::new(gpu, &planet);
         let targets = Targets::new(gpu, quality.drawn_size(size));
-        let clouds = Clouds::new(gpu, &globals, &targets, planet.site());
-        let shadow = Shadow::new(gpu, &quality, &clouds.shade);
-        let terrain = Terrain::new(gpu, &globals, &shadow, planet.clone());
-        let lander = Lander::new(gpu, &globals, &shadow);
-        let forest = Forest::new(gpu, &globals, &shadow, planet.clone());
-        let water = Water::new(gpu, &globals, &targets, &shadow, &terrain);
-        let sky = Sky::new(gpu, &globals, &targets, &shadow);
-        let life = Life::new(gpu, &globals, &shadow, &planet);
-        let light = Light::new(gpu, &globals, &targets, &shadow, quality);
-        let post = Post::new(gpu, &globals, &targets, size, output);
+        let shade = CloudShade::new(gpu);
+        let shadow = Shadow::new(gpu, &quality, &shade);
+        let (g, t, s) = (&globals, &targets, &shadow);
+        // Most of the wait is for the graphics driver to translate shaders, one thread each.
+        let (clouds, terrain, lander, forest, sky, life, light, post) = std::thread::scope(|threads| {
+            let clouds = threads.spawn(|| timed("clouds", || Clouds::new(gpu, g, t, shade, planet.site())));
+            let terrain = threads.spawn(|| timed("terrain", || {
+                let terrain = Terrain::new(gpu, g, s, planet.clone());
+                let water = Water::new(gpu, g, t, s, &terrain);
+                (terrain, water)
+            }));
+            let lander = threads.spawn(|| timed("lander", || Lander::new(gpu, g, s)));
+            let forest = threads.spawn(|| timed("forest", || Forest::new(gpu, g, s, planet.clone())));
+            let sky = threads.spawn(|| timed("sky", || Sky::new(gpu, g, t, s)));
+            let life = threads.spawn(|| timed("life", || Life::new(gpu, g, s, &planet)));
+            let light = threads.spawn(|| timed("light", || Light::new(gpu, g, t, s, quality)));
+            let post = threads.spawn(|| timed("post", || Post::new(gpu, g, t, size, output)));
+            macro_rules! join {
+                ($($part:ident),*) => { ($($part.join().expect("a part of the scene could not be made")),*) };
+            }
+            join!(clouds, terrain, lander, forest, sky, life, light, post)
+        });
+        let (terrain, water) = terrain;
         let mut new = Self {
             lander,
             bare: false,
@@ -165,11 +178,12 @@ impl Renderer {
             previous: None,
             probe: None,
         };
-        new.warm_up(gpu, output);
+        timed("first use", || new.warm_up(gpu, output));
         new
     }
 
-    /// Draw one frame from the landing spot into nothing, because that uses everything there is.
+    /// Draw a frame from the landing spot into nothing, among a few trees, because that uses
+    /// everything there is.
     /// Graphics drivers finish a pipeline or make room for a texture when it is first used, and
     /// that would otherwise stall the way down.
     fn warm_up(&mut self, gpu: &Gpu, output: wgpu::TextureFormat) {
@@ -184,9 +198,9 @@ impl Renderer {
         };
         let nowhere = gpu.target("warm up", self.output_size, output);
         let bare = std::mem::replace(&mut self.bare, true);
-        self.forest.warming = true;
+        self.forest.sample(gpu, eye);
         self.render(gpu, &view, &nowhere);
-        self.forest.warming = false;
+        self.forest.clear();
         self.bare = bare;
         self.previous = None;
         self.post.cut = true;
@@ -200,6 +214,10 @@ impl Renderer {
         }
         self.output_size = size;
         self.make_targets(gpu);
+    }
+
+    pub fn output_size(&self) -> (u32, u32) {
+        self.output_size
     }
 
     /// Draw the scene at this share of the output's size, and let the temporal filter make up the rest.
@@ -243,8 +261,12 @@ impl Renderer {
     pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) -> wgpu::SubmissionIndex {
         let mut probe = self.probe.take();
         Probe::cpu(&mut probe, "between frames");
-        self.stream(gpu, view);
-        Probe::cpu(&mut probe, "stream");
+        self.terrain.update(gpu, view, self.targets.size);
+        Probe::cpu(&mut probe, "stream ground");
+        if !self.bare {
+            self.forest.stream(gpu, view);
+        }
+        Probe::cpu(&mut probe, "stream plants");
         self.update_globals(gpu, view);
         let up = view.eye.normalize();
         let ground = view.eye.length() - PLANET_RADIUS - self.planet.height(up, 0.0).max(0.0);
@@ -266,22 +288,32 @@ impl Renderer {
         self.forest.cull_shadows(gpu, g, &cascades, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "plant culling");
         for cascade in &cascades {
-            let mut pass = self.shadow.begin(g, &mut encoder, cascade);
+            let mut pass = self.shadow.begin(g, &mut encoder, cascade, true);
             self.terrain.draw_shadow(&mut pass, cascade);
             self.lander.draw_shadow(&mut pass, cascade);
-            self.forest.draw_shadow(&mut pass, cascade);
-            drop(pass);
-            Probe::gpu(&mut probe, gpu, &mut encoder, &format!("shadow {:.0} m", cascade.radius));
+            if probe.is_some() {
+                drop(pass);
+                Probe::gpu(&mut probe, gpu, &mut encoder, &format!("ground shadow {:.0} m", cascade.radius));
+                for part in 0..3 {
+                    let mut pass = self.shadow.begin(g, &mut encoder, cascade, false);
+                    self.forest.draw_shadow_part(&mut pass, cascade, part);
+                    drop(pass);
+                    let name = ["trunk", "leaf", "far tree"][part];
+                    Probe::gpu(&mut probe, gpu, &mut encoder, &format!("{name} shadow {:.0} m", cascade.radius));
+                }
+            } else {
+                self.forest.draw_shadow(&mut pass, cascade);
+            }
         }
         {
             let mut pass = opaque_pass(&mut encoder, t, true);
             if probe.is_some() {
                 // Nearer and further plants are told apart, at the price of an extra pass.
-                self.forest.draw_meshes(g, &self.shadow, &mut pass);
+                self.forest.draw_part(g, &self.shadow, &mut pass, 0..2);
                 drop(pass);
                 Probe::gpu(&mut probe, gpu, &mut encoder, "near plants");
                 pass = opaque_pass(&mut encoder, t, false);
-                self.forest.draw_far(g, &self.shadow, &mut pass);
+                self.forest.draw_part(g, &self.shadow, &mut pass, 2..3);
                 drop(pass);
                 Probe::gpu(&mut probe, gpu, &mut encoder, "far plants");
                 pass = opaque_pass(&mut encoder, t, false);
@@ -427,6 +459,16 @@ fn opaque_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, t: &Targets, clear: bo
         }),
         ..Default::default()
     })
+}
+
+/// Say how long a part of the start took.
+fn timed<T>(name: &str, make: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let made = make();
+    if start.elapsed().as_secs_f32() > 0.5 {
+        eprintln!("  {name} {:.1} s", start.elapsed().as_secs_f32());
+    }
+    made
 }
 
 /// Reversed depth with no far plane: 1 at `NEAR`, 0 at infinity.

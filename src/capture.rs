@@ -194,7 +194,7 @@ fn fail(message: &str) -> ! {
 pub fn run(args: &[String]) {
     let o = parse(args);
     std::fs::create_dir_all(&o.out).expect("could not create the output folder");
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = crate::gpu::instance();
     let gpu = Gpu::new(&instance, None);
     let start = Instant::now();
     let planet = Arc::new(Planet::new(1));

@@ -292,7 +292,7 @@ impl ApplicationHandler for App {
             return;
         }
         let window = Arc::new(events.create_window(Window::default_attributes().with_title("Verdance")).unwrap());
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = crate::gpu::instance();
         let surface = instance.create_surface(window.clone()).unwrap();
         let gpu = Arc::new(Gpu::new(&instance, Some(&surface)));
         let size = window.inner_size();
