@@ -9,6 +9,7 @@ use glam::{DVec3, Vec3, Vec4};
 
 use super::place::{CellId, Instance, LAYERS, Patch, Placement, square_size};
 use crate::planet::Planet;
+use crate::shadow::Glow;
 use crate::view::View;
 
 /// Plants per page, which is also what one culling workgroup looks at.
@@ -41,6 +42,7 @@ struct Loaded {
     origin: DVec3,
     radius: f64,
     pages: Vec<Page>,
+    glows: Vec<Glow>,
     born: f64,
 }
 
@@ -218,7 +220,7 @@ impl Stream {
             });
             pages.push(Page { center: (lo + hi) * 0.5, radius: (hi - lo).length() * 0.5 + tallest, count: plants.len() as u32, id });
         }
-        self.cells.insert(patch.id, Entry::Here(Loaded { slot, origin: patch.origin, radius: patch.radius, pages, born: time }));
+        self.cells.insert(patch.id, Entry::Here(Loaded { slot, origin: patch.origin, radius: patch.radius, pages, glows: patch.glows, born: time }));
     }
 
     /// Tell the GPU where every cell is relative to the eye this frame.
@@ -252,6 +254,15 @@ impl Stream {
             }
         }
         out.truncate(PAGES);
+    }
+
+    /// Lights of luminous plants within `range` metres.
+    pub fn glows(&self, eye: DVec3, range: f64) -> Vec<Glow> {
+        let near = self.cells.values().filter_map(|e| match e {
+            Entry::Here(c) if !c.glows.is_empty() && c.origin.distance(eye) < c.radius + range => Some(&c.glows),
+            _ => None,
+        });
+        near.flatten().filter(|g| g.pos.distance(eye) < range).copied().collect()
     }
 
     /// Plants loaded, and cells loaded.

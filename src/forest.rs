@@ -19,7 +19,7 @@ use crate::flora::{Flora, Kind, TextureArray, Vertex};
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
-use crate::shadow::{self, Cascade, Shadow};
+use crate::shadow::{self, Cascade, Glow, Shadow};
 use crate::view::View;
 use place::kind_range;
 pub use place::{Placement, Trunk, plants};
@@ -191,7 +191,7 @@ impl Forest {
                     reach,
                     bin: args.len() as u32 / 2,
                     impostor: if tree { subjects.len() as i32 } else { -1 },
-                    dithers: tree as u32,
+                    dithers: (tree || matches!(species.kind, Kind::Giant | Kind::Beacon)) as u32,
                     pad: 0,
                 });
                 for l in &lods {
@@ -303,6 +303,11 @@ impl Forest {
     /// Ask for the plants this view needs. True once nothing is left to load.
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
         self.stream.update(&gpu.queue, view)
+    }
+
+    /// Lights of luminous plants near the eye.
+    pub fn glows(&self, eye: DVec3) -> Vec<Glow> {
+        self.stream.glows(eye, 70.0)
     }
 
     /// Trunks near `pos`, to bump into.

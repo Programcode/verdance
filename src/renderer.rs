@@ -158,6 +158,7 @@ impl Renderer {
         self.update_globals(gpu, view);
         let up = view.eye.normalize();
         let ground = view.eye.length() - PLANET_RADIUS - self.planet.height(up, 0.0).max(0.0);
+        self.shadow.glows = self.forest.glows(view.eye);
         let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0));
         self.light.update(gpu, &self.globals, &self.planet);
         self.lander.update(gpu, view);

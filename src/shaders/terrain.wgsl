@@ -49,9 +49,9 @@ const ROOTS: i32 = 8;
 // How much closer things stand out: metres from lowest to highest point of each material.
 var<private> thickness: array<f32, 9> = array(0.30, 0.07, 0.07, 0.045, 0.11, 0.10, 0.02, 0.0, 0.20);
 
-// Where drawn trees give way to painted forest.
-const CANOPY_NEAR: f32 = 700.0;
-const CANOPY_FAR: f32 = 1600.0;
+// Where drawn trees give way to painted forest. The forest thins its trees out from 5600 to 9000 m.
+const CANOPY_NEAR: f32 = 4800.0;
+const CANOPY_FAR: f32 = 8200.0;
 
 // Position in the face's own frame: metres along u, along v, and above sea level.
 struct Spot {

@@ -18,6 +18,8 @@ struct Bin { first: u32, pad_a: u32, pad_b: u32, pad_c: u32 };
 
 const MOSS_LAYER: u32 = 3u;
 const MOSS_SCALE: f32 = 2.6;
+// Radiance of a white leaf that glows fully.
+const GLOW: f32 = 2.0;
 const TAU: f32 = 6.2831853;
 // Impostor views per side of an atlas page.
 const VIEWS: f32 = 8.0;
@@ -145,12 +147,16 @@ fn vs(v: Vertex, @builtin(instance_index) instance: u32) -> Out {
     out.uv = v.uv;
     let leaf = f32(v.wind.w >= 6u);
     out.color = vec4f(v.color.rgb * 2.0 * mix(vec3f(1.0), s.tint, 0.35 + 0.65 * leaf), v.color.a);
-    out.sky = s.sky;
+    // Close by, `sky_open` knows the crowns above leaf by leaf. Further out these averages take over.
+    let far = smoothstep(30.0, 110.0, length(s.base));
+    let deep = select(1.0, depth_in_forest(v.pos.y / s.shape.height), s.shape.impostor >= 0);
+    out.sky = mix(max(s.sky, 0.55), s.sky * deep, far);
     out.layer = v.wind.w;
     out.fade = s.fade;
     return out;
 }
 
+// Changes every frame, so gathering frames turns the speckle into a smooth fade.
 fn screen_noise(p: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))
         + f32(frame.frame_index % 64u) * 0.618034);
@@ -161,6 +167,11 @@ fn faded(fade: u32, p: vec2f) -> bool {
     let t = f32(fade >> 1u) / 511.0;
     let n = screen_noise(floor(p));
     return select(n >= t, n < t, (fade & 1u) == 1u);
+}
+
+// Low between the crowns the forest closes around a tree. `y` is the height within it, 0 to 1.
+fn depth_in_forest(y: f32) -> f32 {
+    return mix(0.3, 1.0, smoothstep(0.3, 0.85, y));
 }
 
 struct Surface {
@@ -175,7 +186,7 @@ struct Surface {
 };
 
 // Alpha is the share of the light that is ambient, which screen-space occlusion darkens.
-fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
+fn shade(s: Surface, pos: vec3f, sun_reaches: f32, pixel: vec2f) -> vec4f {
     let to_eye = -normalize(pos);
     let sun_dir = frame.sun_dir;
     let up = up_at(pos);
@@ -240,7 +251,7 @@ fn fs_solid(in: Out) -> @location(0) vec4f {
     detail = mix(detail, moss_detail, grown);
     let n = bumped(normalize(in.normal.xyz), in.pos, in.uv, detail.xy * 2.0 - 1.0);
     return shade(Surface(albedo * in.color.rgb, n, detail.z, 0.0, in.color.a, in.sky), in.pos,
-        shadow_at(in.pos, normalize(in.normal.xyz)) * cloud_shadow(in.pos));
+        shadow_at(in.pos, normalize(in.normal.xyz)) * cloud_shadow(in.pos), in.clip.xy);
 }
 
 @fragment
@@ -253,7 +264,9 @@ fn fs_leaf(in: Out) -> @location(0) vec4f {
     }
     // Leaves are too small for soft edges to show: one tap, a little towards the sun.
     let lit = shadow_fast(in.pos + frame.sun_dir * 0.12) * cloud_shadow(in.pos);
-    return shade(Surface(albedo.rgb * in.color.rgb, n, detail.z, 1.0 - detail.w, in.color.a, in.sky), in.pos, lit);
+    var out = shade(Surface(albedo.rgb * in.color.rgb, n, detail.z, 1.0 - detail.w, in.color.a, in.sky), in.pos, lit, in.clip.xy);
+    out += vec4f(albedo.rgb * in.color.rgb * max(in.normal.w, 0.0) * GLOW, 0.0);
+    return out;
 }
 
 // Depth only, for shadows.
@@ -282,6 +295,7 @@ struct FarOut {
     @location(9) @interpolate(flat) tint: vec4f,
     @location(10) @interpolate(flat) layer_fade: vec2u,
     @location(11) @interpolate(flat) reach: f32,
+    @location(12) up: f32,
 };
 
 // The upper half of all directions on a square, -1..1.
@@ -343,6 +357,7 @@ fn vs_far(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
     out.turn_z = s.turn[2];
     out.tint = vec4f(s.tint, s.sky);
     out.reach = reach;
+    out.up = (dot(pos - s.base, s.up) / s.scale) / s.shape.height;
     out.layer_fade = vec2u(u32(max(s.shape.impostor, 0)), s.fade);
     return out;
 }
@@ -393,8 +408,11 @@ fn fs_far(in: FarOut) -> @location(0) vec4f {
     let n = normalize(mat3x3f(in.turn_x, in.turn_y, in.turn_z) * local);
     // The card is flat, so ask for the shadow from the sunny side of the tree. Its own shape is in
     // the normals.
-    let lit = shadow_fast(in.pos + frame.sun_dir * in.reach) * cloud_shadow(in.pos);
-    return shade(Surface(albedo * in.tint.rgb, n, 0.75, detail.w, detail.z, in.tint.a), in.pos, lit);
+    // Shadow maps are too coarse out here for crown on crown, so height within the forest and
+    // taller neighbours stand in for it.
+    let deep = depth_in_forest(in.up) * in.tint.a;
+    let lit = shadow_fast(in.pos + frame.sun_dir * in.reach) * cloud_shadow(in.pos) * smoothstep(0.15, 0.95, deep);
+    return shade(Surface(albedo * in.tint.rgb, n, 0.75, detail.w, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit, in.clip.xy);
 }
 
 @fragment

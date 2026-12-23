@@ -19,6 +19,9 @@ const PLACES: &[(&str, f64, f64, f64, f64, f64)] = &[
     ("clearing", 0.0, 0.0, 1.7, 0.0, 4.0),
     ("edge", -4.0, 8.0, 1.7, 75.0, 8.0),
     ("floor", -70.0, 62.0, 1.7, 40.0, 3.0),
+    ("walk-a", -12.0, 25.0, 1.7, 6.0, 9.0),
+    ("walk-b", -9.0, 35.0, 1.7, -12.0, 8.0),
+    ("walk-c", 11.0, 18.0, 1.7, 118.0, 4.0),
     ("up", -70.0, 62.0, 1.7, -30.0, 52.0),
     ("shrubs", -72.0, 60.0, 0.9, 110.0, -12.0),
     ("canopy", -250.0, 60.0, 62.0, 0.0, -6.0),
@@ -62,7 +65,8 @@ fn main() {
     let to = site.landmark - site.landing;
     let onward = (to - up * to.dot(up)).normalize();
     let right = onward.cross(up);
-    let trip = Trip::through(&planet, &renderer.forest.placement);
+    let placement = renderer.forest.placement.clone();
+    let trip = Trip::through(&planet, &placement);
     if names.is_empty() {
         names = PLACES.iter().map(|p| p.0.to_string()).collect();
     }
@@ -74,7 +78,7 @@ fn main() {
             let (s, c) = turn.to_radians().sin_cos();
             let (ts, tc) = tilt.to_radians().sin_cos();
             let look = (onward * c + right * s) * tc + up * ts;
-            let sun_dir = (up * 0.62 + right * 0.7 + onward * 0.35).normalize().as_vec3();
+            let sun_dir = trip.view(120.0).sun_dir;
             View { eye, rotation: View::look_at(eye, eye + look, dir), fov_y: 0.9, sun_dir, time: 20.0 }
         } else {
             let seconds = name.strip_prefix('t').and_then(|t| t.parse().ok());
@@ -93,7 +97,7 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let loaded = start.elapsed();
-        let image = camera.draw(&gpu, &mut renderer, &view, 4);
+        let image = camera.draw(&gpu, &mut renderer, &view, 8);
         image.save(out.join(format!("{name}.png"))).unwrap();
         let stats = renderer.forest.stats(&gpu);
         println!(
