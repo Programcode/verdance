@@ -12,8 +12,8 @@ use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Shadow};
 
-const MOTES: u32 = 2600;
-const LEAVES: u32 = 14;
+const MOTES: u32 = 4000;
+const LEAVES: u32 = 45;
 const FIREFLIES: u32 = 170;
 
 #[repr(C)]

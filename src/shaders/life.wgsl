@@ -98,7 +98,8 @@ fn drift_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> D
     let b = hash3(i, 2.0);
     let t = frame.time;
     let up = frame.eye_up;
-    let box = select(16.0, 32.0, kind == 2u);
+    // Wide enough to reach the next sunbeam.
+    let box = 32.0;
     // Slow eddies on top of the breeze.
     let eddy = sin(t * (0.13 + 0.25 * b) + a * 40.0) * (0.35 + 0.5 * b.x);
     var fall = up * (0.04 * (b.y - 0.35)) * t;
@@ -140,11 +141,11 @@ fn drift_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> D
         p += x * s * 0.25;
     } else {
         // Mostly dust, now and then a downy seed.
-        size = select(0.0022 + 0.0026 * b.y, 0.0095, kind == 0u && b.z > 0.95);
+        size = select(0.0030 + 0.0035 * b.y, 0.0110, kind == 0u && b.z > 0.95);
         size = select(size, 0.007, kind == 2u);
         // Never thinner than a pixel; fade instead.
         let wide = max(size, 0.75 / max(scale, 1e-3));
-        alpha *= (size * size) / (wide * wide);
+        alpha *= select(size / wide, (size * size) / (wide * wide), kind == 2u);
         size = wide;
     }
     out.normal = cross(x, y);
