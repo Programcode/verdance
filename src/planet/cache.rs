@@ -3,6 +3,9 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
+/// Set once the planet has to be made rather than read back, so the window can say so.
+pub static SHAPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The code that shapes the grids. A change to any of it makes new grids, so a changed planet is never mixed with an old one.
 const CODE: &[&str] = &[
     include_str!("erosion.rs"),
@@ -45,6 +48,7 @@ pub fn keep(seed: u32, len: usize, make: impl FnOnce() -> Vec<f32>) -> Vec<f32> 
     }
     eprintln!("Shaping the planet. This happens once.");
     let started = std::time::Instant::now();
+    SHAPING.store(true, std::sync::atomic::Ordering::Relaxed);
     let data = make();
     assert_eq!(data.len(), len);
     eprintln!("  took {:.1} s", started.elapsed().as_secs_f32());

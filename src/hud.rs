@@ -36,6 +36,7 @@ pub struct Hud {
     bind_group: wgpu::BindGroup,
     font: FontRef<'static>,
     written: Option<(Hint, Device)>,
+    noted: Option<&'static str>,
     /// How long the current hint has been wanted.
     waited: f64,
     done: [u32; Hint::COUNT],
@@ -120,6 +121,7 @@ impl Hud {
             bind_group,
             font,
             written: None,
+            noted: None,
             waited: 0.0,
             done: [0; Hint::COUNT],
             last: None,
@@ -196,7 +198,32 @@ impl Hud {
 
     /// Draw one hint line into the texture: words, with the button in an outline.
     fn write(&self, gpu: &Gpu, hint: Hint, device: Device) {
-        let (before, button, after) = words(hint, device);
+        self.write_words(gpu, words(hint, device), device);
+    }
+
+    /// One plain line with no button, for while things load. None fades it out.
+    pub fn note(&mut self, gpu: &Gpu, text: Option<&'static str>, size: (u32, u32), dt: f64) {
+        if let Some(text) = text
+            && self.noted != Some(text)
+        {
+            self.noted = Some(text);
+            self.written = None;
+            self.write_words(gpu, ("", "", text), Device::Keyboard);
+        }
+        self.ring_alpha = 0.0;
+        self.hint_alpha += (if text.is_some() { 0.8 } else { 0.0 } - self.hint_alpha) * (1.0 - (-dt / 0.5).exp()) as f32;
+        let uniform = Uniform {
+            size: [size.0 as f32, size.1 as f32],
+            ring: [0.0; 2],
+            ring_alpha: 0.0,
+            fill: 0.0,
+            hint_alpha: self.hint_alpha,
+            scale: size.1 as f32 / 1080.0,
+        };
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+    }
+
+    fn write_words(&self, gpu: &Gpu, (before, button, after): (&str, &str, &str), device: Device) {
         let font = self.font.as_scaled(PxScale::from(34.0));
         let width = |s: &str| s.chars().map(|c| font.h_advance(font.glyph_id(c))).sum::<f32>();
         let pad = if button.is_empty() { 0.0 } else { 13.0 };

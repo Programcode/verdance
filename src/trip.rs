@@ -4,9 +4,10 @@
 //! number is always the same picture. Places are measured from the landing spot
 //! towards the landmark, so the trip follows the site if the planet changes.
 
-use glam::{DQuat, DVec2, DVec3, dvec2};
+use glam::{DQuat, DVec2, DVec3, Vec3, dvec2};
 
-use crate::forest::{Placement, Trunk};
+use crate::flora::Kind;
+use crate::forest::{Placement, Trunk, place};
 use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
@@ -41,7 +42,7 @@ const fn air(time: f64, back: f64, side: f64, height: f64) -> AirKey {
 const DOWN: [AirKey; 9] = [
     air(0.0, 900_000.0, -190_000.0, 560_000.0),
     air(12.0, 560_000.0, -100_000.0, 400_000.0),
-    air(28.0, 230_000.0, -42_000.0, 165_000.0),
+    air(26.0, 82_000.0, -16_000.0, 98_000.0),
     air(52.0, 40_000.0, -10_500.0, 21_000.0),
     air(68.0, 13_000.0, -5_600.0, 5_400.0),
     air(80.0, 4_200.0, -900.0, 1_150.0),
@@ -66,6 +67,8 @@ enum Subject {
     Ridge,
     /// The way the feet are going, or towards the ridge when still.
     Path,
+    /// The low sun, level with the ground.
+    Sun,
 }
 
 /// What the camera looks at and where that sits in the picture: 0 is the
@@ -87,22 +90,23 @@ const fn look(time: f64, subject: Subject, across: f64, rise: f64, fov: f64) -> 
 /// is what makes the place on the ground the place seen from space.
 const SIDE: f64 = -0.34;
 
-const LOOKS: [LookKey; 19] = [
+const LOOKS: [LookKey; 20] = [
     look(0.0, Subject::Ridge, SIDE * 0.5, -0.10, 0.80),
     look(9.0, Subject::Ridge, SIDE, 0.02, 0.62),
-    look(28.0, Subject::Ridge, SIDE * 0.6, 0.12, 0.44),
-    look(52.0, Subject::Ridge, SIDE, 0.22, 0.80),
+    look(26.0, Subject::Ridge, SIDE * 0.4, 0.16, 0.24),
+    look(45.0, Subject::Ridge, SIDE, 0.20, 0.78),
     look(80.0, Subject::Ridge, SIDE, 0.45, 0.95),
     look(94.0, Subject::Ridge, SIDE, 0.66, 1.08),
     look(101.0, Subject::Ridge, SIDE, 0.74, 1.12),
     look(107.0, Subject::Ridge, SIDE, 0.74, 1.12),
     look(112.0, Subject::Path, 0.0, -0.10, 1.0),
     look(123.0, Subject::Path, 0.0, -0.22, 1.0),
-    look(129.0, Subject::Ridge, SIDE * 0.4, 0.40, 1.12),
-    look(134.0, Subject::Ridge, SIDE * 0.4, 0.34, 1.12),
+    look(129.0, Subject::Ridge, SIDE * 0.3, 0.02, 1.22),
+    look(134.0, Subject::Ridge, SIDE * 0.3, -0.06, 1.22),
     look(139.0, Subject::Path, 0.0, -0.10, 1.0),
-    look(146.0, Subject::Path, 0.0, -0.20, 1.0),
-    look(153.0, Subject::Ridge, SIDE, 0.60, 1.05),
+    look(143.5, Subject::Sun, 0.5, 0.05, 1.0),
+    look(147.0, Subject::Sun, 0.42, 0.0, 1.0),
+    look(153.0, Subject::Ridge, SIDE, 0.50, 1.05),
     look(158.5, Subject::Path, 0.0, 0.02, 0.92),
     look(164.0, Subject::Path, 0.0, -0.04, 0.92),
     look(172.0, Subject::Ridge, SIDE, 0.70, 1.08),
@@ -169,6 +173,47 @@ impl Leg {
     }
 }
 
+/// A tree as something that hides what is behind it.
+#[derive(Clone, Copy)]
+struct Crown {
+    base: DVec3,
+    /// Lowest leaves and top, metres above sea level.
+    low: f64,
+    top: f64,
+    radius: f64,
+    /// Rock or fallen wood: hides everything down to the ground and can't be walked through.
+    solid: bool,
+}
+
+/// Trees and small trees within sight of a place.
+fn crowns(planet: &Planet, forest: &Placement, around: DVec3) -> Vec<Crown> {
+    let mut out = Vec::new();
+    for (layer, bare) in [(place::CANOPY, 0.45), (place::MID, 0.2), (place::SHRUB, 0.2)] {
+        let mut cells = Vec::new();
+        let range = if layer == place::SHRUB { 60.0 } else { 260.0 };
+        forest.cells_near(planet, layer, around, range, &mut cells);
+        for (id, _) in cells {
+            let patch = forest.grow(planet, id);
+            out.extend(patch.plants.iter().filter_map(|p| {
+                let base = patch.origin + Vec3::from(p.pos).as_dvec3();
+                let shape = &forest.plants[(p.shape_sky_random & 0xfff) as usize];
+                let scale = (p.yaw_scale >> 16) as f64 / 4096.0;
+                let (ground, height) = (base.length() - PLANET_RADIUS, shape.height as f64 * scale);
+                let solid = matches!(shape.kind, Kind::Boulder | Kind::Log | Kind::Giant);
+                let seen = height > if solid { 0.7 } else { 2.0 };
+                (seen && base.distance(around) < range).then(|| Crown {
+                    base,
+                    low: if solid { ground - 1.0 } else { ground + height * bare },
+                    top: ground + height,
+                    radius: shape.crown_radius as f64 * scale,
+                    solid,
+                })
+            }));
+        }
+    }
+    out
+}
+
 pub struct Trip<'a> {
     planet: &'a Planet,
     landing: DVec3,
@@ -182,6 +227,8 @@ pub struct Trip<'a> {
     legs: Vec<Leg>,
     /// Trunks around the landing: place and radius.
     trees: Vec<(DVec2, f64)>,
+    /// Everything tall enough to hide the summit: place, and what stands there.
+    crowns: Vec<(DVec2, Crown)>,
     sun: Sun,
     lander: (DVec3, DQuat),
     /// Extra height that keeps the flight clear of hills, ten a second.
@@ -190,17 +237,18 @@ pub struct Trip<'a> {
 
 impl<'a> Trip<'a> {
     pub fn new(planet: &'a Planet) -> Self {
-        Self::among(planet, &[])
+        Self::among(planet, &[], &[])
     }
 
     /// The trip through the forest as it grows, led round its trees.
     pub fn through(planet: &'a Planet, forest: &Placement) -> Self {
         let landing = surface_point(planet, planet.site().landing);
-        Self::among(planet, &forest.trunks_near(planet, landing, 90.0))
+        let crowns = crowns(planet, forest, landing);
+        Self::among(planet, &forest.trunks_near(planet, landing, 90.0), &crowns)
     }
 
     /// The trip with its walk led round these trees.
-    fn among(planet: &'a Planet, trees: &[Trunk]) -> Self {
+    fn among(planet: &'a Planet, trees: &[Trunk], crowns: &[Crown]) -> Self {
         let site = planet.site();
         let landing = site.landing;
         let onward = tangent(site.landmark, landing);
@@ -215,6 +263,7 @@ impl<'a> Trip<'a> {
             open: 1.0,
             legs: Vec::new(),
             trees: Vec::new(),
+            crowns: Vec::new(),
             sun: Sun::new(planet),
             lander: parked(&Ground { planet, drawn: None, trunks: &[] }, landing, onward),
             lift: Vec::new(),
@@ -223,6 +272,9 @@ impl<'a> Trip<'a> {
         let middle = landing * (PLANET_RADIUS + trip.base);
         trip.trees = (trees.iter())
             .map(|t| (dvec2((t.base - middle).dot(onward), (t.base - middle).dot(right)), t.radius as f64))
+            .collect();
+        trip.crowns = (crowns.iter())
+            .map(|c| (dvec2((c.base - middle).dot(onward), (c.base - middle).dot(right)), *c))
             .collect();
         trip.plan_walk();
         trip.plan_lift();
@@ -249,8 +301,8 @@ impl<'a> Trip<'a> {
             .sum()
     }
 
-    /// Door, then in under the trees with a view of the ridge, then over the
-    /// roughest easy ground nearby, then home.
+    /// Door, then in under the trees with a view of the ridge, then the river
+    /// bank in the low sun, then home.
     fn plan_walk(&mut self) {
         let door = dvec2(2.6, -1.6 * self.open);
         // Into the picture: a little to the open side of the summit.
@@ -261,22 +313,31 @@ impl<'a> Trip<'a> {
             s.forest as f64 * 1.5 - clear - (p.length() - 32.0).abs() / 25.0 + p.normalize().dot(into) * 1.2
                 - level(door, p)
                 - self.blocked(door, p, 1.6)
-                + self.framed(p) * 3.0
+                + self.framed(p) * 8.0
+                + self.summit_shows(p).min(0.9) * 8.0
+                + self.under_leaves(p) * 2.5
+                - self.crowded(p) * 3.0
         });
-        let rough = self.pick(|p, s| {
-            let near = |d: DVec2| self.planet.height(self.spot(p + d), 0.0) - s.height;
-            let bumps = [dvec2(2.0, 0.0), dvec2(-2.0, 0.0), dvec2(0.0, 2.0), dvec2(0.0, -2.0)]
-                .map(|d| near(d).abs().min(0.5))
-                .iter()
-                .sum::<f64>();
-            let turn = (p - trees).normalize_or_zero().dot(into);
-            bumps - (p.distance(trees) - 22.0).abs() / 5.0 - (p.length() - 25.0).abs() / 30.0 + turn * 3.0
+        // Then the water's edge, where the low sun comes across the river.
+        let sun = self.sun.at(140.0);
+        let sun = dvec2(sun.dot(self.onward), sun.dot(self.right)).normalize();
+        let shore = self.pick(|p, s| {
+            let edge = (1..=12)
+                .map(|i| i as f64)
+                .find(|far| {
+                    let s = self.planet.surface(self.spot(p + sun * *far), 0.0);
+                    s.water > s.height + 0.1
+                })
+                .map_or(-3.0, |far| 3.0 - (far - 5.0).abs() * 0.4);
+            edge + self.sun_shows(p, sun) * 4.0 - (s.height - self.base).abs() * 0.3
+                - (p.distance(trees) - 24.0).abs() / 8.0
+                + self.summit_shows(p) * 2.0
                 - level(trees, p)
                 - level(p, door)
                 - self.blocked(trees, p, -1.2)
                 - self.blocked(p, door, 1.5)
         });
-        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, rough, 146.5, -1.2), (rough, 150.5, door, 166.5, 1.5)];
+        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, shore, 146.5, -1.2), (shore, 150.5, door, 166.5, 1.5)];
         let mut before = 0.0;
         for (from, start, to, end, bend) in stops {
             let mut leg = Leg { start, end, from, to, bend, before, level: Vec::new() };
@@ -308,9 +369,60 @@ impl<'a> Trip<'a> {
     /// A large number if a walk between two places brushes a tree.
     fn blocked(&self, from: DVec2, to: DVec2, bend: f64) -> f64 {
         let leg = Leg { start: 0.0, end: 1.0, from, to, bend, before: 0.0, level: Vec::new() };
-        let near = |p: DVec2| self.trees.iter().map(|(t, r)| t.distance(p) - r).fold(f64::MAX, f64::min);
+        // Long things are about as wide as a third of their length.
+        let stones = self.crowns.iter().filter(|(_, c)| c.solid).map(|(at, c)| (*at, c.radius * 0.6));
+        let solid: Vec<_> = self.trees.iter().copied().chain(stones).filter(|(t, _)| t.length() < 70.0).collect();
+        let near = |p: DVec2| solid.iter().map(|(t, r)| t.distance(p) - r).fold(f64::MAX, f64::min);
         let worst = (0..=60).map(|i| near(leg.at(leg.length() * i as f64 / 60.0))).fold(f64::MAX, f64::min);
         if worst < 1.6 { 20.0 } else { 0.0 }
+    }
+
+    /// How much of the summit and the wall under it can be seen past the trees, 0 to 1.
+    fn summit_shows(&self, p: DVec2) -> f64 {
+        let dir = self.spot(p);
+        let eye = self.planet.height(dir, 0.0) + EYE;
+        let to = self.summit - dir * (PLANET_RADIUS + eye);
+        let rise = to.dot(dir) / (to - dir * to.dot(dir)).length();
+        let middle = dvec2(to.dot(self.onward), to.dot(self.right)).normalize();
+        let rays = [-0.10, -0.05, 0.0, 0.05, 0.10].iter().flat_map(|turn| [0.45, 0.65, 0.82, 0.98].map(|up| (*turn, up)));
+        let clear = rays.filter(|(turn, up)| {
+            let ray = DVec2::from_angle(*turn).rotate(middle);
+            !self.crowns.iter().any(|(at, c)| {
+                let d = *at - p;
+                let (along, aside) = (d.dot(ray), d.perp_dot(ray).abs());
+                // Fallen giants stand tallest at one end, which may be the near one.
+                let reach = if c.solid { (along - c.radius).max(1.0) } else { along };
+                let height = eye + reach * rise * up;
+                along > 1.0 && ((aside < c.radius * 0.75 && height > c.low && height < c.top) || (aside < 0.8 && height < c.low))
+            })
+        });
+        clear.count() as f64 / 20.0
+    }
+
+    /// How much of the way to the low sun is free of trees, 0 to 1.
+    fn sun_shows(&self, p: DVec2, sun: DVec2) -> f64 {
+        let eye = self.planet.height(self.spot(p), 0.0) + EYE;
+        let rays = (-3..=3).flat_map(|turn| [0.10, 0.18, 0.26].map(|rise| (turn as f64 * 0.05, rise)));
+        let clear = rays.filter(|(turn, rise)| {
+            let ray = DVec2::from_angle(*turn).rotate(sun);
+            !self.crowns.iter().any(|(at, c)| {
+                let d = *at - p;
+                let (along, aside) = (d.dot(ray), d.perp_dot(ray).abs());
+                along > 1.0 && aside < c.radius * 0.75 && eye + along * rise < c.top
+            })
+        });
+        clear.count() as f64 / 21.0
+    }
+
+    /// 1 with a trunk so close it fills the view, 0 with room to look.
+    fn crowded(&self, p: DVec2) -> f64 {
+        self.trees.iter().map(|(t, r)| smooth((6.5 - (t.distance(p) - r)) / 2.5)).fold(0.0, f64::max)
+    }
+
+    /// 1 with branches overhead, 0 in the open.
+    fn under_leaves(&self, p: DVec2) -> f64 {
+        let over = |(at, c): &(DVec2, Crown)| smooth((c.radius - at.distance(p)) / 3.0) * smooth((c.top - self.base - 15.0) / 10.0) * if c.solid { 0.0 } else { 1.0 };
+        self.crowns.iter().map(over).fold(0.0, f64::max)
     }
 
     /// How well trunks close by stand either side of the summit, 0 to 1.
@@ -319,10 +431,7 @@ impl<'a> Trip<'a> {
         for (tree, _) in &self.trees {
             let d = *tree - p;
             let (far, turn) = (d.length(), d.y.atan2(d.x));
-            if turn.abs() < 0.13 && far < 90.0 {
-                return -1.0;
-            }
-            let good = smooth((far - 3.0) / 3.0) * smooth((26.0 - far) / 12.0) * smooth((0.85 - turn.abs()) / 0.3);
+            let good = smooth((far - 4.5) / 3.0) * smooth((32.0 - far) / 14.0) * smooth((0.9 - turn.abs()) / 0.2) * smooth((turn.abs() - 0.12) / 0.1);
             if turn < 0.0 {
                 left = left.max(good);
             } else {
@@ -342,20 +451,19 @@ impl<'a> Trip<'a> {
 
     /// Best dry, walkable spot within reach of the landing.
     fn pick(&self, score: impl Fn(DVec2, &crate::planet::Surface) -> f64) -> DVec2 {
-        let mut best = (f64::MIN, dvec2(20.0, 0.0));
-        for i in 0..300 {
-            let far = 14.0 + 28.0 * (i as f64 / 300.0);
-            let turn = i as f64 * 2.399_963;
-            let p = dvec2(turn.cos(), turn.sin()) * far;
+        let judge = |p: DVec2| {
             let s = self.planet.surface(self.spot(p), 0.0);
             let wet = if s.water > s.height { 50.0 } else { 0.0 };
-            let climb = ((s.height - self.base).abs() / far - 0.25).max(0.0) * 8.0;
-            let v = score(p, &s) - wet - climb;
-            if v > best.0 {
-                best = (v, p);
-            }
-        }
-        best.1
+            let climb = ((s.height - self.base).abs() / p.length() - 0.25).max(0.0) * 8.0;
+            score(p, &s) - wet - climb
+        };
+        let spiral = |i: usize| DVec2::from_angle(i as f64 * 2.399_963);
+        let best_of = |spots: &mut dyn Iterator<Item = DVec2>| {
+            spots.map(|p| (judge(p), p)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+        };
+        // Look everywhere, then shuffle a few steps for the better view.
+        let rough = best_of(&mut (0..300).map(|i| spiral(i) * (14.0 + 28.0 * i as f64 / 300.0)));
+        best_of(&mut (0..100).map(|i| rough + spiral(i) * 0.4 * (i as f64).sqrt()))
     }
 
     fn sees_summit(&self, p: DVec2) -> bool {
@@ -476,9 +584,17 @@ impl<'a> Trip<'a> {
         let up = eye.normalize();
         let i = LOOKS.partition_point(|k| k.time <= time).clamp(1, LOOKS.len() - 1);
         let (a, b) = (&LOOKS[i - 1], &LOOKS[i]);
+        // Between a path and something else, follow only the leg the path is on.
+        // A walker turning on the spot must not swing the view about.
+        let steady = matches!((a.subject, b.subject), (Subject::Path, Subject::Path));
         let aim = |k: &LookKey| match k.subject {
             Subject::Ridge => (self.summit - eye).normalize(),
-            Subject::Path => heading,
+            Subject::Path if steady => heading,
+            Subject::Path => {
+                let leg = self.legs.iter().rfind(|l| k.time >= l.start).unwrap_or(&self.legs[0]);
+                tangent(self.place(time.clamp(leg.start, leg.end)).1, up)
+            }
+            Subject::Sun => tangent(self.sun.at(time), up),
         };
         // Heads turn level: blend heading and height apart, the short way round.
         let (from, to) = (aim(a), aim(b));
@@ -610,6 +726,14 @@ fn curve(keys: impl Iterator<Item = (f64, f64)>, time: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The forest as it really grows, so no test misses what it does to the route.
+    fn test_forest() -> &'static Placement {
+        static FOREST: std::sync::LazyLock<Placement> = std::sync::LazyLock::new(|| {
+            Placement::new(test_planet(), crate::forest::plants(&crate::flora::Flora::build(1)))
+        });
+        &FOREST
+    }
     use crate::flight::test_planet;
 
     /// The camera must move like something with weight, stay above ground and
@@ -617,7 +741,7 @@ mod tests {
     #[test]
     fn camera_is_steady() {
         let planet = test_planet();
-        let trip = Trip::new(planet);
+        let trip = Trip::through(planet, test_forest());
         println!("open side {}", trip.open);
         println!("{:?}", trip.legs.iter().map(|l| (l.from, l.to)).collect::<Vec<_>>());
         const DT: f64 = 1.0 / 60.0;
@@ -662,9 +786,15 @@ mod tests {
     #[test]
     fn the_walk_goes_round_trees() {
         let planet = test_planet();
-        let plants = crate::forest::plants(&crate::flora::Flora::build(1));
-        let trip = Trip::through(planet, &Placement::new(planet, plants));
+        let trip = Trip::through(planet, test_forest());
         println!("{} trees, walk {:?}", trip.trees.len(), trip.legs.iter().map(|l| (l.from, l.to)).collect::<Vec<_>>());
+        let shows = |i: usize| trip.summit_shows(trip.legs[i].to);
+        println!("summit shows {:.2} from under the canopy, {:.2} on the walk, {:.2} from the landing", shows(0), shows(1), trip.summit_shows(DVec2::ZERO));
+        println!("leaves {:.2}, frame {:.2}", trip.under_leaves(trip.legs[0].to), trip.framed(trip.legs[0].to));
+        let sun = trip.sun.at(140.0);
+        let sun = dvec2(sun.dot(trip.onward), sun.dot(trip.right)).normalize();
+        println!("sun shows {:.2} from the bank", trip.sun_shows(trip.legs[1].to, sun));
+        assert!(shows(0) > 0.5, "trees hide the summit from the canopy shot");
         assert!(trip.trees.len() > 5, "found {} trees round the landing", trip.trees.len());
         for i in 0..600 {
             let time = STEP_OUT + 2.3 + i as f64 * 0.09;

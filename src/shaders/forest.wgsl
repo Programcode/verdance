@@ -400,7 +400,7 @@ fn far_sample(in: FarOut) -> Far {
 // Far crowns are a few pixels wide. Letting the noise decide around the edge keeps their
 // coverage right on average instead of thinning them out.
 fn far_misses(alpha: f32, in: FarOut) -> bool {
-    let texels = max(length(dpdx(in.uv_a)), length(dpdy(in.uv_a))) * 128.0;
+    let texels = max(length(dpdx(in.uv_a)), length(dpdy(in.uv_a))) * 96.0;
     let spread = saturate(texels * 0.5 - 0.25) * 0.35;
     return alpha < 0.45 + (screen_noise(floor(in.clip.xy) + 17.0) - 0.5) * spread;
 }

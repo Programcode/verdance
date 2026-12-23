@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod bench;
+pub mod body;
 pub mod capture;
 pub mod clouds;
 pub mod flight;
@@ -14,7 +15,9 @@ pub mod input;
 pub mod lander;
 pub mod life;
 pub mod light;
+pub mod opening;
 pub mod moon;
+pub mod moon_ground;
 pub mod pilot;
 pub mod planet;
 pub mod post;

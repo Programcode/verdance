@@ -14,7 +14,8 @@ use crate::view::View;
 
 /// Plants per page, which is also what one culling workgroup looks at.
 const PAGE: usize = 64;
-const PAGES: usize = 24_576;
+/// The landing valley fills about three quarters. When it is full, the farthest cells stay empty.
+const PAGES: usize = 13_312;
 const CELLS: usize = 8192;
 /// Seconds a freshly loaded cell takes to fade in.
 const FADE_IN: f64 = 0.7;
@@ -49,6 +50,14 @@ struct Loaded {
 enum Entry {
     Growing,
     Here(Loaded),
+}
+
+/// What the last view wanted and did not have yet.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct PlantsMissing {
+    pub cells: usize,
+    /// How far into its range the nearest missing cell is: 0 at the eye, 1 where plants fade out.
+    pub nearest: f64,
 }
 
 #[derive(Default)]
@@ -272,6 +281,24 @@ impl Stream {
             Entry::Growing => None,
         });
         here.fold((0, 0), |(p, n), c| (p + c.pages.iter().map(|p| p.count as usize).sum::<usize>(), n + 1))
+    }
+
+    pub fn missing(&self) -> PlantsMissing {
+        let mut out = PlantsMissing { cells: 0, nearest: 1.0 };
+        for (i, w) in self.wanted.iter().enumerate() {
+            for (id, d) in &w.cells {
+                if !matches!(self.cells.get(id), Some(Entry::Here(_))) {
+                    out.cells += 1;
+                    out.nearest = out.nearest.min(d / LAYERS[i].range);
+                }
+            }
+        }
+        out
+    }
+
+    /// Share of the plant buffer in use. At 1 the farthest cells stay empty.
+    pub fn pages_used(&self) -> f64 {
+        1.0 - self.free_pages.len() as f64 / PAGES as f64
     }
 
     pub const MAX_PAGES: usize = PAGES;

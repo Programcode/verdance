@@ -3,7 +3,7 @@
 //! Big shapes come from grids that rivers have cut (`globe` for the planet, `region` around the landmark).
 //! Everything smaller is computed at the point asked for.
 
-mod cache;
+pub mod cache;
 mod detail;
 mod erosion;
 mod globe;
