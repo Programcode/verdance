@@ -5,7 +5,7 @@
 //! with the last frame and lays it over the image.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec2, DVec3, Vec4};
+use glam::{DVec2, DVec3, DVec4, Vec4};
 use wgpu::TextureFormat as Format;
 
 use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
@@ -113,6 +113,15 @@ impl CloudShade {
     }
 }
 
+/// The shadow map's frame: across the sunlight, x level with the ground under `up`.
+#[derive(Clone, Copy, Default)]
+struct ShadeAxes {
+    sun: DVec3,
+    up: DVec3,
+    x: DVec3,
+    y: DVec3,
+}
+
 struct Sized {
     trace: wgpu::BindGroup,
     traced: (u32, u32),
@@ -130,8 +139,8 @@ pub struct Clouds {
     field_group: wgpu::BindGroup,
     seen_group: wgpu::BindGroup,
     levels: wgpu::Buffer,
-    shade_group: wgpu::BindGroup,
-    shade_pipeline: wgpu::ComputePipeline,
+    /// Draw the shadow map, then soften it.
+    shade_steps: [(wgpu::ComputePipeline, wgpu::BindGroup); 2],
     trace_pipeline: wgpu::ComputePipeline,
     blend_pipeline: wgpu::ComputePipeline,
     over_pipeline: wgpu::RenderPipeline,
@@ -140,9 +149,9 @@ pub struct Clouds {
     over_layout: wgpu::BindGroupLayout,
     blue: wgpu::TextureView,
     sized: Sized,
-    /// Where each level of the shadow map was last drawn: across the sun, then half width.
-    shade_at: [DVec3; LEVELS],
-    shade_sun: DVec3,
+    /// Where each level of the shadow map was last drawn: middle, then half widths, along the axes.
+    shade_at: [DVec4; LEVELS],
+    shade_axes: ShadeAxes,
     /// Counts drawn frames since the picture last had to start over.
     age: u32,
 }
@@ -200,37 +209,34 @@ impl Clouds {
         let field_group = make_group(&field_layout, &field_bound);
 
         let levels = uniform(gpu, "cloud shade levels", size_of::<[ShadeLevel; LEVELS]>());
-        let map = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("cloud shade"),
-            size: wgpu::Extent3d { width: SHADE, height: SHADE, depth_or_array_layers: LEVELS as u32 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: Format::Rgba16Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let array = |label| {
-            map.create_view(&wgpu::TextureViewDescriptor {
+        let array = wgpu::TextureViewDimension::D2Array;
+        let [raw, map] = ["cloud shade raw", "cloud shade"].map(|label| {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                dimension: Some(wgpu::TextureViewDimension::D2Array),
-                ..Default::default()
-            })
-        };
-        let shade_layout = layout(
-            gpu,
-            "cloud shade",
-            &[
-                entry(0, compute, uniform_type()),
-                entry(1, compute, storage_type(Format::Rgba16Float, wgpu::TextureViewDimension::D2Array)),
-            ],
-        );
-        let shade_group =
-            group(gpu, &shade_layout, &[levels.as_entire_binding(), TextureView(&array("cloud shade out"))]);
+                size: wgpu::Extent3d { width: SHADE, height: SHADE, depth_or_array_layers: LEVELS as u32 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: Format::Rgba16Float,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(array), ..Default::default() })
+        });
+        let shade_entries = [
+            entry(0, compute, uniform_type()),
+            entry(1, compute, storage_type(Format::Rgba16Float, array)),
+            entry(2, compute, texture_type(array)),
+        ];
+        let shade_layout = layout(gpu, "cloud shade", &shade_entries[..2]);
+        let soften_layout = layout(gpu, "cloud shade soften", &shade_entries);
+        let shade_group = group(gpu, &shade_layout, &[levels.as_entire_binding(), TextureView(&raw)]);
+        let soften_group =
+            group(gpu, &soften_layout, &[levels.as_entire_binding(), TextureView(&map), TextureView(&raw)]);
         let shade = CloudShade {
             uniform: uniform(gpu, "cloud shade", 32 + 16 * LEVELS),
-            map: array("cloud shade"),
+            map,
             sampler: sampler(wgpu::AddressMode::ClampToEdge, "cloud shade"),
         };
 
@@ -269,7 +275,11 @@ impl Clouds {
             let module = gpu.shader_parts(label, &[FIELD, SHADOW_WGSL, source]);
             compute_pipeline(gpu, label, &module, entry, &[&globals.layout, field, last])
         };
-        let shade_pipeline = pipeline("cloud shade", include_str!("shaders/clouds_shade.wgsl"), "draw_shade", &field_layout, &shade_layout);
+        let shade_source = include_str!("shaders/clouds_shade.wgsl");
+        let shade_steps = [
+            (pipeline("cloud shade", shade_source, "draw_shade", &field_layout, &shade_layout), shade_group),
+            (pipeline("cloud shade soften", shade_source, "soften_shade", &field_layout, &soften_layout), soften_group),
+        ];
         let trace_pipeline = pipeline("cloud trace", include_str!("shaders/clouds_trace.wgsl"), "trace", &seen_layout, &trace_layout);
         let blend_pipeline =
             pipeline("cloud blend", include_str!("shaders/clouds_blend.wgsl"), "blend_frames", &seen_layout, &blend_layout);
@@ -292,8 +302,7 @@ impl Clouds {
             field_group,
             seen_group,
             levels,
-            shade_group,
-            shade_pipeline,
+            shade_steps,
             trace_pipeline,
             blend_pipeline,
             over_pipeline,
@@ -302,8 +311,8 @@ impl Clouds {
             over_layout,
             blue,
             sized,
-            shade_at: [DVec3::ZERO; LEVELS],
-            shade_sun: DVec3::ZERO,
+            shade_at: [DVec4::ZERO; LEVELS],
+            shade_axes: ShadeAxes::default(),
             age: 0,
         }
     }
@@ -367,50 +376,63 @@ impl Clouds {
         };
         gpu.queue.write_buffer(&self.field, 0, bytemuck::bytes_of(&field));
 
+        // Clouds drift slowly, so in play every other frame redraws one level and the others stay where they were.
+        // The map also keeps its axes until the sun or the player has really moved: turning them
+        // a little each frame would slide its texels across the ground.
         let sun = view.sun_dir.as_dvec3().normalize();
-        let x = sun.any_orthonormal_vector();
-        let y = sun.cross(x);
+        let overhead = view.eye.normalize();
+        let held = &self.shade_axes;
+        let all = !reuse || held.sun.distance(sun) > 4e-4 || held.up.distance(overhead) > 0.1;
+        if all {
+            // One axis level with the ground, so the other can be squeezed by the sun's slant.
+            let x = overhead.cross(sun).try_normalize().unwrap_or_else(|| sun.any_orthonormal_vector());
+            self.shade_axes = ShadeAxes { sun, up: overhead, x, y: sun.cross(x) };
+        }
+        let ShadeAxes { sun, x, y, .. } = self.shade_axes;
         let height = view.eye.length() - PLANET_RADIUS;
-        // Doubling sizes, snapped to whole texels, keep shadow edges from crawling.
-        let finest = (height * 0.5).max(6_000.0).log2().ceil().exp2();
         let forward = view.forward();
         let b = forward.dot(view.eye);
         let disc = b * b - (view.eye.length_squared() - PLANET_RADIUS * PLANET_RADIUS);
         let ahead = if b < 0.0 && disc > 0.0 { -b - disc.sqrt() } else { (2.0 * PLANET_RADIUS * height.max(1.0)).sqrt() };
-        // Clouds drift slowly, so in play every other frame redraws one level and the others stay where they were.
-        let all = !reuse || self.shade_sun.dot(sun) < 1.0 - 1e-9;
-        self.shade_sun = sun;
+        // Fit the finest level to what the lens takes in. Sizes come in steps and centres
+        // snap to whole texels, which keeps shadow edges from crawling.
+        let [w, h] = globals.frame.size;
+        let across = ahead.min(height * 2.0 + 6_000.0) * ((view.fov_y * 0.5).tan() * w / h) as f64 * 1.2;
+        let finest = ((height * 0.5).min(across).max(6_000.0).log2() * 2.0).ceil() * 0.5;
         let levels: [ShadeLevel; LEVELS] = std::array::from_fn(|i| {
             let draw = all || self.age as usize % (LEVELS * 2) == i * 2 + 1;
             if draw {
-                let half = finest * 4f64.powi(i as i32);
-                let focus = view.eye + forward * ahead.min(half * 0.6 + height * 1.5);
-                let texel = half * 2.0 / SHADE as f64;
-                let snap = |axis: DVec3| (focus.dot(axis) / texel).round() * texel;
-                self.shade_at[i] = DVec3::new(snap(x), snap(y), half);
+                let half = finest.exp2() * 4f64.powi(i as i32);
+                let focus = (view.eye + forward * ahead.min(half * 0.6 + height * 1.5)).normalize();
+                // Low sun squeezes the ground along y. Leave room for hills and the planet's curve.
+                let slant = focus.dot(sun).abs();
+                let tall = (half * slant + half * half / (2.0 * PLANET_RADIUS) + 2_500.0).min(half);
+                let snap = |axis: DVec3, half: f64| {
+                    let texel = half * 2.0 / SHADE as f64;
+                    ((focus * PLANET_RADIUS).dot(axis) / texel).round() * texel
+                };
+                self.shade_at[i] = DVec4::new(snap(x, half), snap(y, tall), half, tall);
             }
             let at = self.shade_at[i];
-            let center = DVec2::new(at.x - view.eye.dot(x), at.y - view.eye.dot(y)).as_vec2();
-            ShadeLevel {
-                x: x.as_vec3().extend(0.0),
-                y: y.as_vec3().extend(0.0),
-                center: Vec4::new(center.x, center.y, at.z as f32, draw as u32 as f32),
-            }
+            let center = DVec4::new(at.x - view.eye.dot(x), at.y - view.eye.dot(y), at.z, at.w).as_vec4();
+            ShadeLevel { x: x.as_vec3().extend(draw as u32 as f32), y: y.as_vec3().extend(0.0), center }
         });
         gpu.queue.write_buffer(&self.levels, 0, bytemuck::cast_slice(&levels));
         let mut shade = vec![x.as_vec3().extend(1.0), y.as_vec3().extend(0.0)];
         shade.extend(levels.iter().map(|l| l.center));
         gpu.queue.write_buffer(&self.shade.uniform, 0, bytemuck::cast_slice(&shade));
 
-        if levels.iter().all(|l| l.center.w < 0.5) {
+        if levels.iter().all(|l| l.x.w < 0.5) {
             return;
         }
         let mut pass = begin(encoder, "cloud shade");
-        pass.set_pipeline(&self.shade_pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &self.field_group, &[]);
-        pass.set_bind_group(2, &self.shade_group, &[]);
-        pass.dispatch_workgroups(SHADE.div_ceil(8), SHADE.div_ceil(8), LEVELS as u32);
+        for (pipeline, group) in &self.shade_steps {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(2, group, &[]);
+            pass.dispatch_workgroups(SHADE.div_ceil(8), SHADE.div_ceil(8), LEVELS as u32);
+        }
     }
 
     pub fn draw(&mut self, _gpu: &Gpu, globals: &Globals, targets: &Targets, encoder: &mut wgpu::CommandEncoder) {

@@ -529,6 +529,12 @@ impl Placement {
         if s.height < s.water.max(0.0) + 0.4 || chance >= keep * smooth(0.08, 0.6, s.forest) {
             return None;
         }
+        // The horn is drawn leaning out sideways from where it is measured, so nothing roots there or
+        // on its foot, where its wall starts within a tree's reach.
+        let leans = planet.overhang(dir, s.height + 300.0).length_squared() > 1.0;
+        if leans || on_sharp_crest(planet, dir, s.height) {
+            return None;
+        }
         let slope = slope_at(planet, dir, 6.0).1;
         // One stand is mostly one kind of crown at one height. A few giants stand clear of it.
         let grove = patches(dir, 420.0, 12);
@@ -908,6 +914,26 @@ fn instance(pos: Vec3, up: Vec3, yaw: f32, scale: f32, shape: usize, sky: f32, t
         tint: pack_tint(tint, ((reach * rng.range(0.62, 1.0) - 0.3) / 0.7).clamp(0.0, 1.0)),
         cell: 0,
     }
+}
+
+/// Does this spot stand up so sharply that ground drawn from kilometres away cuts it off? Trees
+/// there would float, by up to 270 m on the ridge. Slope does not tell: many crests are flat on top.
+fn on_sharp_crest(planet: &Planet, dir: DVec3, height: f64) -> bool {
+    const AROUND: f64 = 120.0;
+    const PROUD: f64 = 8.0;
+    // One coarse look rules out nearly every tree.
+    if height - planet.height(dir, AROUND * 2.0) < PROUD * 0.5 {
+        return false;
+    }
+    let (east, north, _) = east_north_up(dir);
+    let around: f64 = (0..6)
+        .map(|i| {
+            let (sin, cos) = (i as f64 * std::f64::consts::FRAC_PI_3).sin_cos();
+            let there = dir + (east * cos + north * sin) * (AROUND / PLANET_RADIUS);
+            planet.height(there.normalize(), AROUND)
+        })
+        .sum();
+    height - around / 6.0 > PROUD
 }
 
 /// Ground normal and slope (rise over run) from heights `step` metres apart.
