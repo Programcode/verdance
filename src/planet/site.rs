@@ -16,7 +16,7 @@ type Course = &'static [(f64, f64, f64, f64)];
 ///
 /// The first rises in the south-eastern mountains, turns inside the curl, leaves through the gap and fills a lake beyond it.
 /// The second drains the northern mountains through a long lake that lies towards the morning sun.
-const RIVERS: [Course; 2] = [
+const RIVERS: [Course; 6] = [
     &[
         (128.0, -168.0, 1180.0, 6.0),
         (104.0, -140.0, 890.0, 9.0),
@@ -68,6 +68,11 @@ const RIVERS: [Course; 2] = [
         (-62.0, 178.0, 4.0, 260.0),
         (-78.0, 205.0, -2.0, 500.0),
     ],
+    // Brooks that rise under the wall and in its notches, and cut hollows across the valley floor.
+    &[(1.9, 11.7, 468.0, 2.2), (2.3, 9.6, 436.0, 2.8), (1.5, 8.0, 408.0, 3.2), (2.5, 6.4, 389.0, 3.8), (2.35, 5.15, 381.8, 4.5)],
+    &[(-4.7, 10.1, 452.0, 2.2), (-3.9, 8.5, 418.0, 2.8), (-4.7, 7.0, 394.0, 3.4), (-3.7, 5.7, 381.0, 4.0), (-3.3, 4.8, 378.4, 4.5)],
+    &[(12.1, 3.1, 478.0, 2.0), (9.5, 1.5, 438.0, 2.8), (7.1, 2.3, 408.0, 3.4), (5.3, 1.1, 391.0, 4.0), (4.05, 1.5, 384.7, 4.5)],
+    &[(-9.6, -2.4, 446.0, 2.0), (-6.9, -3.7, 420.0, 2.8), (-4.7, -2.9, 402.0, 3.4), (-2.3, -4.4, 391.5, 4.0), (-0.5, -3.9, 388.6, 4.5)],
 ];
 
 #[derive(Clone, Copy)]
@@ -169,7 +174,7 @@ const BLADES: &[(f64, f64, f64, f64, f64)] = &[
     (75.5, 2560.0, 8.0, 1.9, 1.8),
     (89.5, 1700.0, 3.0, 1.3, 1.3),
     // The horn.
-    (99.0, 4550.0, 11.5, 2.7, 2.6),
+    (99.0, 4220.0, 11.5, 2.7, 2.6),
     (106.5, 1980.0, 3.0, 1.7, 1.2),
     (119.6, 2090.0, 2.4, 3.8, 0.5),
     (129.5, 1500.0, 3.0, 1.4, 1.0),
@@ -252,10 +257,13 @@ pub fn ridge(p: DVec2, seed: u32) -> (f64, f64) {
     let rib = at(DVec3::new(along, s * 0.25, 0.0), 1300.0, seed + 83);
     let buttress = 1.0 - 2.0 * (rib * rib + 0.01).sqrt() - 0.25;
     let small = at(DVec3::new(along, s * 0.3, 40.0), 420.0, seed + 84);
+    // Flutes the rain has cut into the face, sharp between and rounded within.
+    let flute = |w: f64, k: u32| 0.3 - (at(DVec3::new(along + s * 0.2, s * 0.35, 80.0), w, seed + k).powi(2) + 0.01).sqrt();
+    let flutes = 330.0 * flute(330.0, 89) + 130.0 * flute(150.0, 92);
     let part = if s < 0.0 {
         // The wall: an upper cliff, a ledge, a lower cliff, then a skirt of fallen rock
         // that reaches furthest below the chutes.
-        let s = -s - buttress * 300.0 * smoothstep(20.0, 500.0, -s) + small * 85.0 * smoothstep(20.0, 300.0, -s);
+        let s = -s - buttress * 400.0 * smoothstep(20.0, 500.0, -s) + (small * 85.0 - flutes) * smoothstep(0.0, 200.0, -s);
         let step = |a: f64, b: f64| smoothstep(a, b, s);
         let share = 0.12 * at(DVec3::new(along, 0.0, 90.0), 3400.0, seed + 88);
         let upper = (0.50 + share) * step(-90.0, 520.0);
@@ -265,7 +273,8 @@ pub fn ridge(p: DVec2, seed: u32) -> (f64, f64) {
         1.0 - upper - lower - ledge - skirt
     } else {
         // The back: long ramps of tilted rock between deep furrows.
-        let s = s * (1.0 + 0.32 * buttress * smoothstep(100.0, 900.0, s) + 0.12 * small);
+        let s = s * (1.0 + 0.32 * buttress * smoothstep(100.0, 900.0, s) + 0.12 * small) - flutes * 1.5 * smoothstep(0.0, 250.0, s);
+        let s = s.max(0.0);
         (-(s / 1500.0).powf(0.92)).exp()
     };
     // The crown is a row of thin blades, cut off sharply on both faces.
@@ -306,36 +315,90 @@ pub struct RiverField {
 /// Beyond this distance the river has no say.
 pub const REACH: f64 = 9000.0;
 
+/// A straight piece of river.
+#[derive(Clone, Copy)]
+struct Reach {
+    a: Bank,
+    b: Bank,
+    along: DVec2,
+    inv: f64,
+}
+
+impl Reach {
+    /// Metres to the shore (negative in the water), distance to the middle of the stream, and how far along this piece.
+    #[inline]
+    fn near(&self, p: DVec2) -> (f64, f64, f64) {
+        let t = ((p - self.a.at).dot(self.along) * self.inv).clamp(0.0, 1.0);
+        let dist = (p - (self.a.at + self.along * t)).length();
+        (dist - lerp(self.a.half, self.b.half, t), dist, t)
+    }
+
+    /// The pieces that could be nearest to some point within `radius` of `p`. The shore is what counts, so that a lake
+    /// is not cut by the stream beside it.
+    fn candidates(from: &[Reach], p: DVec2, radius: f64, reach: f64, out: &mut Vec<Reach>) -> f64 {
+        out.clear();
+        let best = from.iter().map(|r| r.near(p).0).fold(f64::MAX, f64::min);
+        out.extend(from.iter().filter(|r| {
+            let (shore, dist, _) = r.near(p);
+            shore <= best + 2.6 * radius && dist <= reach + radius
+        }));
+        best
+    }
+}
+
 impl RiverField {
     pub fn new(lines: &[Vec<Bank>], n: usize, cell: f64, reach: f64) -> Self {
+        let pieces: Vec<Reach> = lines
+            .iter()
+            .flat_map(|l| l.windows(2))
+            .map(|w| {
+                let along = w[1].at - w[0].at;
+                Reach { a: w[0], b: w[1], along, inv: 1.0 / along.length_squared().max(1e-6) }
+            })
+            .collect();
         let half = n as f64 * cell * 0.5;
-        let far = (reach as f32, 0.0f32, 1.0f32);
-        let mut out = vec![far; n * n];
-        let bands = 32;
-        out.par_chunks_mut(n * n / bands).enumerate().for_each(|(band, rows)| {
-            let first = band * n / bands;
-            let count = rows.len() / n;
-            for w in lines.iter().flat_map(|l| l.windows(2)) {
-                let (a, b) = (w[0], w[1]);
-                let lo = a.at.min(b.at) - DVec2::splat(reach);
-                let hi = a.at.max(b.at) + DVec2::splat(reach);
-                let c = |v: f64| ((v + half) / cell - 0.5).clamp(0.0, n as f64);
-                let (y0, y1) = ((c(lo.y) as usize).max(first), (c(hi.y).ceil() as usize).min(first + count));
-                let (x0, x1) = (c(lo.x) as usize, c(hi.x).ceil() as usize);
-                let d = b.at - a.at;
-                let inv = 1.0 / d.length_squared().max(1e-6);
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        let p = DVec2::new((x as f64 + 0.5) * cell - half, (y as f64 + 0.5) * cell - half);
-                        let t = ((p - a.at).dot(d) * inv).clamp(0.0, 1.0);
-                        let off = p - (a.at + d * t);
-                        let dist = off.length() as f32;
-                        let o = &mut rows[(y - first) * n + x];
-                        // Nearest shore wins, so a lake is not cut by the stream beside it.
-                        let half_here = lerp(a.half, b.half, t) as f32;
-                        if dist < reach as f32 && dist - half_here < o.0.abs() - o.2 {
-                            let side = if d.perp_dot(off) >= 0.0 { 1.0 } else { -1.0 };
-                            *o = (dist * side, lerp(a.level, b.level, t) as f32, half_here);
+        let place = |x: usize, y: usize, size: usize| (DVec2::new(x as f64, y as f64) + size as f64 * 0.5) * cell - half;
+        let radius = |size: usize| size as f64 * cell * std::f64::consts::FRAC_1_SQRT_2;
+        // Narrow the choice block by block: a few pieces are left to try for each cell.
+        const BIG: usize = 64;
+        const SMALL: usize = 8;
+        let mut out = vec![(reach as f32, 0.0f32, 1.0f32); n * n];
+        out.par_chunks_mut(n * BIG).enumerate().for_each(|(band, rows)| {
+            let (mut wide, mut few) = (Vec::new(), Vec::new());
+            for bx in (0..n).step_by(BIG) {
+                let y0 = band * BIG;
+                Reach::candidates(&pieces, place(bx, y0, BIG), radius(BIG), reach, &mut wide);
+                if wide.is_empty() {
+                    continue;
+                }
+                for k in 0..(BIG / SMALL) * (BIG / SMALL) {
+                    let (x1, y1) = (bx + k % (BIG / SMALL) * SMALL, y0 + k / (BIG / SMALL) * SMALL);
+                    let middle = place(x1, y1, SMALL);
+                    let best = Reach::candidates(&wide, middle, radius(SMALL), reach, &mut few);
+                    if best > 3_000.0 {
+                        // Far from any shore the exact distance no longer matters.
+                        if let Some(nearest) = wide.iter().min_by(|a, b| a.near(middle).0.total_cmp(&b.near(middle).0)) {
+                            few.clear();
+                            few.push(*nearest);
+                        }
+                    }
+                    for y in y1..y1 + SMALL {
+                        for x in x1..x1 + SMALL {
+                            let p = place(x, y, 1);
+                            let mut best = (f64::MAX, reach, 0.0, None);
+                            for r in &few {
+                                let (shore, dist, t) = r.near(p);
+                                if shore < best.0 {
+                                    best = (shore, dist, t, Some(r));
+                                }
+                            }
+                            if let (_, dist, t, Some(r)) = best
+                                && dist < reach
+                            {
+                                let side = if r.along.perp_dot(p - r.a.at) >= 0.0 { 1.0 } else { -1.0 };
+                                rows[(y - y0) * n + x] =
+                                    ((dist * side) as f32, lerp(r.a.level, r.b.level, t) as f32, lerp(r.a.half, r.b.half, t) as f32);
+                            }
                         }
                     }
                 }

@@ -96,15 +96,15 @@ fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
     ring += (d - 0.41) * exp(-pow((d - 0.41) / 0.034, 2.0)) * 17.0;
     ring += (d - 0.60) * exp(-pow((d - 0.60) / 0.042, 2.0)) * 9.0;
     slope += outward * ring * (0.75 + 0.6 * mid.w);
-    low = max(low * smoothstep(0.42, 0.62, d), smoothstep(0.29, 0.24, d));
-    low = max(low, 0.75 * smoothstep(0.035, 0.0, abs(d - 0.345)) * smoothstep(-0.2, 0.3, mid.w));
+    low = max(low * smoothstep(0.42, 0.62, d), 1.0 - smoothstep(0.24, 0.29, d));
+    low = max(low, 0.75 * (1.0 - smoothstep(0.0, 0.035, abs(d - 0.345))) * smoothstep(-0.2, 0.3, mid.w));
 
     // Lowland lava has buried most of the old craters.
     let rough = 1.0 - 0.72 * low;
     var fresh = 0.0;
     var cells = 5.0;
     for (var i = 0; i < 6; i++) {
-        let fade = smoothstep(0.7, 0.2, size * cells);
+        let fade = 1.0 - smoothstep(0.2, 0.7, size * cells);
         if fade <= 0.0 { break; }
         let c = moon_craters(n, cells, 0.62, 0.17 * fade);
         slope += c.slope * rough;
@@ -114,7 +114,7 @@ fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
     let grain = 1.0 + 0.10 * fine.w + 0.07 * mid.w;
     var albedo = mix(vec3f(0.40, 0.365, 0.315), vec3f(0.105, 0.125, 0.15), low) * grain;
     // Rust where the rings broke through.
-    albedo = mix(albedo, vec3f(0.36, 0.235, 0.165), 0.55 * smoothstep(0.06, 0.0, abs(d - 0.43)) * smoothstep(-0.1, 0.5, fine.w + mid.w));
+    albedo = mix(albedo, vec3f(0.36, 0.235, 0.165), 0.55 * (1.0 - smoothstep(0.0, 0.06, abs(d - 0.43))) * smoothstep(-0.1, 0.5, fine.w + mid.w));
     albedo = mix(albedo, vec3f(0.56, 0.55, 0.53), min(fresh, 0.8) * 0.75);
     return MoonSkin(albedo, slope);
 }
@@ -127,7 +127,7 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
     // Miss distance of the ray, in radii.
     let miss = length(cross(axis, dir)) * dist / radius;
     let size = pixel * dist / radius;
-    let cover = smoothstep(1.0 + 0.5 * size, 1.0 - 0.7 * size, miss) * step(0.0, dot(axis, dir));
+    let cover = (1.0 - smoothstep(1.0 - 0.7 * size, 1.0 + 0.5 * size, miss)) * step(0.0, dot(axis, dir));
     if cover <= 0.0 { return vec4f(0.0); }
     let m = min(miss, 0.9995);
     let hit = dir * (dot(center, dir) - radius * sqrt(1.0 - m * m)) - center;

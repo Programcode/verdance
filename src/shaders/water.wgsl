@@ -35,12 +35,16 @@ fn vs(v: Vertex, tile: Tile) -> Out {
 @group(2) @binding(2) var ripples: texture_2d<f32>;
 @group(2) @binding(3) var ripple_sampler: sampler;
 @group(2) @binding(4) var scene_sampler: sampler;
+@group(2) @binding(5) var ground_color: texture_2d_array<f32>;
+
+const SNOW: i32 = 5;
+const AFLOAT: i32 = 9;
 
 // What is lost per metre of water, and what the water itself scatters back.
 const SEA_LOSS: vec3f = vec3f(0.34, 0.075, 0.045);
 const SEA_BACK: vec3f = vec3f(0.0025, 0.011, 0.018);
-const RIVER_LOSS: vec3f = vec3f(0.62, 0.30, 0.42);
-const RIVER_BACK: vec3f = vec3f(0.010, 0.020, 0.010);
+const RIVER_LOSS: vec3f = vec3f(0.85, 0.48, 0.60);
+const RIVER_BACK: vec3f = vec3f(0.0035, 0.0100, 0.0070);
 
 struct Waves {
     slope: vec2f,
@@ -57,7 +61,7 @@ fn waves(p: vec2f, dx: vec2f, dy: vec2f, sea: f32, wind: f32) -> Waves {
     for (var i = 0; i < 4; i++) {
         let k = 1.0 / sizes[i].x;
         // Rivers and ponds lie calmer than open sea.
-        let steep = sizes[i].y * mix(select(0.22, 0.0, i > 1), wind, sea);
+        let steep = sizes[i].y * mix(select(0.09, 0.0, i > 1), wind, sea);
         let uv = (p + drift[i] * frame.time) * k;
         let s = textureSampleGrad(ripples, ripple_sampler, uv, dx * k, dy * k).xy * 2.0 - 1.0;
         let gone = smoothstep(sizes[i].x * 0.01, sizes[i].x * 0.12, footprint);
@@ -99,12 +103,12 @@ fn mirror(pos: vec3f, dir: vec3f, noise: f32) -> Mirror {
                 }
                 let c = frame.view_proj * vec4f(b, 1.0);
                 let at = c.xy / c.w * vec2f(0.5, -0.5) + 0.5;
-                let edge = smoothstep(0.0, 0.08, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
+                let edge = smoothstep(0.0, 0.10, min(min(at.x, 1.0 - at.x), min(at.y, 1.0 - at.y)));
                 return Mirror(textureSampleLevel(scene_color, scene_sampler, at, 0.0).rgb, edge);
             }
         }
         before = p;
-        reach *= 1.22;
+        reach *= 1.3;
         p += dir * reach;
     }
     return Mirror(vec3f(0.0), 0.0);
@@ -163,7 +167,14 @@ fn fs(in: Out) -> @location(0) vec4f {
     let fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0) / (1.0 + 12.0 * sqrt(rough2));
     var dir = reflect(-v, n);
     dir = normalize(dir + up * max(0.02 - dot(dir, up), 0.0));
-    var reflected = sky_radiance(dir);
+    let air = sky_air(dir);
+    let moon = moon_in_sky(dir, 0.002 + 0.5 * sqrt(rough2) * sea);
+    var reflected = air.light + moon.rgb * moon.a * air.through;
+    if sea < 0.5 {
+        // Off the screen, a low ray most likely meets dark trees.
+        let trees = (1.0 - smoothstep(0.12, 0.42, dot(dir, up))) * (1.0 - sea);
+        reflected = mix(reflected, sky * vec3f(0.018, 0.030, 0.014), trees);
+    }
     if dist < 20000.0 && sqrt(rough2) < 0.09 {
         let found = mirror(in.pos, dir, hash12(in.clip.xy + f32(frame.frame_index % 16u) * 7.0));
         reflected = mix(reflected, found.color, found.found);
@@ -179,6 +190,19 @@ fn fs(in: Out) -> @location(0) vec4f {
     let sun = sunlight * min(glint * facing * 0.25 / max(nv, 0.15), 400.0) * step(0.0, dot(up, frame.sun_dir));
 
     var color = mix(body, reflected, fresnel) + sun;
+    // Leaves drift on still water, thickest by the bank.
+    let near = 1.0 - smoothstep(60.0, 160.0, dist);
+    if near > 0.0 && sea < 0.5 {
+        let k = 0.25;
+        let slide = vec2f(0.013, 0.021) * frame.time * (1.0 - puddle);
+        let at = in.place + w.slope * 0.05;
+        let leaf = textureSampleGrad(ground_color, ripple_sampler, (at + slide) * k, AFLOAT, dx * k, dy * k);
+        let drift = textureSampleGrad(ground_color, ripple_sampler, (in.place + slide) / 32.0, SNOW, dx / 32.0, dy / 32.0).a;
+        let gather = 1.0 - smoothstep(0.40, 0.62, drift + smoothstep(0.1, 2.2, thick) * 0.16);
+        let lies = smoothstep(0.35, 0.65, leaf.a) * gather * near;
+        let lit = leaf.rgb / PI * (sunlight * (down + 0.15) + sky);
+        color = mix(color, lit + sky_radiance(reflect(-v, up)) * 0.04, lies);
+    }
     // Thins out to nothing at the shore.
     color = mix(ground, color, smoothstep(0.0, 0.06, thick) * smoothstep(0.02, 0.4, in.wet) * mix(in.shown, 1.0, sea));
     return vec4f(color, 0.0);

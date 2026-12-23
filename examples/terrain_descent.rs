@@ -45,6 +45,7 @@ fn main() {
 
     let frame = Duration::from_secs_f64(1.0 / 30.0);
     let (mut slow, mut worst_update, mut behind, mut widest_gap) = (0, 0.0f32, 0, 0.0f64);
+    let mut before = terrain.ranges().to_vec();
     let start = Instant::now();
     for n in 1..=(seconds * 30.0) as u32 {
         let view = view_at(n as f64 / 30.0);
@@ -53,6 +54,16 @@ fn main() {
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
         let s = &terrain.stats;
         worst_update = worst_update.max(s.update_ms);
+        if s.switch_pixels > 0.3 {
+            let l = s.switch_level as usize;
+            let r = terrain.ranges();
+            println!(
+                "  jump of {:.2} px at {:.2}s, level {l}: range {:.1} -> {:.1} m, parent's {:.1} -> {:.1} m, {} missing",
+                s.switch_pixels, view.time, before[l], r[l], before[l - 1], r[l - 1], s.tiles_missing
+            );
+        }
+        before = terrain.ranges().to_vec();
+        let s = &terrain.stats;
         slow += (s.update_ms > 4.0) as u32;
         behind += (s.tiles_missing > 0) as u32;
         if n % 90 == 0 {

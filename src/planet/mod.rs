@@ -63,6 +63,8 @@ pub struct Planet {
     globe: Globe,
     country: Patch,
     valley: Patch,
+    /// Hardness of the rock in the valley, 0 soil to 1 cliff.
+    hard: grid::Square,
 }
 
 /// Local axes at a direction: east, north, up.
@@ -88,12 +90,15 @@ struct Ground {
 
 impl Planet {
     pub fn new(seed: u32) -> Self {
-        let cache = cache::Cache::new(seed);
         let local = Local::new();
         let rivers = site::rivers(seed);
         let line = &rivers[0];
-        let mut globe = Globe::new(&globe::Plan::new(seed, local), &cache);
-        let (country, valley) = region::build(&mut globe, &local, &rivers, seed, &cache);
+        let grids = cache::keep(seed, region::Grids::LEN, || region::grow(&globe::Plan::new(seed, local), &local, &rivers, seed).join());
+        let grids = region::Grids::split(grids);
+        let globe = Globe::new(&grids.globe, &grids.relief, &grids.rain);
+        let country = Patch::new(region::COUNTRY_N, region::COUNTRY_CELL, grids.country, &rivers);
+        let valley = Patch::new(region::VALLEY_N, region::VALLEY_CELL, grids.valley, &rivers);
+        let hard = region::hardness(seed);
 
         // The clearing sits on the first bend with the summit straight across the water.
         let near = DVec2::new(150.0, 5_790.0);
@@ -121,7 +126,7 @@ impl Planet {
             landing: local.to_dir(landing.x, landing.y),
             valley: local.to_dir(800.0, 2_500.0),
         };
-        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley }
+        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard }
     }
 
     pub fn site(&self) -> &Site {
@@ -175,7 +180,6 @@ impl Planet {
             height += h as f64 * w;
             gx += a * w as f32;
             gy += b * w as f32;
-            hard += self.country.hard.sample(x, y, 0).0 * w as f32;
         }
         if use_valley > 0.0 {
             let w = use_country * use_valley;
@@ -183,9 +187,11 @@ impl Planet {
             height += h as f64 * w;
             gx += a * w as f32;
             gy += b * w as f32;
-            hard += self.valley.hard.sample(x, y, 0).0 * w as f32;
         }
 
+        if in_valley > 0.0 {
+            hard = self.hard.sample(x, y, 0).0 * in_valley as f32;
+        }
         let steep = (gx * gx + gy * gy).sqrt();
         let cliff = hard.max(smooth(0.75, 1.3, steep));
 
@@ -201,9 +207,15 @@ impl Planet {
             };
             let shore = mix(|f| &f.shore);
             if shore < 4_000.0 {
+                let cell = noise::lerp(region::COUNTRY_CELL, region::VALLEY_CELL, in_valley);
                 let beach = smoothstep(170.0, 60.0, (DVec2::new(x, y) - self.landing).length());
                 let (side, level, half) = (mix(|f| &f.side), mix(|f| &f.level), mix(|f| &f.half));
-                let (h, b, c) = self.river_bed(p, beach, side, shore, level, half, height, min_wavelength);
+                // Nothing beside a river lies lower than its water, or it would be flooded.
+                if height > 0.0 {
+                    let wide = (half * 120.0).min(2_500.0);
+                    height += (level + 2.5 - height).max(0.0) * smoothstep(1.6 * wide, wide, shore);
+                }
+                let (h, b, c) = self.river_bed(p, cell, beach, hard, side, shore, level, half, height, min_wavelength);
                 height = noise::lerp(height, h, in_country);
                 bank = b;
                 river = level;
@@ -229,18 +241,21 @@ impl Planet {
         let rough = Roughness {
             relief: {
                 let wild = 7.0 + 170.0 * relief.powf(1.3);
-                let home = 15.0 + 60.0 * steep.min(1.0) + 75.0 * cliff;
+                // The steeper the face, the taller a bump must be to stand out from it.
+                let home = 15.0 + 60.0 * steep.min(1.0) + cliff * (120.0 + 180.0 * (steep - 1.0).clamp(0.0, 5.0));
                 let r = wild + (home - wild) * in_country as f32;
                 let r = r * (1.0 - 0.72 * calm) * (1.0 - 0.5 * clearing);
                 // Ocean floors are smooth, and coasts keep a little shape.
                 r.min(3.0 + 0.3 * (height as f32).abs()) * if height < 0.0 { 0.5 } else { 1.0 }
             },
-            falloff: 0.84,
+            // Cliffs break in big pieces, soil in small ones.
+            falloff: 0.84 + 0.28 * cliff,
             ridged: (relief * 0.9).max(cliff).min(0.85),
             country: in_country as f32,
             valley: in_valley as f32,
         };
-        let (bumps, g) = self.detail.sample(p, dir.as_vec3(), &rough, min_wavelength);
+        // On a cliff, neighbouring samples are far apart along the rock. Leave out what would only show as scales.
+        let (bumps, g) = self.detail.sample(p, dir.as_vec3(), &rough, min_wavelength * (1.0 + 1.6 * cliff as f64));
         height += bumps as f64;
         let (mut sx, mut sy) = (gx, gy);
         if x != f64::MAX {
@@ -274,10 +289,11 @@ impl Planet {
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
     #[allow(clippy::too_many_arguments)]
-    fn river_bed(&self, p: DVec3, beach: f64, side: f64, shore: f64, level: f64, half: f64, land: f64, min_wavelength: f64) -> (f64, f32, f32) {
+    fn river_bed(&self, p: DVec3, cell: f64, beach: f64, hard: f32, side: f64, shore: f64, level: f64, half: f64, land: f64, min_wavelength: f64) -> (f64, f32, f32) {
         let size = half / 22.0;
-        // The signed distance is sharper for streams, the shore distance is right where lakes and streams meet.
-        let dist = noise::lerp(side.abs(), shore + half, smoothstep(60.0, 160.0, half));
+        // The signed distance is sharper beside a stream. Everywhere else only the shore distance is safe: halfway between
+        // two streams the side flips, and would pass through zero.
+        let dist = noise::lerp(side.abs(), shore + half, smoothstep(60.0, 160.0, half).max(smoothstep(0.8 * cell, 1.8 * cell, shore)));
         // Wavelengths stay fixed: tying one to the width would scramble the pattern, this far from the planet's centre.
         let wave = at(p, 210.0, self.seed + 130);
         let fine = if min_wavelength < 30.0 { at(p, 34.0, self.seed + 131) } else { 0.0 };
@@ -288,7 +304,7 @@ impl Planet {
         // Bars build out from one bank while the other is cut.
         // At the clearing the near bank always slopes gently into the pool.
         let bar = smoothstep(-0.25, 0.6, wave * side.signum()).max(beach);
-        let edge = half * (1.0 + 0.85 * ragged) + half.min(60.0) * 0.10 * wave - fine * 2.2;
+        let edge = half * (1.0 + 0.85 * ragged) + half.min(60.0) * 0.10 * wave - fine * (half * 0.12).min(2.2);
         let d = dist - edge;
         let mut h = if d < 0.0 {
             let t = (-d / edge).min(1.0);
@@ -297,7 +313,7 @@ impl Planet {
         } else {
             level + noise::lerp(1.7 * (1.0 - (-d / 1.8).exp()), 0.055 * d.min(26.0), bar) + 0.004 * d
         };
-        let t = d / size.max(0.6).min(5.0) + wave * 34.0 + fine * 5.0;
+        let t = d / size.clamp(0.3, 5.0) + wave * 34.0 + fine * 5.0;
         // Old channels the river has left, now damp hollows.
         let old = at(p, 160.0, self.seed + 133);
         h -= 1.1 * smoothstep(0.0, 0.5, old) * smoothstep(14.0, 24.0, t) * smoothstep(40.0, 30.0, t);
@@ -308,6 +324,8 @@ impl Planet {
         h = noise::lerp(level + 2.0, h, wide);
         // The river ends where the sea begins.
         let own = (1.0 - smoothstep(280.0, 560.0, t)) * smoothstep(-6.0, 3.0, land);
+        // Terraces are made of silt. Where a brook leaves a cliff, only its bed is cut.
+        let own = own * (1.0 - smooth(0.15, 0.5, hard) as f64 * smoothstep(0.0, 25.0, d));
         let h = noise::lerp(land, h, own);
         (h, d as f32, (1.0 - smoothstep(180.0, 420.0, t)) as f32)
     }
@@ -396,7 +414,7 @@ impl Planet {
 
         // Strips narrower than a sample would show as scattered dots.
         let narrow = |w: f64| (2.0 * w / min_wavelength.max(1.0) - 1.0).clamp(0.0, 1.0) as f32;
-        let river = if g.bank < 9_000.0 && g.river > h { g.river } else { f64::MIN };
+        let river = if g.bank < 10.0 && g.river > h { g.river } else { f64::MIN };
         let water = if h < 0.0 { 0.0f64.max(river) } else { river };
         let depth = (water - h).max(0.0) as f32;
 

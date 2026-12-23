@@ -4,12 +4,13 @@
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, texture_entry};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Shadow};
-use crate::terrain::{TILE_ATTRIBUTES, TILE_SHADER, Terrain, WATER_STRIDE};
+use crate::terrain::{TILE_ATTRIBUTES, TILE_SHADER, TILE_STRIDE, Terrain, WATER_STRIDE};
 
 pub struct Water {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     ripples: wgpu::TextureView,
+    materials: wgpu::TextureView,
     repeat: wgpu::Sampler,
     clamp: wgpu::Sampler,
     scene: Scene,
@@ -22,7 +23,7 @@ struct Scene {
 }
 
 impl Water {
-    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shadow: &Shadow) -> Self {
+    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shadow: &Shadow, terrain: &Terrain) -> Self {
         let filtered = wgpu::TextureSampleType::Float { filterable: true };
         let sampler = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -38,9 +39,19 @@ impl Water {
                 texture_entry(2, filtered),
                 sampler(3),
                 sampler(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: filtered,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
-        let module = gpu.shader_parts("water", &[shadow::WGSL, TILE_SHADER, include_str!("shaders/water.wgsl")]);
+        let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, include_str!("shaders/water.wgsl")]);
         let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water"),
             bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
@@ -60,7 +71,7 @@ impl Water {
                         attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Uint16x2],
                     }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 48,
+                        array_stride: TILE_STRIDE,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &TILE_ATTRIBUTES,
                     }),
@@ -101,13 +112,14 @@ impl Water {
             ..Default::default()
         });
         let ripples = ripples(gpu);
-        let scene = Scene::new(gpu, &layout, &ripples, &repeat, &clamp, targets);
-        Self { pipeline, layout, ripples, repeat, clamp, scene }
+        let materials = terrain.materials.clone();
+        let scene = Scene::new(gpu, &layout, &ripples, &materials, &repeat, &clamp, targets);
+        Self { pipeline, layout, ripples, materials, repeat, clamp, scene }
     }
 
     /// Recreate whatever depends on the screen size.
     pub fn resize(&mut self, gpu: &Gpu, targets: &Targets) {
-        self.scene = Scene::new(gpu, &self.layout, &self.ripples, &self.repeat, &self.clamp, targets);
+        self.scene = Scene::new(gpu, &self.layout, &self.ripples, &self.materials, &self.repeat, &self.clamp, targets);
     }
 
     pub fn draw(
@@ -152,6 +164,7 @@ impl Scene {
         gpu: &Gpu,
         layout: &wgpu::BindGroupLayout,
         ripples: &wgpu::TextureView,
+        materials: &wgpu::TextureView,
         repeat: &wgpu::Sampler,
         clamp: &wgpu::Sampler,
         targets: &Targets,
@@ -185,6 +198,7 @@ impl Scene {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(ripples) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(repeat) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(clamp) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(materials) },
             ],
         });
         Self { color, depth, bind_group }

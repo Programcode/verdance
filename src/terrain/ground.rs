@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3, vec3};
 use rayon::prelude::*;
 
 const N: usize = 512;
-const LAYERS: u32 = 9;
+const LAYERS: u32 = 10;
 
 /// One material before it becomes textures. Heights are metres.
 struct Patch {
@@ -22,7 +22,7 @@ pub struct GroundTextures {
 }
 
 pub fn create(gpu: &Gpu) -> GroundTextures {
-    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots];
+    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat];
     let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
     let array = |label, format| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -392,14 +392,29 @@ fn snow() -> Patch {
 }
 
 fn sand() -> Patch {
-    Patch::new(2.0, |p| {
-        let bend = fbm(p, 3, 3, 71) * 0.9;
-        let ripple = ((p.y * 14.0 + bend) * std::f32::consts::TAU).sin();
+    let mut p = Patch::new(2.0, |p| {
+        // Soft hollows and washed runs, no rows of ripples.
+        let warp = p + Vec2::new(fbm(p, 3, 4, 71), fbm(p, 3, 4, 74)) * 0.22;
+        let hollow = fbm(warp, 4, 4, 75);
+        let wash = fbm(Vec2::new(warp.x, warp.y), 11, 3, 76);
         let grain = noise(p, 220, 72);
-        let tone = 0.5 + 0.2 * ripple + 0.3 * grain + 0.6 * fbm(p, 5, 4, 73);
-        let color = vec3(0.27, 0.205, 0.135).lerp(vec3(0.44, 0.355, 0.25), tone.clamp(0.0, 1.0));
-        (ripple * 0.007 + grain * 0.0016 + bend * 0.01, color, 0.9)
-    })
+        let tone = 0.45 + 0.35 * grain + 0.7 * hollow + 0.3 * wash;
+        let color = vec3(0.20, 0.150, 0.098).lerp(vec3(0.37, 0.295, 0.205), tone.clamp(0.0, 1.0));
+        (hollow * 0.030 + wash * 0.008 + grain * 0.0016, color, 0.9)
+    });
+    // Washed-up grit, twigs and bits of leaf.
+    for (at, r, _) in p.scatter(420, 77) {
+        let size = 0.004 + 0.012 * r[0].powi(4);
+        let tone = vec3(0.16, 0.13, 0.10) * (0.4 + 1.2 * r[1]);
+        p.stamp(at, Vec2::new(size, size * (0.5 + 0.5 * r[2])), r[3] * 6.3, |q| {
+            let d = q.length_squared();
+            (d < 1.0).then(|| ((1.0 - d).sqrt() * size * 0.7, tone, 0.6))
+        });
+    }
+    for (at, r, _) in p.scatter(16, 78) {
+        twig(&mut p, at, r);
+    }
+    p
 }
 
 /// The top of the forest from above. 128 m across, crowns 6 to 14 m wide.
@@ -460,6 +475,37 @@ fn roots() -> Patch {
     p
 }
 
+/// Fallen leaves lying on still water, in drifts. 4 m across. Height is coverage here.
+fn afloat() -> Patch {
+    let mut p = Patch::new(4.0, |_| (0.0, vec3(0.10, 0.075, 0.03), 0.4));
+    let tones = [
+        vec3(0.42, 0.25, 0.045),
+        vec3(0.34, 0.27, 0.06),
+        vec3(0.40, 0.13, 0.03),
+        vec3(0.16, 0.19, 0.05),
+        vec3(0.24, 0.12, 0.045),
+    ];
+    for (at, r, id) in p.scatter(520, 101) {
+        // Leaves gather where others have.
+        if fbm(at / 4.0, 3, 3, 102) + 0.35 * r[4] < 0.12 {
+            continue;
+        }
+        let tone = tones[id as usize % tones.len()] * (0.6 + 0.6 * r[3]);
+        let long = 0.025 + 0.045 * r[0];
+        let wide = long * (0.34 + 0.25 * r[1]);
+        p.stamp(at, Vec2::new(long, wide), r[2] * 6.3, |q| {
+            if q.y.abs() > (1.0 - q.x * q.x).powf(0.8) {
+                return None;
+            }
+            let rib = 1.0 - smooth(0.0, 0.10, q.y.abs());
+            Some((1.0, tone * (0.8 + 0.4 * rib) * (1.0 - 0.3 * q.length_squared()), 0.35))
+        });
+        // Equal heights: overlapping leaves must not climb.
+        p.height.iter_mut().for_each(|h| *h = h.min(1.0));
+    }
+    p
+}
+
 impl Patch {
     /// One short length of root: a ridged half-cylinder at an absolute height.
     fn lay_root(&mut self, at: Vec2, heading: f32, thick: f32, rise: f32, seed: u32) {
@@ -505,6 +551,7 @@ pub fn save_previews(folder: &std::path::Path) {
         ("sand", sand),
         ("canopy", canopy),
         ("roots", roots),
+        ("afloat", afloat),
     ];
     makers.par_iter().for_each(|(name, make)| {
         let (color, shape) = &mips(make())[0];

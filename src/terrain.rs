@@ -24,7 +24,7 @@ use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
 use build::{Builders, COVER, PATCHES_PER_QUARTER, QUADS, RELIEF, SIDE, TileData, VERTS, Vertex, Want, WaterVertex, grid_index};
 pub use ground::save_previews;
-use tree::{MAX_LEVEL, TileId, MORPH_START, below_horizon, morph, tile_size};
+use tree::{Focus, GROWTH, MAX_LEVEL, TileId, MORPH_START, below_horizon, morph, tile_size};
 
 /// Tiles held at once. With their textures this is about 230 MB.
 const SLOTS: usize = COLUMNS * 46;
@@ -51,6 +51,8 @@ struct Instance {
     cover_step: f32,
     /// Atlas slot, parent's slot | quadrant << 16 | face << 20 | level << 24, tile x and y.
     ids: [u32; 4],
+    /// The landmark relative to the eye, and how much closer it counts.
+    focus: [f32; 4],
 }
 
 struct Tile {
@@ -92,6 +94,8 @@ pub struct TerrainStats {
     /// Quarters that changed level since the last frame, and the furthest any vertex jumped doing it.
     pub switches: u32,
     pub switch_pixels: f32,
+    /// Level of the tile that jumped furthest.
+    pub switch_level: u8,
     pub switch_pixels_worst: f32,
 }
 
@@ -99,6 +103,8 @@ pub struct Terrain {
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     ground: wgpu::BindGroup,
+    /// Close-up materials, which also supply what floats on water.
+    pub(crate) materials: wgpu::TextureView,
     relief: wgpu::Texture,
     cover: wgpu::Texture,
     extra: wgpu::Texture,
@@ -116,14 +122,17 @@ pub struct Terrain {
     ranges: [f64; MAX_LEVEL as usize + 1],
     drawn: Vec<Drawn>,
     eye: DVec3,
+    landmark: DVec3,
+    focus: Focus,
     tick: u64,
     last_update: Option<(Instant, f64)>,
     build_ms_total: f64,
     pub stats: TerrainStats,
 }
 
-pub const TILE_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Uint32x4];
+pub const TILE_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+    wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Uint32x4, 7 => Float32x4];
+pub(crate) const TILE_STRIDE: u64 = size_of::<Instance>() as u64;
 
 impl Terrain {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
@@ -163,7 +172,7 @@ impl Terrain {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 4,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
         let texture = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
@@ -243,6 +252,7 @@ impl Terrain {
             pipeline,
             shadow_pipeline,
             ground,
+            materials: textures.color,
             relief,
             cover,
             extra,
@@ -262,6 +272,8 @@ impl Terrain {
             ranges: [0.0; MAX_LEVEL as usize + 1],
             drawn: Vec::new(),
             eye: DVec3::ZERO,
+            landmark: planet.site().landmark,
+            focus: Focus::default(),
             tick: 0,
             last_update: None,
             build_ms_total: 0.0,
@@ -280,6 +292,7 @@ impl Terrain {
         let start = Instant::now();
         self.tick += 1;
         self.eye = view.eye;
+        self.focus = Focus::new(self.landmark, view.eye);
         // Blend on the trip clock, or on real time while the clock is held.
         let step = self.last_update.map_or(0.0, |(at, clock)| {
             let trip = view.time - clock;
@@ -332,6 +345,7 @@ impl Terrain {
             let begins = self.ranges[level as usize - 1] * MORPH_START * 0.99;
             let mut limit = full.min(begins);
             let mut next = Vec::new();
+            let mut nearest_child = f64::MAX;
             for id in &inside {
                 let tile = self.tiles.get_mut(id).expect("parents stay loaded");
                 tile.wanted = self.tick;
@@ -339,20 +353,22 @@ impl Terrain {
                 let mut nearest = [f64::MAX; 4];
                 for q in 0..4 {
                     let bounds = data.quarters[q];
-                    let mut distance = (bounds.center.distance(self.eye) - bounds.radius).max(0.0);
+                    let relative = (bounds.center - self.eye).as_vec3();
+                    let mut distance = self.focus.judge_sphere(relative, bounds.radius as f32).0 as f64;
                     if distance < full * ahead {
                         let offset = (data.origin - self.eye).as_vec3();
                         let patches = &data.patches[q * PATCHES_PER_QUARTER..][..PATCHES_PER_QUARTER];
                         let (near, far) = patches.iter().fold((f32::MAX, 0.0f32), |(near, far), p| {
-                            let d = (p.xyz() + offset).length();
-                            (near.min(d - p.w), far.max(d + p.w))
+                            let (a, b) = self.focus.judge_sphere(p.xyz() + offset, p.w);
+                            (near.min(a), far.max(b))
                         });
-                        distance = near.max(0.0) as f64;
-                        if far as f64 > begins {
-                            limit = limit.min(distance);
-                        }
+                        distance = near as f64;
+                        // Close in on that limit gradually. A sudden one would make the ground jump.
+                        let room = (begins - far as f64).max(0.0) / (0.1 * begins);
+                        limit = limit.min(distance + room * full);
                     }
                     nearest[q] = distance;
+                    nearest_child = nearest_child.min(distance);
                     if distance > full * ahead || below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
                         continue;
                     }
@@ -369,7 +385,9 @@ impl Terrain {
                 self.tiles.get_mut(id).expect("still loaded").near = nearest;
             }
             let old = self.ranges[level as usize];
-            let range = limit.min(old + step * 1.5 * full).max(0.0);
+            // Growing up to the nearest tile shows nothing, so that part can happen at once.
+            let hidden = nearest_child.min(full).max(0.3);
+            let range = limit.min(old.max(hidden) * (3.0 * step).exp().min(GROWTH)).max(0.0);
             settled &= range >= limit;
             self.ranges[level as usize] = range;
             in_use += next.len();
@@ -437,6 +455,7 @@ impl Terrain {
                 id.x,
                 id.y,
             ],
+            focus: self.focus.at.extend(self.focus.closer).to_array(),
         }
     }
 
@@ -506,8 +525,13 @@ impl Terrain {
         true
     }
 
-    /// Where the drawn ground crosses the line from the planet's centre along `dir`, metres above sea level.
+    /// Height of the drawn ground along `dir`, metres above sea level.
     pub fn drawn_height(&self, dir: DVec3) -> Option<f64> {
+        self.drawn_point(dir).map(|p| p.length() - PLANET_RADIUS)
+    }
+
+    /// The drawn ground belonging to `dir`. Straight below it, except where rock leans out.
+    fn drawn_point(&self, dir: DVec3) -> Option<DVec3> {
         let (face, a, b) = tree::locate(dir);
         let mut id = TileId::root(face);
         loop {
@@ -523,11 +547,12 @@ impl Terrain {
             }
             let (x, y) = (u * QUADS as f64, v * QUADS as f64);
             let (i, j) = ((x as usize).min(QUADS - 1), (y as usize).min(QUADS - 1));
-            let side = if x - i as f64 > y - j as f64 { (i + 1, j) } else { (i, j + 1) };
+            let (x, y) = (x - i as f64, y - j as f64);
+            let side = if x > y { (i + 1, j) } else { (i, j + 1) };
             let [p, q, r] =
                 [(i, j), (i + 1, j + 1), side].map(|(i, j)| self.drawn_vertex(data, grid_index(i, j)));
-            let normal = (q - p).cross(r - p);
-            return Some((data.origin + p).dot(normal) / dir.dot(normal) - PLANET_RADIUS);
+            let point = p + if x > y { (r - p) * (x - y) + (q - p) * y } else { (r - p) * (y - x) + (q - p) * x };
+            return Some(data.origin + point);
         }
     }
 
@@ -535,7 +560,7 @@ impl Terrain {
     fn drawn_vertex(&self, tile: &TileData, k: usize) -> DVec3 {
         let v = &tile.verts[k];
         let (pos, coarse) = (Vec3::from(v.pos).as_dvec3(), Vec3::from(v.coarse).as_dvec3());
-        let distance = (tile.origin + coarse).distance(self.eye);
+        let distance = self.focus.judge((tile.origin - self.eye + coarse).as_vec3()) as f64;
         pos.lerp(coarse, morph(distance, self.ranges[tile.id.level as usize]))
     }
 
@@ -554,14 +579,20 @@ impl Terrain {
                     _ => id.dir(1.0 + out, along),
                 };
                 let (inside, outside) = (at(-near), at(near));
-                let (Some(a), Some(b)) = (self.drawn_height(inside), self.drawn_height(outside)) else { continue };
-                let distance = (inside * (PLANET_RADIUS + a)).distance(self.eye);
-                if !below_horizon(self.eye, inside * (PLANET_RADIUS + a), 0.0, PLANET_RADIUS + a) {
-                    widest = widest.max((a - b).abs() / distance * pixels);
+                let (Some(a), Some(b)) = (self.drawn_point(inside), self.drawn_point(outside)) else { continue };
+                if !below_horizon(self.eye, a, 0.0, a.length()) {
+                    // The two samples are a hair apart along the ground, which is not a gap.
+                    let apart = (a.distance(b) - 4.0 * near * id.size()).max(0.0);
+                    widest = widest.max(apart / a.distance(self.eye) * pixels);
                 }
             }
         }
         widest
+    }
+
+    /// Range of every level, metres. For tests.
+    pub fn ranges(&self) -> &[f64] {
+        &self.ranges
     }
 
     fn measure_switches(&mut self, before: &[Drawn], pixels: f32) {
@@ -587,8 +618,12 @@ impl Terrain {
                     let v = &tile.data.verts[k];
                     let (pos, coarse) = (Vec3::from(v.pos), Vec3::from(v.coarse));
                     let distance = (tile.data.origin + coarse.as_dvec3()).distance(self.eye);
-                    let left = 1.0 - morph(distance, range) as f32;
-                    worst = worst.max(left * pos.distance(coarse) / distance.max(0.1) as f32 * pixels);
+                    let judged = self.focus.judge((tile.data.origin - self.eye).as_vec3() + coarse) as f64;
+                    let left = 1.0 - morph(judged, range) as f32;
+                    let jump = left * pos.distance(coarse) / distance.max(0.1) as f32 * pixels;
+                    if jump > worst {
+                        (worst, self.stats.switch_level) = (jump, id.level);
+                    }
                 }
             }
         }
@@ -614,19 +649,24 @@ impl Terrain {
 
     fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) -> (u32, u32) {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_vertex_buffer(1, self.instances.slice(..));
         let mut count = (0, 0);
         self.for_each_visible(matrix, |d, quarters| {
-            let base = (self.tiles[&d.id].slot * VERTS) as i32;
-            self.draw_quarters(pass, quarters, base, d.instance);
+            self.bind_tile(pass, d, &self.vertices, self.tiles[&d.id].slot * VERTS * size_of::<Vertex>());
+            self.draw_quarters(pass, quarters);
             count.0 += 1;
             count.1 += quarters.count_ones() * self.quarter_indices / 3;
         });
         count
     }
 
-    fn draw_quarters(&self, pass: &mut wgpu::RenderPass<'_>, quarters: u8, base: i32, instance: u32) {
+    /// Point the vertex buffers at one tile. The Mac runner's graphics driver keeps
+    /// only 16 bits of a draw's base vertex, and there are more vertices than that.
+    fn bind_tile(&self, pass: &mut wgpu::RenderPass<'_>, d: &Drawn, vertices: &wgpu::Buffer, offset: usize) {
+        pass.set_vertex_buffer(0, vertices.slice(offset as u64..));
+        pass.set_vertex_buffer(1, self.instances.slice((d.instance as usize * size_of::<Instance>()) as u64..));
+    }
+
+    fn draw_quarters(&self, pass: &mut wgpu::RenderPass<'_>, quarters: u8) {
         let n = self.quarter_indices;
         let mut q = 0;
         while q < 4 {
@@ -635,7 +675,7 @@ impl Terrain {
                 q += 1;
             }
             if q > first {
-                pass.draw_indexed(first * n..q * n, base, instance..instance + 1);
+                pass.draw_indexed(first * n..q * n, 0, 0..1);
             } else {
                 q += 1;
             }
@@ -658,14 +698,13 @@ impl Terrain {
     /// The water surfaces of the tiles in view. The caller sets the pipeline and its other bindings.
     pub(crate) fn draw_water(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.set_vertex_buffer(0, self.water_vertices.slice(..));
-        pass.set_vertex_buffer(1, self.instances.slice(..));
         let grid = (QUADS * QUADS / 4 * 6) as u32;
         self.for_each_visible(matrix, |d, quarters| {
             let Some(slot) = self.tiles[&d.id].water_slot else { return };
+            self.bind_tile(pass, d, &self.water_vertices, slot * SIDE * SIDE * size_of::<WaterVertex>());
             for q in (0..4).filter(|q| quarters >> q & 1 == 1) {
                 let first = q * self.quarter_indices;
-                pass.draw_indexed(first..first + grid, (slot * SIDE * SIDE) as i32, d.instance..d.instance + 1);
+                pass.draw_indexed(first..first + grid, 0, 0..1);
             }
         });
     }

@@ -30,7 +30,7 @@ const BLUE: u32 = 64;
 const TILES: [f64; 4] = [13_000.0, 47_000.0, 2_300.0, 310.0];
 /// High cloud: metres per repeat across the wind, and how much of the length along it is taken out.
 const HIGH_TILE: f64 = 16_000.0;
-const STRETCH: f64 = 0.86;
+const STRETCH: f64 = 0.68;
 /// Metres per second, east and north at the landmark.
 const WIND: DVec2 = DVec2::new(9.0, 3.0);
 
