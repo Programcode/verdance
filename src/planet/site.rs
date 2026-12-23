@@ -3,76 +3,67 @@
 //! Local coordinates are metres on the plane touching the planet at the centre of the curl: x east, y north.
 
 use super::noise::{at, hash, lerp, smoothstep, unit};
-use super::{PLANET_RADIUS as R, east_north_up};
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
-
-const LATITUDE: f64 = 11.0;
-const LONGITUDE: f64 = 24.0;
-
-#[derive(Clone, Copy)]
-pub struct Local {
-    pub east: DVec3,
-    pub north: DVec3,
-    pub up: DVec3,
-}
-
-impl Local {
-    pub fn new() -> Self {
-        let (lat, lon) = (LATITUDE.to_radians(), LONGITUDE.to_radians());
-        let up = DVec3::new(lat.cos() * lon.cos(), lat.sin(), -lat.cos() * lon.sin());
-        let (east, north, up) = east_north_up(up);
-        Self { east, north, up }
-    }
-
-    /// Only meaningful on the near side of the planet, see `faces`.
-    #[inline]
-    pub fn to_local(&self, dir: DVec3) -> (f64, f64) {
-        let k = R / dir.dot(self.up);
-        (dir.dot(self.east) * k, dir.dot(self.north) * k)
-    }
-
-    #[inline]
-    pub fn faces(&self, dir: DVec3) -> bool {
-        dir.dot(self.up) > 0.8
-    }
-
-    pub fn to_dir(&self, x: f64, y: f64) -> DVec3 {
-        (self.up * R + self.east * x + self.north * y).normalize()
-    }
-}
 
 /// Height of the valley floor around the clearing.
 pub const FLOOR: f64 = 386.0;
 
-/// Control points of the river in kilometres, with the water level there in metres and half its width in metres.
-/// It rises in the south-eastern mountains, turns inside the curl and leaves through the gap.
-const RIVER: &[(f64, f64, f64, f64)] = &[
-    (128.0, -168.0, 1180.0, 6.0),
-    (104.0, -140.0, 890.0, 9.0),
-    (78.0, -112.0, 690.0, 12.0),
-    (60.0, -82.0, 560.0, 15.0),
-    (37.0, -55.0, 474.0, 17.0),
-    (20.0, -33.0, 430.0, 18.0),
-    (7.5, -21.5, 407.0, 19.0),
-    (1.5, -13.0, 396.0, 20.0),
-    (-2.2, -6.4, 390.5, 21.0),
-    (1.2, -1.2, 386.5, 21.0),
-    (3.9, 2.4, 384.2, 22.0),
-    (3.2, 6.3, 382.0, 22.0),
-    (0.4, 8.0, 380.4, 23.0),
-    (-2.4, 7.2, 378.9, 24.0),
-    (-5.2, 4.6, 376.8, 23.0),
-    (-8.3, 5.2, 372.0, 19.0),
-    (-12.4, 8.6, 361.0, 25.0),
-    (-20.0, 15.5, 346.0, 32.0),
-    (-34.0, 30.0, 318.0, 42.0),
-    (-56.0, 46.0, 262.0, 60.0),
-    (-78.0, 75.0, 184.0, 85.0),
-    (-104.0, 95.0, 92.0, 120.0),
-    (-124.0, 122.0, 14.0, 190.0),
-    (-140.0, 138.0, 0.0, 330.0),
-    (-165.0, 160.0, -2.0, 420.0),
+type Course = &'static [(f64, f64, f64, f64)];
+
+/// Rivers as control points in kilometres, with the water level there in metres and half the width in metres.
+/// Where the width swells, the river is a lake.
+///
+/// The first rises in the south-eastern mountains, turns inside the curl, leaves through the gap and fills a lake beyond it.
+/// The second drains the northern mountains through a long lake that lies towards the morning sun.
+const RIVERS: [Course; 2] = [
+    &[
+        (128.0, -168.0, 1180.0, 6.0),
+        (104.0, -140.0, 890.0, 9.0),
+        (78.0, -112.0, 690.0, 12.0),
+        (60.0, -82.0, 560.0, 15.0),
+        (37.0, -55.0, 474.0, 17.0),
+        (20.0, -33.0, 430.0, 18.0),
+        (7.5, -21.5, 407.0, 19.0),
+        (1.5, -13.0, 396.0, 20.0),
+        (-2.2, -6.4, 390.5, 21.0),
+        (1.2, -1.2, 386.5, 21.0),
+        (4.0, 1.4, 384.6, 22.0),
+        (3.3, 4.6, 382.4, 22.0),
+        (0.3, 5.75, 380.4, 23.0),
+        (-2.6, 5.1, 378.9, 24.0),
+        (-5.4, 3.7, 376.8, 23.0),
+        (-8.3, 5.2, 372.0, 19.0),
+        (-12.4, 8.6, 357.0, 25.0),
+        (-19.0, 13.5, 337.0, 40.0),
+        (-24.0, 19.0, 330.0, 300.0),
+        (-31.0, 27.5, 330.0, 2300.0),
+        (-41.0, 36.0, 330.0, 3700.0),
+        (-52.0, 43.0, 330.0, 2600.0),
+        (-60.0, 52.0, 330.0, 900.0),
+        (-65.0, 60.0, 329.0, 70.0),
+        (-80.0, 76.0, 205.0, 95.0),
+        (-104.0, 95.0, 92.0, 130.0),
+        (-124.0, 122.0, 14.0, 210.0),
+        (-140.0, 138.0, 0.0, 420.0),
+        (-165.0, 160.0, -2.0, 600.0),
+    ],
+    &[
+        (96.0, 96.0, 1250.0, 8.0),
+        (84.0, 80.0, 760.0, 14.0),
+        (72.0, 66.0, 420.0, 30.0),
+        (66.0, 58.0, 352.0, 500.0),
+        (56.0, 49.0, 352.0, 2700.0),
+        (43.0, 42.0, 352.0, 3300.0),
+        (31.0, 41.0, 352.0, 1900.0),
+        (22.0, 47.0, 352.0, 600.0),
+        (17.0, 56.0, 350.0, 50.0),
+        (4.0, 78.0, 268.0, 60.0),
+        (-18.0, 108.0, 160.0, 85.0),
+        (-38.0, 146.0, 60.0, 130.0),
+        (-62.0, 178.0, 4.0, 260.0),
+        (-78.0, 205.0, -2.0, 500.0),
+    ],
 ];
 
 #[derive(Clone, Copy)]
@@ -82,14 +73,18 @@ pub struct Bank {
     pub half: f64,
 }
 
-/// The river as a fine chain of points.
-pub fn river(seed: u32) -> Vec<Bank> {
+/// Every river as a fine chain of points. The first passes the clearing.
+pub fn rivers(seed: u32) -> Vec<Vec<Bank>> {
+    RIVERS.iter().enumerate().map(|(i, r)| river(r, seed + 7 * i as u32)).collect()
+}
+
+fn river(course: Course, seed: u32) -> Vec<Bank> {
     let point = |i: isize| {
-        let i = i.clamp(0, RIVER.len() as isize - 1) as usize;
-        DVec2::new(RIVER[i].0, RIVER[i].1) * 1000.0
+        let i = i.clamp(0, course.len() as isize - 1) as usize;
+        DVec2::new(course[i].0, course[i].1) * 1000.0
     };
     let mut line: Vec<Bank> = Vec::new();
-    for i in 0..RIVER.len() as isize - 1 {
+    for i in 0..course.len() as isize - 1 {
         let (p0, p1, p2, p3) = (point(i - 1), point(i), point(i + 1), point(i + 2));
         let k = |a: DVec2, b: DVec2| (b - a).length().sqrt().max(1.0);
         let (t1, t2, t3) = (k(p0, p1), k(p1, p2), k(p2, p3));
@@ -97,7 +92,7 @@ pub fn river(seed: u32) -> Vec<Bank> {
         let m1 = ((p1 - p0) / t1 - (p2 - p0) / (t1 + t2) + (p2 - p1) / t2) * t2;
         let m2 = ((p2 - p1) / t2 - (p3 - p1) / (t2 + t3) + (p3 - p2) / t3) * t2;
         let steps = ((p2 - p1).length() / 40.0).ceil() as usize;
-        let (a, b) = (RIVER[i as usize], RIVER[i as usize + 1]);
+        let (a, b) = (course[i as usize], course[i as usize + 1]);
         for s in 0..steps {
             let t = s as f64 / steps as f64;
             let (t2, t3) = (t * t, t * t * t);
@@ -106,17 +101,20 @@ pub fn river(seed: u32) -> Vec<Bank> {
         }
     }
     // Meanders, wider where the river is wider.
-    let mut along = 0.0;
+    let (mut along, mut turns) = (0.0, 0.0);
     let old = line.clone();
     for i in 1..line.len() - 1 {
-        along += (old[i].at - old[i - 1].at).length();
+        let gone = (old[i].at - old[i - 1].at).length();
+        along += gone;
+        turns += gone / (old[i].half * 50.0).max(600.0);
         let side = (old[i + 1].at - old[i - 1].at).normalize().perp();
-        let swing = old[i].half;
+        // Lakes keep their course, rivers wander across the valley.
+        let swing = old[i].half.min(130.0) * smoothstep(1500.0, 300.0, old[i].half);
         let home = smoothstep(9_000.0, 40_000.0, old[i].at.length());
         let p = DVec3::new(along, 0.0, 0.0);
-        let far = at(p, 9000.0, seed + 71) * 1900.0 * home;
-        let mid = at(p, swing * 55.0, seed + 72) * swing * lerp(5.5, 13.0, home);
-        let small = at(p, 520.0, seed + 73) * 34.0;
+        let far = at(p, 9000.0, seed + 71) * 1900.0 * home * smoothstep(1500.0, 300.0, old[i].half);
+        let mid = at(DVec3::new(turns, 0.0, 0.0), 1.0, seed + 72) * swing * lerp(5.0, 9.0, home);
+        let small = at(p, 640.0, seed + 73) * 26.0;
         line[i].at += side * (far + mid + small);
     }
     line
@@ -139,42 +137,57 @@ fn radius(angle: f64) -> f64 {
     17_500.0 - 10_200.0 * (angle - TAIL) / (HEAD - TAIL)
 }
 
-/// Blades of rock along the crest: angle, height, reach back towards the tail and forward towards the head, in degrees.
-/// Each climbs towards the head of the curl and then breaks off, so the skyline reads as a row of leaning fins.
-const BLADES: &[(f64, f64, f64, f64)] = &[
-    (-44.0, 420.0, 16.0, 7.0),
-    (-27.0, 780.0, 17.0, 6.0),
-    (-11.0, 1050.0, 17.0, 5.0),
-    (5.0, 1480.0, 18.0, 5.0),
-    (20.0, 1720.0, 17.0, 5.5),
-    (36.0, 2230.0, 19.0, 5.0),
-    (50.0, 2420.0, 16.0, 5.0),
-    (66.0, 2960.0, 19.0, 5.5),
-    (79.0, 2880.0, 14.0, 5.0),
-    (97.0, 3680.0, 22.0, 7.0),
-    (110.0, 3020.0, 14.0, 6.0),
-    (124.0, 2740.0, 15.0, 5.0),
-    (137.0, 2350.0, 13.0, 4.6),
+/// The unbroken wall under the blades: angle and height.
+const WALL: &[(f64, f64)] = &[
+    (-62.0, 0.0), (-50.0, 190.0), (-34.0, 430.0), (-12.0, 760.0), (8.0, 1090.0), (28.0, 1480.0), (48.0, 1840.0), (68.0, 2240.0),
+    (86.0, 2640.0), (100.0, 2820.0), (112.0, 2500.0), (126.0, 2130.0), (136.0, 1890.0), (140.5, 1690.0), (143.5, 260.0), (145.5, 0.0),
     // The gap where the river leaves.
-    (163.0, 2480.0, 9.5, 5.0),
-    (178.0, 1640.0, 7.5, 4.6),
-    (190.5, 1050.0, 6.0, 4.2),
-    (201.0, 560.0, 5.0, 4.0),
+    (152.5, 0.0), (154.5, 300.0), (157.5, 1560.0), (165.0, 1690.0), (170.0, 620.0), (174.0, 700.0), (180.0, 880.0), (184.5, 230.0),
+    (188.0, 330.0), (192.5, 420.0), (197.0, 90.0), (208.0, 0.0),
+];
+
+/// Blades of rock that break out of the wall: angle, height, reach back towards the tail and forward towards the head in degrees,
+/// and how hollow the climb is (below 1 swells, above 1 sags).
+/// Each climbs towards the head of the curl and then breaks off, so the skyline reads as a row of leaning fins.
+const BLADES: &[(f64, f64, f64, f64, f64)] = &[
+    (-41.0, 560.0, 13.0, 2.6, 1.3),
+    (-24.0, 860.0, 9.0, 2.0, 1.0),
+    (-9.0, 1290.0, 14.0, 2.6, 1.5),
+    (3.0, 1380.0, 6.0, 1.7, 0.9),
+    (17.5, 1960.0, 15.0, 2.6, 1.5),
+    (25.5, 1790.0, 5.0, 1.6, 1.0),
+    (40.0, 2520.0, 17.0, 2.8, 1.6),
+    (52.0, 2380.0, 7.0, 2.0, 1.1),
+    (66.5, 3080.0, 17.0, 2.9, 1.6),
+    (74.0, 2790.0, 5.0, 1.8, 0.9),
+    (97.0, 3980.0, 27.0, 4.2, 1.9),
+    (105.0, 3130.0, 6.0, 2.2, 1.0),
+    (117.5, 2990.0, 11.0, 2.4, 1.4),
+    (124.5, 2480.0, 5.0, 1.6, 1.0),
+    (138.0, 2620.0, 14.0, 3.4, 1.5),
+    (164.5, 2500.0, 11.0, 4.0, 1.4),
+    (180.0, 1500.0, 7.5, 3.0, 1.3),
+    (192.8, 830.0, 5.5, 2.8, 1.2),
 ];
 pub const SUMMIT: f64 = 97.0;
 
 fn crest_height(angle: f64) -> f64 {
-    let mut top = 0.0f64;
-    let mut sum = 0.0f64;
-    for &(a, h, back, front) in BLADES {
-        let d = angle - a;
-        let f = if d < 0.0 { 1.0 - (-d / back).powf(1.45) } else { (1.0 - d / front).max(0.0).powf(1.5) };
-        let v = h * f.max(0.0);
-        top = top.max(v);
-        sum += v.powi(6);
+    let i = WALL.partition_point(|w| w.0 <= angle);
+    if i == 0 || i == WALL.len() {
+        return 0.0;
     }
-    // Slightly rounded where blades meet.
-    lerp(top, sum.powf(1.0 / 6.0), 0.6)
+    let (a, b) = (WALL[i - 1], WALL[i]);
+    let wall = lerp(a.1, b.1, smoothstep(a.0, b.0, angle));
+    let mut top = wall;
+    for &(a, h, back, front, hollow) in BLADES {
+        let d = angle - a;
+        if d > -back && d < front {
+            let f = if d < 0.0 { (1.0 + d / back).powf(hollow) } else { (1.0 - d / front).powf(0.8) };
+            // Grow out of the wall instead of starting at its foot.
+            top = top.max(wall + (h - wall).max(0.0) * f);
+        }
+    }
+    top
 }
 
 pub fn crest(p: DVec2, seed: u32) -> Crest {
@@ -187,15 +200,18 @@ pub fn crest(p: DVec2, seed: u32) -> Crest {
     let wobble = at(q, 6200.0, seed + 81) * 420.0 + at(q, 1900.0, seed + 82) * 170.0;
     let lean = {
         let mut l = 0.0;
-        for (i, &(a, _, back, front)) in BLADES.iter().enumerate() {
+        for (i, &(a, _, back, front, _)) in BLADES.iter().enumerate() {
             let d = angle - a;
             let w = smoothstep(-back * 0.7, -back * 0.2, d) * smoothstep(front, front * 0.3, d);
-            l += w * if i % 2 == 0 { 210.0 } else { -190.0 };
+            l += w * if i % 2 == 0 { 170.0 } else { -150.0 };
         }
         l
     };
     let out = (p.length() - radius(angle) - wobble - lean) * 0.982;
-    Crest { angle, out, top: crest_height(angle) }
+    // A chipped skyline.
+    let along = DVec3::new(angle.to_radians() * radius(angle), 0.0, 0.0);
+    let chips = at(along, 640.0, seed + 86) * 0.045 + at(along, 230.0, seed + 87) * 0.025;
+    Crest { angle, out, top: crest_height(angle) * (1.0 + chips) }
 }
 
 pub fn on_crest(angle: f64) -> DVec2 {
@@ -213,16 +229,20 @@ pub fn ridge(p: DVec2, seed: u32) -> (f64, f64) {
     let size = 0.35 + 0.65 * (c.top / 3000.0).powf(0.8);
     let s = c.out / size;
     let along = c.angle.to_radians() * radius(c.angle);
-    let buttress = at(DVec3::new(along, s * 0.25, 0.0), 1150.0, seed + 83);
+    // Ribs and chutes that run down the wall. Crests are narrow, chutes are broad.
+    let rib = at(DVec3::new(along, s * 0.25, 0.0), 1300.0, seed + 83);
+    let buttress = 1.0 - 2.0 * (rib * rib + 0.01).sqrt() - 0.25;
     let small = at(DVec3::new(along, s * 0.3, 40.0), 420.0, seed + 84);
     let part = if s < 0.0 {
-        // The wall: an upper cliff, a ledge, a lower cliff, then a skirt of fallen rock.
-        let s = -s + buttress * 190.0 * smoothstep(60.0, 500.0, -s) + small * 60.0 * smoothstep(60.0, 300.0, -s);
+        // The wall: an upper cliff, a ledge, a lower cliff, then a skirt of fallen rock
+        // that reaches furthest below the chutes.
+        let s = -s - buttress * 300.0 * smoothstep(20.0, 500.0, -s) + small * 85.0 * smoothstep(20.0, 300.0, -s);
         let step = |a: f64, b: f64| smoothstep(a, b, s);
-        let upper = 0.50 * step(-90.0, 520.0);
-        let lower = 0.26 * step(760.0 + 90.0 * small, 1150.0);
+        let share = 0.12 * at(DVec3::new(along, 0.0, 90.0), 3400.0, seed + 88);
+        let upper = (0.50 + share) * step(-90.0, 520.0);
+        let lower = (0.26 - share) * step(760.0 + 90.0 * small, 1150.0);
         let ledge = 0.05 * step(480.0, 820.0);
-        let skirt = 0.19 * (1.0 - (-(s - 1000.0).max(0.0) / 620.0).exp());
+        let skirt = 0.19 * (1.0 - (-(s - 950.0).max(0.0) / (600.0 * (1.0 - 0.75 * buttress))).exp());
         1.0 - upper - lower - ledge - skirt
     } else {
         // The back: long ramps of tilted rock between deep furrows.
@@ -244,10 +264,10 @@ pub struct RiverField {
 }
 
 /// Beyond this distance the river has no say.
-pub const REACH: f64 = 2600.0;
+pub const REACH: f64 = 9000.0;
 
 impl RiverField {
-    pub fn new(line: &[Bank], n: usize, cell: f64, reach: f64) -> Self {
+    pub fn new(lines: &[Vec<Bank>], n: usize, cell: f64, reach: f64) -> Self {
         let half = n as f64 * cell * 0.5;
         let far = (reach as f32, 0.0f32, 1.0f32);
         let mut out = vec![far; n * n];
@@ -255,7 +275,7 @@ impl RiverField {
         out.par_chunks_mut(n * n / bands).enumerate().for_each(|(band, rows)| {
             let first = band * n / bands;
             let count = rows.len() / n;
-            for w in line.windows(2) {
+            for w in lines.iter().flat_map(|l| l.windows(2)) {
                 let (a, b) = (w[0], w[1]);
                 let lo = a.at.min(b.at) - DVec2::splat(reach);
                 let hi = a.at.max(b.at) + DVec2::splat(reach);
@@ -271,9 +291,11 @@ impl RiverField {
                         let off = p - (a.at + d * t);
                         let dist = off.length() as f32;
                         let o = &mut rows[(y - first) * n + x];
-                        if dist < o.0.abs() {
+                        // Nearest shore wins, so a lake is not cut by the stream beside it.
+                        let half_here = lerp(a.half, b.half, t) as f32;
+                        if dist < reach as f32 && dist - half_here < o.0.abs() - o.2 {
                             let side = if d.perp_dot(off) >= 0.0 { 1.0 } else { -1.0 };
-                            *o = (dist * side, lerp(a.level, b.level, t) as f32, lerp(a.half, b.half, t) as f32);
+                            *o = (dist * side, lerp(a.level, b.level, t) as f32, half_here);
                         }
                     }
                 }

@@ -3,13 +3,15 @@
 use super::erosion::{self, AROUND, Mesh, Rock};
 use super::grid::{Cube, face_dir, main_face, on_face};
 use super::noise::{at, fbm, hash, lerp, smoothstep, unit};
-use super::site::Local;
+use super::local::Local;
 use super::{PLANET_RADIUS as R, cache::Cache};
 use glam::DVec3;
 use rayon::prelude::*;
 
 const N: usize = 1024;
 const CLIMATE_N: usize = 256;
+
+pub const CODE: &[&str] = &[include_str!("globe.rs"), include_str!("erosion.rs"), include_str!("grid.rs"), include_str!("noise.rs"), include_str!("local.rs")];
 
 pub struct Globe {
     pub height: Cube,
@@ -87,14 +89,20 @@ impl Plan {
         let near = (x * x + y * y).sqrt();
         let home = if self.local.faces(dir) { 1.0 - smoothstep(2.6e5, 1.1e6, near) } else { 0.0 };
         let along = (x - y) * std::f64::consts::FRAC_1_SQRT_2;
-        let bend = fbm(p, 2.4e5, 5, 0.55, s + 3) * 6.0e4;
+        let bend = fbm(p, 2.4e5, 5, 0.55, s + 3) * 1.1e5;
         inland = lerp(inland, (along + bend + 1.75e5) * 1e-3, home);
 
         let belt_noise = 0.65 + 0.7 * fbm(p, 9.0e5, 4, 0.55, s + 4);
         let mut belt = squeeze * (-(edge / 2.4e5).powi(2)).exp() * belt_noise * smoothstep(-250.0, 200.0, inland);
         let old = smoothstep(0.25, 0.65, fbm(p, 2.6e6, 4, 0.5, s + 5)) * 0.35 * smoothstep(0.0, 300.0, inland);
         belt = (belt + old).max(0.0);
-        let home_belt = (-((along + bend * 0.8 - 2.5e5) / 7.5e4).powi(2)).exp() * 0.75 * (0.8 + 0.6 * fbm(p, 1.5e5, 4, 0.55, s + 6));
+        let home_belt = {
+            // A belt that rises in the south-east and bends round the north, so it stands behind the ridge on the way down.
+            let cross = (x + y) * std::f64::consts::FRAC_1_SQRT_2;
+            let bow = fbm(p, 3.0e5, 4, 0.5, s + 14) * 9.0e4;
+            let line = 1.28e5 - 1.5e5 * (cross.max(0.0) / 1.9e5).powi(2);
+            (-((along + bow - line) / 4.6e4).powi(2)).exp() * (0.85 + 0.9 * fbm(p, 1.4e5, 4, 0.55, s + 6)) * smoothstep(6.5e5, 3.5e5, near)
+        };
         belt = lerp(belt, home_belt, home).max(0.0);
 
         let height = if inland > 0.0 {
@@ -196,7 +204,7 @@ fn carve(plan: &Plan) -> Vec<f32> {
 
 impl Globe {
     pub fn new(plan: &Plan, cache: &Cache) -> Self {
-        let height = cache.get("globe", 6 * N * N, || carve(plan));
+        let height = cache.get("globe", CODE, 6 * N * N, || carve(plan));
 
         let mesh = CubeMesh { n: N };
         // Steepness of each cell, softened by averaging into the coarser grid.
@@ -292,7 +300,7 @@ fn rain(plan: &Plan, height: &[f32]) -> Vec<f32> {
         .map(|(&w, &d)| {
             let lat = d.y.asin().to_degrees().abs();
             let band = 1.0 - smoothstep(6.0, 17.0, lat) + 0.55 * smoothstep(33.0, 50.0, lat);
-            let v = w as f64 * 0.75 + band * 0.45 - 0.12 + 0.3 * fbm(d * R, 1.1e6, 5, 0.6, plan.seed + 61);
+            let v = w as f64 * 0.8 + band * 0.45 - 0.02 + 0.3 * fbm(d * R, 1.1e6, 5, 0.6, plan.seed + 61);
             let near = if plan.local.faces(d) {
                 let (x, y) = plan.local.to_local(d);
                 1.0 - smoothstep(2.5e5, 9.0e5, (x * x + y * y).sqrt())
