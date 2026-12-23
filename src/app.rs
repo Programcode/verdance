@@ -21,7 +21,8 @@ use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::Quality;
 use crate::renderer::Renderer;
-use crate::trip::{self, Sun, Trip};
+use crate::moon_trip::MoonTrip;
+use crate::trip::{Script, Sun, Trip};
 use crate::view::View;
 
 /// The window and what draws before anything else exists.
@@ -42,10 +43,25 @@ struct World {
     player: Player,
     sun: Sun,
     trees: Trees,
+    /// What plays when nobody is at the controls.
+    script: Option<Box<dyn Script>>,
+}
+
+/// A scripted trip to watch.
+#[derive(Clone, Copy)]
+pub enum Watch {
+    Planet,
+    Moon,
 }
 
 impl World {
-    fn new(gpu: &Gpu, size: (u32, u32), format: wgpu::TextureFormat, shaped: &AtomicBool) -> Self {
+    fn new(
+        gpu: &Gpu,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+        shaped: &AtomicBool,
+        watch: Option<Watch>,
+    ) -> Self {
         let start = Instant::now();
         let shared = Arc::new(Planet::new(1));
         shaped.store(true, Relaxed);
@@ -55,7 +71,20 @@ impl World {
         // These last as long as the game.
         let bodies: &'static Bodies = Box::leak(Box::new(Sun::bodies(shared)));
         let planet = &*bodies.planet;
-        Self { bodies, renderer, player: Player::in_orbit(planet), sun: Sun::new(planet), trees: Trees::default() }
+        let script = watch.map(|w| -> Box<dyn Script> {
+            match w {
+                Watch::Planet => Box::new(Trip::through(planet, &renderer.forest.placement)),
+                Watch::Moon => Box::new(MoonTrip::new(bodies.clone())),
+            }
+        });
+        Self {
+            bodies,
+            renderer,
+            player: Player::in_orbit(planet),
+            sun: Sun::new(planet),
+            trees: Trees::default(),
+            script,
+        }
     }
 }
 
@@ -77,11 +106,11 @@ struct App {
     settled: bool,
 }
 
-pub fn run(tour: bool) {
+pub fn run(watch: Option<Watch>) {
     let events = EventLoop::new().expect("no display to open a window on");
     events.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        tour: tour.then(Tour::default),
+        tour: watch.map(|watch| Tour { watch, frames: Vec::new() }),
         input: Input::new(),
         captured: false,
         waited: 0.0,
@@ -160,13 +189,11 @@ impl App {
         if self.settled {
             self.time += dt;
         }
-        let view = if let Some(tour) = &mut self.tour {
+        let view = if let (Some(tour), Some(trip)) = (&mut self.tour, &world.script) {
             // The first moments are start-up, not flying.
             if self.time > 2.0 {
-                tour.frames.push((self.time, whole * 1e3));
+                tour.frames.push((trip.chapter(self.time), whole * 1e3));
             }
-            let trip =
-                tour.trip.get_or_insert_with(|| Trip::through(&world.bodies.planet, &world.renderer.forest.placement));
             world.renderer.lander.pose = trip.lander(self.time);
             trip.view(self.time)
         } else {
@@ -227,31 +254,30 @@ fn present(
     }
 }
 
-#[derive(Default)]
 struct Tour {
-    /// Planned once the forest knows where its trees are.
-    trip: Option<Trip<'static>>,
-    /// Seconds into the trip, and how long that frame took in milliseconds.
-    frames: Vec<(f64, f64)>,
+    watch: Watch,
+    /// Part of the trip, and how long that frame took in milliseconds.
+    frames: Vec<(&'static str, f64)>,
 }
 
 impl Tour {
     fn report(&self) {
-        println!("{:>10} {:>7} {:>9} {:>9} {:>9}", "part", "frames", "typical", "slow 1%", "worst");
-        let parts = std::iter::once("all").chain(trip::SHOTS);
+        println!("{:>12} {:>7} {:>9} {:>9} {:>9}", "part", "frames", "typical", "slow 1%", "worst");
+        let mut parts = vec!["all"];
+        for (part, _) in &self.frames {
+            if !parts.contains(part) {
+                parts.push(part);
+            }
+        }
         for part in parts {
-            let mut ms: Vec<f64> = self
-                .frames
-                .iter()
-                .filter(|(t, _)| part == "all" || Trip::chapter(*t) == part)
-                .map(|f| f.1)
-                .collect();
+            let mut ms: Vec<f64> =
+                self.frames.iter().filter(|(p, _)| part == "all" || *p == part).map(|f| f.1).collect();
             if ms.is_empty() {
                 continue;
             }
             ms.sort_by(f64::total_cmp);
             let at = |share: f64| ms[((ms.len() - 1) as f64 * share) as usize];
-            println!("{part:>10} {:>7} {:>6.1} ms {:>6.1} ms {:>6.1} ms", ms.len(), at(0.5), at(0.99), at(1.0));
+            println!("{part:>12} {:>7} {:>6.1} ms {:>6.1} ms {:>6.1} ms", ms.len(), at(0.5), at(0.99), at(1.0));
         }
     }
 }
@@ -273,7 +299,8 @@ impl ApplicationHandler for App {
         let (send, receive) = channel();
         let (shared, size, format) = (gpu.clone(), (config.width, config.height), config.format);
         let shaped = self.shaped.clone();
-        std::thread::spawn(move || send.send(World::new(&shared, size, format, &shaped)).ok());
+        let watch = self.tour.as_ref().map(|t| t.watch);
+        std::thread::spawn(move || send.send(World::new(&shared, size, format, &shaped, watch)).ok());
         self.loading = Some(receive);
         let hud = Hud::new(&gpu, config.format);
         let opening = Opening::new(&gpu, config.format);
@@ -327,7 +354,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        if self.tour.is_some() && self.time > trip::DURATION {
+        if self.tour.is_some()
+            && self.world.as_ref().and_then(|w| w.script.as_ref()).is_some_and(|s| self.time > s.duration()) {
             events.exit();
         }
         if let Some(r) = &self.screen {
