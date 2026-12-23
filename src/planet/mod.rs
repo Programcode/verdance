@@ -9,7 +9,7 @@ mod erosion;
 mod globe;
 mod grid;
 mod local;
-mod noise;
+pub(crate) mod noise;
 mod region;
 mod site;
 #[cfg(test)]
