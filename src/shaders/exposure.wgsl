@@ -50,7 +50,7 @@ fn cs() {
     }
     let level = select(0.0, sum / weight, weight > 0.0);
     // Dim places stay a little dim and bright places a little bright.
-    let goal = clamp(-2.35 - 0.86 * level + meter.bias, -5.0, 6.0);
+    let goal = clamp(-1.7 - 0.86 * level + meter.bias, -5.0, 6.0);
     var now = exposure[1];
     let rate = select(1.1, 2.2, goal < now);
     now = mix(now, goal, 1.0 - exp(-meter.step * rate));
