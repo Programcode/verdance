@@ -360,9 +360,9 @@ impl Terrain {
                             (near.min(a), far.max(b))
                         });
                         distance = near as f64;
-                        if far as f64 > begins {
-                            limit = limit.min(distance);
-                        }
+                        // Close in on that limit gradually. A sudden one would make the ground jump.
+                        let room = (begins - far as f64).max(0.0) / (0.1 * begins);
+                        limit = limit.min(distance + room * full);
                     }
                     nearest[q] = distance;
                     if distance > full * ahead || below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
@@ -519,8 +519,13 @@ impl Terrain {
         true
     }
 
-    /// Where the drawn ground crosses the line from the planet's centre along `dir`, metres above sea level.
+    /// Height of the drawn ground along `dir`, metres above sea level.
     pub fn drawn_height(&self, dir: DVec3) -> Option<f64> {
+        self.drawn_point(dir).map(|p| p.length() - PLANET_RADIUS)
+    }
+
+    /// The drawn ground belonging to `dir`. Straight below it, except where rock leans out.
+    fn drawn_point(&self, dir: DVec3) -> Option<DVec3> {
         let (face, a, b) = tree::locate(dir);
         let mut id = TileId::root(face);
         loop {
@@ -536,11 +541,12 @@ impl Terrain {
             }
             let (x, y) = (u * QUADS as f64, v * QUADS as f64);
             let (i, j) = ((x as usize).min(QUADS - 1), (y as usize).min(QUADS - 1));
-            let side = if x - i as f64 > y - j as f64 { (i + 1, j) } else { (i, j + 1) };
+            let (x, y) = (x - i as f64, y - j as f64);
+            let side = if x > y { (i + 1, j) } else { (i, j + 1) };
             let [p, q, r] =
                 [(i, j), (i + 1, j + 1), side].map(|(i, j)| self.drawn_vertex(data, grid_index(i, j)));
-            let normal = (q - p).cross(r - p);
-            return Some((data.origin + p).dot(normal) / dir.dot(normal) - PLANET_RADIUS);
+            let point = p + if x > y { (r - p) * (x - y) + (q - p) * y } else { (r - p) * (y - x) + (q - p) * x };
+            return Some(data.origin + point);
         }
     }
 
@@ -567,10 +573,11 @@ impl Terrain {
                     _ => id.dir(1.0 + out, along),
                 };
                 let (inside, outside) = (at(-near), at(near));
-                let (Some(a), Some(b)) = (self.drawn_height(inside), self.drawn_height(outside)) else { continue };
-                let distance = (inside * (PLANET_RADIUS + a)).distance(self.eye);
-                if !below_horizon(self.eye, inside * (PLANET_RADIUS + a), 0.0, PLANET_RADIUS + a) {
-                    widest = widest.max((a - b).abs() / distance * pixels);
+                let (Some(a), Some(b)) = (self.drawn_point(inside), self.drawn_point(outside)) else { continue };
+                if !below_horizon(self.eye, a, 0.0, a.length()) {
+                    // The two samples are a hair apart along the ground, which is not a gap.
+                    let apart = (a.distance(b) - 4.0 * near * id.size()).max(0.0);
+                    widest = widest.max(apart / a.distance(self.eye) * pixels);
                 }
             }
         }
