@@ -81,6 +81,10 @@ pub enum Hint {
     Water,
 }
 
+impl Hint {
+    pub const COUNT: usize = 7;
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Course {
     goal: Goal,
@@ -154,6 +158,8 @@ pub struct Player {
     /// Set after a course starts, so the same press does nothing else.
     spent: bool,
     clock: f64,
+    /// Whether this landing has already been walked.
+    walked: bool,
     blocked: Option<Hint>,
 }
 
@@ -187,6 +193,7 @@ impl Player {
             was_jumping: false,
             spent: false,
             clock: 0.0,
+            walked: false,
             blocked: None,
         }
     }
@@ -251,7 +258,10 @@ impl Player {
                 let time = time + dt;
                 self.mode = match (time >= CLIMB_SECONDS, out) {
                     (false, _) => Mode::Climb { walker, out, time },
-                    (true, true) => Mode::Walk(walker),
+                    (true, true) => {
+                        self.walked = true;
+                        Mode::Walk(walker)
+                    }
                     (true, false) => Mode::Parked,
                 };
             }
@@ -376,6 +386,7 @@ impl Player {
         self.lander.sag = dvec2(0.0, impact);
         self.course = None;
         self.glance = DVec2::ZERO;
+        self.walked = false;
         self.mode = Mode::Parked;
     }
 
@@ -623,13 +634,24 @@ impl Player {
         (l.position + l.up * l.sag.x, View::look_at(DVec3::ZERO, ahead, l.up))
     }
 
+    /// Whether the player's last change of state was what this hint asks for.
+    pub fn just_did(&self, hint: Hint) -> bool {
+        match hint {
+            Hint::SetCourse | Hint::ReturnToOrbit => self.course.is_some_and(|c| c.time < 0.5),
+            Hint::StepOut => matches!(self.mode, Mode::Climb { out: true, .. }),
+            Hint::GetIn => matches!(self.mode, Mode::Climb { out: false, .. }),
+            Hint::LiftOff => matches!(self.mode, Mode::Fly),
+            Hint::TooSteep | Hint::Water => false,
+        }
+    }
+
     pub fn hint(&self) -> Option<Hint> {
         match &self.mode {
             Mode::Fly => self.blocked.or(match self.aim? {
                 Aim::Place(_) => Some(Hint::SetCourse),
                 Aim::Orbit => Some(Hint::ReturnToOrbit),
             }),
-            Mode::Parked => Some(Hint::StepOut),
+            Mode::Parked => Some(if self.walked { Hint::LiftOff } else { Hint::StepOut }),
             Mode::Walk(w) if self.near_door(w) => Some(Hint::GetIn),
             _ => None,
         }

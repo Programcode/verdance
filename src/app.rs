@@ -11,10 +11,11 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::flight::{Ground, Player};
 use crate::gpu::Gpu;
+use crate::hud::Hud;
 use crate::input::Input;
 use crate::planet::Planet;
 use crate::renderer::Renderer;
-use crate::trip::Trip;
+use crate::trip::Sun;
 use crate::view::View;
 
 struct Running {
@@ -23,12 +24,14 @@ struct Running {
     config: wgpu::SurfaceConfiguration,
     gpu: Gpu,
     renderer: Renderer,
+    hud: Hud,
     last: Instant,
 }
 
 struct App {
     planet: Arc<Planet>,
     player: Player,
+    sun: Sun,
     input: Input,
     /// The mouse steers while it is captured. Escape lets it go.
     captured: bool,
@@ -41,7 +44,8 @@ pub fn run() {
     let player = Player::in_orbit(&planet);
     let events = EventLoop::new().expect("no display to open a window on");
     events.set_control_flow(ControlFlow::Poll);
-    let mut app = App { planet, player, input: Input::new(), captured: false, time: 0.0, running: None };
+    let sun = Sun::new(&planet);
+    let mut app = App { planet, player, sun, input: Input::new(), captured: false, time: 0.0, running: None };
     events.run_app(&mut app).unwrap();
 }
 
@@ -75,12 +79,16 @@ impl App {
             eye: eye.position,
             rotation: eye.rotation,
             fov_y: eye.fov_y as f32,
-            sun_dir: Trip::new(&self.planet).sun_at(self.time).as_vec3(),
+            sun_dir: self.sun.at(self.time).as_vec3(),
             time: self.time,
         };
+        let size = (r.config.width, r.config.height);
+        r.hud.update(&r.gpu, &self.player, &view, size, self.input.device, dt);
         match r.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                r.renderer.render(&r.gpu, &view, &t.texture.create_view(&Default::default()));
+                let output = t.texture.create_view(&Default::default());
+                r.renderer.render(&r.gpu, &view, &output);
+                r.hud.draw(&r.gpu, &output);
                 r.gpu.queue.present(t);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -105,7 +113,8 @@ impl ApplicationHandler for App {
         config.format = config.format.add_srgb_suffix();
         surface.configure(&gpu.device, &config);
         let renderer = Renderer::new(&gpu, self.planet.clone(), (config.width, config.height), config.format);
-        self.running = Some(Running { window, surface, config, gpu, renderer, last: Instant::now() });
+        let hud = Hud::new(&gpu, config.format);
+        self.running = Some(Running { window, surface, config, gpu, renderer, hud, last: Instant::now() });
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {

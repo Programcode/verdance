@@ -8,6 +8,7 @@ pub mod flight;
 pub mod flora;
 pub mod forest;
 pub mod gpu;
+pub mod hud;
 pub mod input;
 pub mod light;
 pub mod planet;

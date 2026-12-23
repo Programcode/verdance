@@ -159,7 +159,7 @@ pub struct Trip<'a> {
     base: f64,
     summit: DVec3,
     legs: Vec<Leg>,
-    sun: DVec3,
+    sun: Sun,
     /// Extra height that keeps the flight clear of hills, ten a second.
     lift: Vec<f64>,
 }
@@ -170,8 +170,6 @@ impl<'a> Trip<'a> {
         let landing = site.landing;
         let onward = tangent(site.landmark, landing);
         let right = onward.cross(landing);
-        // Low side light: long shadows across the ridge, bright air behind trees.
-        let sun = (landing * 0.50 + right * 0.72 + onward * 0.42).normalize();
         let mut trip = Self {
             planet,
             landing,
@@ -180,7 +178,7 @@ impl<'a> Trip<'a> {
             base: planet.height(landing, 0.0),
             summit: surface_point(planet, site.landmark),
             legs: Vec::new(),
-            sun,
+            sun: Sun::new(planet),
             lift: Vec::new(),
         };
         trip.plan_walk();
@@ -362,14 +360,9 @@ impl<'a> Trip<'a> {
             eye,
             rotation: View::look_at(DVec3::ZERO, forward, up) * DQuat::from_rotation_z(-roll),
             fov_y: of(|k| k.fov) as f32,
-            sun_dir: self.sun_at(time).as_vec3(),
+            sun_dir: self.sun.at(time).as_vec3(),
             time,
         }
-    }
-
-    /// The sun `seconds` into the trip. A day is as long as Earth's.
-    pub fn sun_at(&self, seconds: f64) -> DVec3 {
-        DQuat::from_rotation_y(-seconds * std::f64::consts::TAU / 86_400.0) * self.sun
     }
 
     pub fn summit(&self) -> DVec3 {
@@ -397,6 +390,24 @@ impl<'a> Trip<'a> {
     /// Distance over the ground to the landing.
     pub fn distance(&self, eye: DVec3) -> f64 {
         arc(eye.normalize(), self.landing)
+    }
+}
+
+/// The sun as seen from the site, moving as fast as Earth's.
+pub struct Sun(DVec3);
+
+impl Sun {
+    pub fn new(planet: &Planet) -> Self {
+        let site = planet.site();
+        let onward = tangent(site.landmark, site.landing);
+        let right = onward.cross(site.landing);
+        // Low side light: long shadows across the ridge, bright air behind trees.
+        Self((site.landing * 0.50 + right * 0.72 + onward * 0.42).normalize())
+    }
+
+    /// Direction to the sun, `seconds` into the trip.
+    pub fn at(&self, seconds: f64) -> DVec3 {
+        DQuat::from_rotation_y(-seconds * std::f64::consts::TAU / 86_400.0) * self.0
     }
 }
 

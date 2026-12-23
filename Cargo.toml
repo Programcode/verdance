@@ -6,6 +6,7 @@ description = "An experimental planetary renderer and game engine"
 publish = false
 
 [dependencies]
+ab_glyph = "0.2"
 bytemuck = { version = "1", features = ["derive"] }
 crossbeam-channel = "0.5"
 glam = { version = "0.34", features = ["bytemuck"] }
