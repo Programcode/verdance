@@ -83,6 +83,11 @@ fn pack_depth(depth: f64) -> u8 {
     ((0.5 + 0.5 * s) * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
+/// Distance to a river's edge up to a kilometre, finest close to it. 0.5 is the edge itself.
+fn pack_bank(bank: f32) -> u8 {
+    unorm(0.5 + 0.5 * (bank.abs() / 1000.0).min(1.0).sqrt() * bank.signum())
+}
+
 fn unorm(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
@@ -233,7 +238,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
                 .map(|(di, dj)| around[(j + dj) * ring + i + di] - here)
                 .sum();
             let hollow = sum / (4.0 * REACH as f64 * cover_step);
-            extra.push([unorm(s.moisture), unorm(0.5 + hollow as f32), pack_depth(depth), unorm(0.5 + s.bank / (8.0 * cover_step as f32))]);
+            extra.push([unorm(s.moisture), unorm(0.5 + hollow as f32), pack_depth(depth), pack_bank(s.bank)]);
         }
     }
 

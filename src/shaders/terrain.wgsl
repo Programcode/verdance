@@ -47,7 +47,7 @@ const CANOPY: i32 = 7;
 const ROOTS: i32 = 8;
 
 // How much closer things stand out: metres from lowest to highest point of each material.
-var<private> thickness: array<f32, 9> = array(0.30, 0.07, 0.07, 0.045, 0.11, 0.10, 0.02, 0.0, 0.20);
+var<private> thickness: array<f32, 9> = array(0.30, 0.0, 0.07, 0.045, 0.11, 0.10, 0.02, 0.0, 0.20);
 
 // Where drawn trees give way to painted forest. The forest thins its trees out from 5600 to 9000 m.
 const CANOPY_NEAR: f32 = 3600.0;
@@ -229,17 +229,14 @@ fn fs(in: Out) -> @location(0) vec4f {
     var slope = textureSampleLevel(relief_tex, tile_sampler, atlas_uv(in.ids.x, in.uv, 129.0), 0.0).xy;
     var cover = textureSampleLevel(cover_tex, tile_sampler, atlas_uv(in.ids.x, in.uv, 65.0), 0.0);
     var extra = textureSampleLevel(extra_tex, tile_sampler, atlas_uv(in.ids.x, in.uv, 65.0), 0.0);
-    // Metres to the river's edge, soft at the scale this tile can show.
-    var edge = (extra.w - 0.5) * 8.0 * in.corner_size.w;
+    // How finely this tile can show a river's edge, metres.
     var soft = in.corner_size.w;
     if m > 0.0 {
         let uv = parent_uv(in.uv, tile_quadrant(in.ids));
         let above = tile_parent(in.ids);
         slope = mix(slope, textureSampleLevel(relief_tex, tile_sampler, atlas_uv(above, uv, 129.0), 0.0).xy, m);
         cover = mix(cover, textureSampleLevel(cover_tex, tile_sampler, atlas_uv(above, uv, 65.0), 0.0), m);
-        let wider = textureSampleLevel(extra_tex, tile_sampler, atlas_uv(above, uv, 65.0), 0.0);
-        extra = mix(extra, wider, m);
-        edge = mix(edge, (wider.w - 0.5) * 16.0 * in.corner_size.w, m);
+        extra = mix(extra, textureSampleLevel(extra_tex, tile_sampler, atlas_uv(above, uv, 65.0), 0.0), m);
         soft *= 1.0 + m;
     }
 
@@ -266,6 +263,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     let d = extra.z * 2.0 - 1.0;
     // Metres of water above the ground. Negative is dry.
     let depth = d * abs(d) * 2000.0;
+    let e = extra.w * 2.0 - 1.0;
+    // Metres to the river's edge, negative in the water.
+    let edge = e * abs(e) * 1000.0;
     let steep = 1.0 - s.n.z;
 
     let patchy = blotches(s, 16.0);
@@ -276,24 +276,33 @@ fn fs(in: Out) -> @location(0) vec4f {
     let uneven = patchy * 0.5 + broad * 0.5 - 0.5;
 
     let forest = cover.w;
-    let bank = 1.0 - smoothstep(0.2, 1.6, -depth + uneven * 1.2);
-    let wet = saturate(max(1.0 - smoothstep(0.0, 0.7, -depth + uneven * 0.4), (moisture - 0.45) * 1.3 * (1.2 - patchy) + hollow * 0.5));
+    // A second, finer pattern breaks up the first.
+    let small = blotches(s, 4.0) * 0.6 + patchy * 0.4;
+    let shore = max(1.0 - smoothstep(0.2, 1.6, -depth + uneven * 1.2), 1.0 - smoothstep(1.0, 9.0, edge + uneven * 9.0));
+    let bank = shore * smoothstep(0.30, 0.55, small + shore * 0.35);
+    let seep = 1.0 - smoothstep(2.0, 16.0, edge + uneven * 12.0);
+    let wet = saturate(max(max(1.0 - smoothstep(0.0, 0.7, -depth + uneven * 0.4), seep), (moisture - 0.45) * 2.4 * (1.15 - small) + hollow * 0.5));
 
-    // From the ground up: soil, what grows or falls on it, then stones, sand, rock and snow.
+    // From the ground up: mud, what falls and grows on it, then stones, sand, rock and snow.
     var g = matter(s, SOIL, 2.0);
-    let litter = saturate(forest * 1.3 - 0.15 + uneven * 0.8);
+    let damp = smoothstep(0.35, 0.65, moisture);
+    let shed = max(forest * 1.3, damp * 0.75);
+    let litter = saturate(shed * 1.5 - 0.55 + (small - 0.5) * 2.4 - shore);
     if litter > 0.0 {
         g = cover_with(g, matter(s, LITTER, 2.0), litter);
     }
     // Roots push through under the trees, in tangles with clear ground between.
-    let tangle = saturate(forest * smoothstep(0.42, 0.62, blotches(s, 32.0) * 0.6 + patchy * 0.4) * 1.2) * (1.0 - smoothstep(60.0, 140.0, dist));
+    let tangle = saturate(max(forest, damp * 0.6) * smoothstep(0.40, 0.60, blotches(s, 32.0) * 0.6 + patchy * 0.4) * 1.3) * (1.0 - smoothstep(60.0, 140.0, dist));
     if tangle > 0.0 {
         let r = matter(s, ROOTS, 8.0);
         g = blend_matter(g, r, saturate(tangle * 1.6 * smoothstep(0.25, 0.6, r.height + tangle * 0.35)));
     }
-    let green = saturate(smoothstep(0.25, 0.65, moisture + uneven * 0.9) * (1.0 - 0.35 * forest) - bank * 0.6);
+    // Moss takes the high spots and leaves the rest bare.
+    let green = saturate((small - 0.52) * 5.0 + (moisture - 0.5) * 0.9 + uneven * 0.8 - shore * 0.8 - hollow) * 0.92;
     if green > 0.0 {
-        g = cover_with(g, matter(s, MOSS, 2.0), green);
+        var moss = matter(s, MOSS, 2.0);
+        moss.color *= mix(vec3f(0.42, 0.44, 0.40), vec3f(0.85, 0.78, 0.62), broad);
+        g = cover_with(g, moss, green);
     }
     // Dry country bleaches to straw and dust.
     let dry = saturate(1.0 - moisture * 1.9 + uneven * 0.5);
@@ -360,13 +369,13 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
 
     // Wet ground is darker and shinier.
-    let soaked = wet * (1.0 - crown) * (1.0 - snow);
+    let soaked = wet * (1.0 - crown) * (1.0 - snow) * (1.0 - 0.75 * green * (1.0 - bare));
     g.color *= mix(1.0, 0.55, soaked);
     g.rough = mix(g.rough, 0.24, soaked * 0.85);
 
     // Rivers from afar. Closer in, the real water surface lies over this.
     let level = tile_level(in.ids);
-    let channel = saturate(0.5 - edge / soft) * clamp(70.0 / soft, 0.12, 1.0);
+    let channel = saturate(0.5 - edge / soft) * step(e, 0.98) * clamp(70.0 / soft, 0.12, 1.0);
     let river = channel * select(select(0.0, m, level == RIVER_LEVEL), 1.0, level < RIVER_LEVEL);
     g.color = mix(g.color, vec3f(0.012, 0.020, 0.014), river);
     g.n = normalize(mix(g.n, vec3f(0.0, 0.0, 1.0), river));
