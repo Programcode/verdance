@@ -1,6 +1,21 @@
-//! The shape of the world. Rough stand-in: owned by the planet work.
+//! The shape of the world. See docs/architecture.md for the contract.
+//!
+//! Big shapes come from grids that rivers have cut (`globe` for the planet, `region` around the landmark).
+//! Everything smaller is computed at the point asked for.
 
-use glam::DVec3;
+mod cache;
+mod erosion;
+mod globe;
+mod grid;
+mod noise;
+mod region;
+mod site;
+
+use glam::{DVec2, DVec3};
+use globe::Globe;
+use noise::{Detail, Roughness, at, hash, smoothstep, unit};
+use region::Patch;
+use site::Local;
 
 pub const PLANET_RADIUS: f64 = 6_371_000.0;
 
@@ -20,14 +35,25 @@ pub struct Surface {
 /// The authored place the trip leads to. All unit directions.
 #[derive(Clone, Copy, Debug)]
 pub struct Site {
+    /// Summit of the ridge.
     pub landmark: DVec3,
+    /// Middle of a clearing on the river bank, facing the summit across the water.
     pub landing: DVec3,
+    /// Middle of the valley inside the curl of the ridge.
     pub valley: DVec3,
 }
 
 pub struct Planet {
     seed: u32,
     site: Site,
+    local: Local,
+    landing: DVec2,
+    /// Unit vector from the clearing towards the summit.
+    view: DVec2,
+    detail: Detail,
+    globe: Globe,
+    country: Patch,
+    valley: Patch,
 }
 
 /// Local axes at a direction: east, north, up.
@@ -36,82 +62,302 @@ pub fn east_north_up(dir: DVec3) -> (DVec3, DVec3, DVec3) {
     (east, dir.cross(east), dir)
 }
 
+/// The ground at one point, before asking what it is made of.
+struct Ground {
+    height: f64,
+    /// Rise over run.
+    slope: f32,
+    hard: f32,
+    relief: f32,
+    /// Metres from the river's edge (negative in the water), or a large number.
+    bank: f32,
+    river: f64,
+    clearing: f32,
+}
+
 impl Planet {
     pub fn new(seed: u32) -> Self {
-        let landmark = DVec3::new(0.62, 0.21, 0.75).normalize();
-        let (east, north, up) = east_north_up(landmark);
-        let offset = |e: f64, n: f64| (up * PLANET_RADIUS + east * e + north * n).normalize();
-        Self { seed, site: Site { landmark, landing: offset(-1_500.0, -4_500.0), valley: offset(0.0, -4_000.0) } }
+        let cache = cache::Cache::new(seed);
+        let local = Local::new();
+        let line = site::river(seed);
+        let mut globe = Globe::new(&globe::Plan::new(seed, local), &cache);
+        let (country, valley) = region::build(&mut globe, &local, &line, seed, &cache);
+
+        // The clearing sits on the first bend with the summit straight across the water.
+        let near = DVec2::new(250.0, 7_950.0);
+        let i = (1..line.len()).min_by(|&a, &b| (line[a].at - near).length().total_cmp(&(line[b].at - near).length())).unwrap();
+        let side = (line[i].at - line[i - 1].at).normalize().perp();
+        let summit = {
+            // Highest cell near the authored summit.
+            let around = site::on_crest(site::SUMMIT);
+            let mut best = (f32::MIN, around);
+            for y in -100..=100 {
+                for x in -100..=100 {
+                    let p = around + DVec2::new(x as f64, y as f64) * 15.0;
+                    let h = valley.height.sample(p.x, p.y, 0).0;
+                    if h > best.0 {
+                        best = (h, p);
+                    }
+                }
+            }
+            best.1
+        };
+        let away = if side.dot(summit - line[i].at) > 0.0 { -side } else { side };
+        let landing = line[i].at + away * (line[i].half + 62.0);
+        let site = Site {
+            landmark: local.to_dir(summit.x, summit.y),
+            landing: local.to_dir(landing.x, landing.y),
+            valley: local.to_dir(1_000.0, 3_500.0),
+        };
+        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley }
     }
 
     pub fn site(&self) -> &Site {
         &self.site
     }
 
+    /// Metres above sea level along unit direction `dir`. Detail narrower than `min_wavelength` metres is left out.
     pub fn height(&self, dir: DVec3, min_wavelength: f64) -> f64 {
+        self.ground(dir, min_wavelength).height
+    }
+
+    fn ground(&self, dir: DVec3, min_wavelength: f64) -> Ground {
         let p = dir * PLANET_RADIUS;
-        let continents = self.fbm(p, 6_000_000.0, 5, min_wavelength);
-        let mountains = 1.0 - self.fbm(p + 7_000.0, 90_000.0, 14, min_wavelength).abs() * 2.0;
-        let land = (continents * 5.0 + 0.4).clamp(0.0, 1.0);
-        let mut h = continents * 5_000.0 + 400.0 + land * mountains.max(0.0).powi(2) * 3_500.0;
-        // A lone ridge to aim for.
-        let (east, north, _) = east_north_up(self.site.landmark);
-        let d = p - self.site.landmark * PLANET_RADIUS;
-        let (x, y) = (d.dot(east) / 9_000.0, d.dot(north) / 1_600.0);
-        let near = (-(x * x + y * y) * 0.05).exp();
-        h = h * (1.0 - near) + near * 350.0;
-        h + (-(x * x) - y * y).exp() * (2_400.0 + 500.0 * self.fbm(p, 1_500.0, 9, min_wavelength))
-    }
-
-    pub fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface {
-        let height = self.height(dir, min_wavelength);
-        let forest = (1.0 - ((height - 900.0) / 900.0).clamp(0.0, 1.0)) as f32;
-        Surface {
-            height,
-            water: if height < 0.0 { 0.0 } else { f64::MIN },
-            rock: 1.0 - forest,
-            snow: ((height - 3_200.0) / 500.0).clamp(0.0, 1.0) as f32,
-            sand: (1.0 - (height / 25.0).abs()).clamp(0.0, 1.0) as f32,
-            forest: if height > 20.0 { forest } else { 0.0 },
-            moisture: 0.6,
+        let (mut x, mut y) = (f64::MAX, f64::MAX);
+        let (mut in_country, mut in_valley) = (0.0, 0.0);
+        if self.local.faces(dir) {
+            (x, y) = self.local.to_local(dir);
+            in_country = self.country.weight(x, y);
+            if in_country > 0.0 {
+                in_valley = self.valley.weight(x, y);
+            }
         }
+
+        let mut height = 0.0;
+        let (mut gx, mut gy) = (0.0f32, 0.0f32);
+        let mut hard = 0.0f32;
+        let relief = self.globe.relief.sample(dir, 0);
+        // Grids too fine for this request have nothing to add over their parent.
+        let valley_level = grid::level_for(region::VALLEY_CELL, min_wavelength, 8);
+        let country_level = grid::level_for(region::COUNTRY_CELL, min_wavelength, 8);
+        let use_valley = if valley_level < 6 { in_valley } else { 0.0 };
+        let use_country = if country_level < 6 { in_country } else { 0.0 };
+        if use_country < 1.0 {
+            let level = grid::level_for(9_770.0, min_wavelength, self.globe.height.levels());
+            height += self.globe.height.sample(dir, level) as f64 * (1.0 - use_country);
+        }
+        if use_country > 0.0 && use_valley < 1.0 {
+            let w = use_country * (1.0 - use_valley);
+            let (h, a, b) = self.country.height.sample(x, y, country_level);
+            height += h as f64 * w;
+            gx += a * w as f32;
+            gy += b * w as f32;
+            hard += self.country.hard.sample(x, y, 0).0 * w as f32;
+        }
+        if use_valley > 0.0 {
+            let w = use_country * use_valley;
+            let (h, a, b) = self.valley.height.sample(x, y, valley_level);
+            height += h as f64 * w;
+            gx += a * w as f32;
+            gy += b * w as f32;
+            hard += self.valley.hard.sample(x, y, 0).0 * w as f32;
+        }
+
+        let steep = (gx * gx + gy * gy).sqrt();
+        let cliff = hard.max(smooth(0.75, 1.3, steep));
+
+        // The river and its terraces come before the bumps, so the bumps can stay out of the water.
+        let mut bank = f32::MAX;
+        let mut river = f64::MIN;
+        let mut calm = 0.0f32;
+        if in_country > 0.0 {
+            let f = if in_valley > 0.5 { &self.valley } else { &self.country };
+            let side = f.side.sample(x, y, 0).0 as f64;
+            if side.abs() < 2_000.0 {
+                let level = f.level.sample(x, y, 0).0 as f64;
+                let half = f.half.sample(x, y, 0).0 as f64;
+                let (h, b, c) = self.river_bed(p, side, level, half, height, min_wavelength);
+                height = noise::lerp(height, h, in_country);
+                bank = b;
+                river = level;
+                calm = c * in_country as f32;
+            }
+        }
+
+        let mut clearing = 0.0;
+        if in_valley > 0.0 {
+            let d = DVec2::new(x, y) - self.landing;
+            let away = d.length();
+            if away < 400.0 {
+                let wave = 1.0 + 0.22 * at(p, 45.0, self.seed + 120);
+                // Round, with a gap in the trees towards the summit.
+                let ahead = d.dot(self.view);
+                let across = d.perp_dot(self.view).abs();
+                let round = smoothstep(52.0, 30.0, away * wave);
+                let gap = smoothstep(30.0, 16.0, across * wave - ahead * 0.10) * smoothstep(-10.0, 10.0, ahead) * smoothstep(260.0, 160.0, ahead);
+                clearing = round.max(gap) as f32;
+            }
+        }
+
+        let rough = Roughness {
+            relief: {
+                let wild = 7.0 + 170.0 * relief.powf(1.3);
+                let home = 15.0 + 60.0 * steep.min(1.0) + 75.0 * cliff;
+                let r = wild + (home - wild) * in_country as f32;
+                let r = r * (1.0 - 0.72 * calm) * (1.0 - 0.5 * clearing);
+                // Ocean floors are smooth, and coasts keep a little shape.
+                r * (0.35 + 0.65 * smooth(-200.0, 20.0, height as f32))
+            },
+            falloff: 0.84,
+            ridged: (relief * 0.9).max(cliff).min(0.85),
+            country: in_country as f32,
+            valley: in_valley as f32,
+        };
+        let (bumps, g) = self.detail.sample(p, dir.as_vec3(), &rough, min_wavelength);
+        height += bumps as f64;
+        let (mut sx, mut sy) = (gx, gy);
+        if x != f64::MAX {
+            sx += g.dot(self.local.east.as_vec3());
+            sy += g.dot(self.local.north.as_vec3());
+        }
+        let mut slope = if x != f64::MAX { (sx * sx + sy * sy).sqrt() } else { g.length() };
+
+        if cliff > 0.02 {
+            let (h, s) = self.strata(p, height, cliff, min_wavelength);
+            height = h;
+            slope *= s;
+        }
+        if in_valley > 0.0 && min_wavelength < 12.0 {
+            let stones = (0.10 + 0.9 * smooth(0.02, 0.3, hard) + 0.5 * smooth(14.0, 2.0, bank.abs())) * (1.0 - clearing) * smooth(1.6, 0.7, slope);
+            let (h, s) = self.boulders(x, y, stones, min_wavelength);
+            height += (h * in_valley as f32) as f64;
+            slope = slope.max(s);
+        }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing }
     }
 
-    /// Roughly -1..1.
-    fn fbm(&self, p: DVec3, wavelength: f64, octaves: u32, min_wavelength: f64) -> f64 {
-        let (mut sum, mut amp, mut w) = (0.0, 0.5, wavelength);
-        for i in 0..octaves {
-            // Fade the last octave in, so detail levels agree.
-            let fade = if min_wavelength > 0.0 { (w / min_wavelength - 1.0).clamp(0.0, 1.0) } else { 1.0 };
+    /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
+    fn river_bed(&self, p: DVec3, side: f64, level: f64, half: f64, land: f64, min_wavelength: f64) -> (f64, f32, f32) {
+        let size = half / 22.0;
+        let dist = side.abs();
+        let wave = at(p, 210.0 * size, self.seed + 130) as f64;
+        let fine = if min_wavelength < 30.0 { at(p, 34.0, self.seed + 131) } else { 0.0 };
+        // Bars build out from one bank while the other is cut.
+        let bar = smoothstep(-0.25, 0.6, wave * side.signum());
+        let edge = half * (1.0 + 0.10 * wave) - fine * 2.2;
+        let d = dist - edge;
+        let mut h = if d < 0.0 {
+            let t = (-d / edge).min(1.0);
+            let shallow = noise::lerp(1.0, 0.35, bar * (1.0 - t));
+            level - (0.25 + 1.9 * size.min(4.0)) * (1.0 - (1.0 - t) * (1.0 - t)) * shallow
+        } else {
+            level + noise::lerp(1.7 * (1.0 - (-d / 1.8).exp()), 0.055 * d.min(26.0), bar) + 0.004 * d
+        };
+        let t = d / size.max(0.6).min(5.0) + wave * 34.0 + fine * 5.0;
+        h += 2.3 * smoothstep(38.0, 50.0, t) + 4.6 * smoothstep(128.0, 150.0, t) + 7.5 * smoothstep(255.0, 295.0, t);
+        // Seen from afar the channel is narrower than a sample and only the flat remains.
+        let wide = (4.0 * half / min_wavelength.max(1.0)).clamp(0.0, 1.0);
+        h = noise::lerp(level + 2.0, h, wide);
+        let own = 1.0 - smoothstep(280.0, 560.0, t);
+        let h = noise::lerp(land, h, own);
+        (h, d as f32, (1.0 - smoothstep(180.0, 420.0, t)) as f32)
+    }
+
+    /// Hard and soft beds: turns even slopes into cliffs and ledges. Returns height and how much steeper it became.
+    fn strata(&self, p: DVec3, height: f64, hard: f32, min_wavelength: f64) -> (f64, f32) {
+        let mut h = height;
+        let mut steeper = 1.0;
+        for (i, (bed, strength)) in [(170.0, 0.75), (47.0, 0.7), (11.0, 0.55)].into_iter().enumerate() {
+            let fade = (bed / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
             if fade == 0.0 {
                 break;
             }
-            sum += amp * fade * value_noise(p / w, self.seed.wrapping_add(i * 7919));
-            amp *= 0.5;
-            w *= 0.5;
+            let tilt = at(p, bed * 24.0, self.seed + 140 + i as u32) * 0.9;
+            let t = h / bed + tilt;
+            let f = t - t.floor();
+            // A gentle ledge, then a steep face. Its average is the slope it replaces.
+            let face = smoothstep(0.42, 0.98, f);
+            let k = strength * fade * hard as f64;
+            h += (face - f) * bed * k;
+            let d = if f > 0.42 && f < 0.98 { 2.0 } else { 0.15 };
+            steeper *= 1.0 + (d - 1.0) * k as f32;
         }
-        sum
+        (h, steeper)
+    }
+
+    /// Half-buried rocks from knee height to house height.
+    fn boulders(&self, x: f64, y: f64, density: f32, min_wavelength: f64) -> (f32, f32) {
+        let (mut top, mut slope) = (0.0f32, 0.0f32);
+        for (i, (cell, chance)) in [(15.0, 0.16), (5.2, 0.24), (1.9, 0.30)].into_iter().enumerate() {
+            let fade = (cell * 0.5 / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0) as f32;
+            if fade == 0.0 {
+                break;
+            }
+            // Rocks reach at most half a cell, so only the four nearest cells matter.
+            let (cx, cy) = ((x / cell - 0.5).floor(), (y / cell - 0.5).floor());
+            for (ox, oy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                let h = hash((cx + ox) as i32, (cy + oy) as i32, i as i32, self.seed + 150);
+                if unit(h) as f32 >= density * chance {
+                    continue;
+                }
+                let u = |k: u32| unit(h.wrapping_mul(0x9e37_79b9).rotate_left(k * 7).wrapping_mul(0x85eb_ca6b)) as f32;
+                let r = cell as f32 * (0.16 + 0.28 * u(1) * u(2));
+                let jitter = cell as f32 * 0.5 - r;
+                let px = ((x - (cx + ox + 0.5) * cell) as f32 - jitter * (2.0 * u(3) - 1.0)) / r;
+                let py = ((y - (cy + oy + 0.5) * cell) as f32 - jitter * (2.0 * u(4) - 1.0)) / r;
+                let (s, c) = (u(5) * std::f32::consts::TAU).sin_cos();
+                let (a, b) = ((px * c + py * s) * (1.0 + 0.5 * u(6)), (py * c - px * s) * 1.05);
+                // Between round and blocky.
+                let d = 0.6 * (a * a + b * b) + 0.4 * (a.powi(4) + b.powi(4));
+                if d < 1.0 {
+                    let v = r * (0.75 + 0.4 * u(7)) * (1.0 - d * d).sqrt() * (1.0 - 0.18 * (a + 0.3)) * fade;
+                    if v > top {
+                        top = v;
+                        slope = 0.4 + 1.6 * d;
+                    }
+                }
+            }
+        }
+        (top, slope)
+    }
+
+    /// Height plus what the ground is made of.
+    pub fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface {
+        let g = self.ground(dir, min_wavelength);
+        let p = dir * PLANET_RADIUS;
+        let h = g.height;
+        let patch = at(p, 900.0, self.seed + 160) as f32 * 0.6 + at(p, 5_300.0, self.seed + 161) as f32 * 0.4;
+        let small = if min_wavelength < 60.0 { at(p, 60.0, self.seed + 162) as f32 } else { 0.0 };
+
+        let lat = dir.y.abs();
+        let warmth = 29.0 - 44.0 * (lat * lat) as f32 - 6.3e-3 * h.max(0.0) as f32 + 2.0 * patch;
+        let rain = self.globe.rain.sample(dir, 0) + 0.08 * patch;
+        let wet_bank = smooth(60.0, 2.0, g.bank);
+        let moisture = (rain + 0.35 * wet_bank - 0.18 * g.slope.min(1.5)).clamp(0.0, 1.0);
+
+        let river = if g.bank < 900.0 && g.river > h { g.river } else { f64::MIN };
+        let water = if h < 0.0 { 0.0f64.max(river) } else { river };
+        let depth = (water - h).max(0.0) as f32;
+
+        // From far away a slope reads gentler than it is, so expect less of it.
+        let blur = smooth(30.0, 3_000.0, min_wavelength as f32);
+        let bare = smooth(0.95 - 0.55 * blur, 1.55 - 0.85 * blur, g.slope + 0.16 * small + 0.12 * patch);
+        let high = smooth(5.0, -2.0, warmth);
+        let rock = bare.max(g.hard * smooth(0.35, 0.8, g.slope)).max(high * 0.75 * smooth(0.12, 0.45, g.slope + 0.2 * g.relief));
+        let snow = smooth(-0.5, -5.0, warmth + 2.0 * small) * smooth(1.5, 0.8, g.slope);
+        let beach = smooth(7.0, 2.5, h as f32 + 2.0 * small) * smooth(0.25, 0.1, g.slope) * (h > -30.0) as u32 as f32;
+        let bar = smooth(1.5, 0.7, (h - g.river).min(1e6) as f32) * smooth(40.0, 20.0, g.bank);
+        let desert = smooth(0.24, 0.12, rain) * smooth(8.0, 14.0, warmth);
+        let sand = beach.max(bar).max(desert * (1.0 - 0.8 * rock)) * (1.0 - snow);
+        let trees = smooth(0.32, 0.55, rain + 0.10 * small) * smooth(2.0, 8.0, warmth + 2.0 * small);
+        let hold = smooth(1.35, 0.75, g.slope) * (1.0 - 0.85 * rock);
+        let dry = smooth(1.5, 7.0, g.bank) * smooth(0.6, 2.0, h as f32) * (depth == 0.0) as u32 as f32;
+        let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (0.92 + 0.25 * patch).min(1.0);
+        Surface { height: h, water, rock: rock.min(1.0), snow, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }) }
     }
 }
 
-fn value_noise(p: DVec3, seed: u32) -> f64 {
-    let c = p.floor();
-    let f = p - c;
-    let u = f * f * (3.0 - 2.0 * f);
-    let h = |x: i64, y: i64, z: i64| {
-        let mut n = (c.x as i64 + x)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as i64)
-            .wrapping_add((c.y as i64 + y).wrapping_mul(0xC2B2_AE3D_27D4_EB4F_u64 as i64))
-            .wrapping_add((c.z as i64 + z).wrapping_mul(0x1656_67B1_9E37_79F9))
-            .wrapping_add(seed as i64) as u64;
-        n = (n ^ (n >> 31)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        n = (n ^ (n >> 29)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((n >> 40) as f64) / ((1u64 << 23) as f64) - 1.0
-    };
-    let l = |a: f64, b: f64, t: f64| a + (b - a) * t;
-    l(
-        l(l(h(0, 0, 0), h(1, 0, 0), u.x), l(h(0, 1, 0), h(1, 1, 0), u.x), u.y),
-        l(l(h(0, 0, 1), h(1, 0, 1), u.x), l(h(0, 1, 1), h(1, 1, 1), u.x), u.y),
-        u.z,
-    )
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }

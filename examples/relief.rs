@@ -1,0 +1,235 @@
+//! Pictures of the planet's shape without a graphics card.
+//!
+//!     cargo run --profile fast --example relief -- OUT_DIR [name ...]
+//!
+//! With no names it draws everything. Maps are seen from above, north up. Views stand somewhere and look at the ridge.
+
+use glam::{DVec3, Vec3};
+use rayon::prelude::*;
+use std::time::Instant;
+use verdance::planet::{PLANET_RADIUS as R, Planet, Surface, east_north_up};
+
+fn colour(s: &Surface) -> Vec3 {
+    let mix = |a: Vec3, b: Vec3, t: f32| a.lerp(b, t.clamp(0.0, 1.0));
+    let v = |r: f32, g: f32, b: f32| Vec3::new(r, g, b);
+    let mut c = mix(v(0.36, 0.31, 0.17), v(0.20, 0.27, 0.09), s.moisture);
+    c = mix(c, v(0.045, 0.115, 0.035), s.forest);
+    c = mix(c, v(0.60, 0.50, 0.33), s.sand);
+    c = mix(c, v(0.36, 0.32, 0.30), s.rock);
+    c = mix(c, v(0.92, 0.94, 0.97), s.snow);
+    if s.water > s.height {
+        let d = (s.water - s.height) as f32;
+        c = mix(v(0.10, 0.26, 0.28), v(0.012, 0.045, 0.10), 1.0 - (-d / 60.0).exp());
+    }
+    c
+}
+
+fn tone(c: Vec3) -> [u8; 3] {
+    let c = c * 2.0;
+    (c / (c + Vec3::splat(0.75)) * 1.25).to_array().map(|x| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8)
+}
+
+fn save(path: &str, w: usize, h: usize, px: &[Vec3]) {
+    let bytes: Vec<u8> = px.iter().flat_map(|c| tone(*c)).collect();
+    image::save_buffer(path, &bytes, w as u32, h as u32, image::ColorType::Rgb8).unwrap();
+}
+
+/// Straight down. `width` metres across, or the whole visible half of the planet when 0.
+fn map(planet: &Planet, centre: DVec3, width: f64, n: usize) -> Vec<Vec3> {
+    let (e, no, up) = east_north_up(centre);
+    let globe = width == 0.0;
+    let width = if globe { 2.08 * R } else { width };
+    let cell = width / n as f64;
+    let dir = |x: f64, y: f64| {
+        let (x, y) = ((x + 0.5 - n as f64 / 2.0) * cell, (n as f64 / 2.0 - y - 0.5) * cell);
+        if globe {
+            let z = 1.0 - (x * x + y * y) / (R * R);
+            (z > 0.0).then(|| e * (x / R) + no * (y / R) + up * z.sqrt())
+        } else {
+            Some((up * R + e * x + no * y).normalize())
+        }
+    };
+    let sun = (up * 0.62 - e * 0.62 + no * 0.48).normalize();
+    (0..n * n)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = ((i % n) as f64, (i / n) as f64);
+            let Some(d) = dir(x, y) else { return Vec3::ZERO };
+            let s = planet.surface(d, cell * 2.0);
+            let (le, ln, lu) = east_north_up(d);
+            let at = |v: DVec3| planet.height((d + v * (cell / R)).normalize(), cell * 2.0).max(s.water.max(-1e9));
+            let h = s.height.max(s.water);
+            let (dx, dy) = (at(le) - h, at(ln) - h);
+            // Exaggerate slopes in wide maps, where real ones would vanish.
+            let k = (cell / 60.0).powf(0.45).max(1.0) / cell;
+            let normal = (lu - le * (dx * k) - ln * (dy * k)).normalize();
+            let light = normal.dot(sun).max(0.0) as f32;
+            colour(&s) * (0.16 + 1.25 * light)
+        })
+        .collect()
+}
+
+struct View {
+    eye: DVec3,
+    look: DVec3,
+    fov: f64,
+}
+
+/// Walks outward along each picture column and paints whatever rises above what is already painted.
+fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3> {
+    let up = v.eye.normalize();
+    let to = v.look - v.eye;
+    let ahead = (to - up * to.dot(up)).normalize();
+    let right = ahead.cross(up);
+    let pitch = to.dot(up).atan2(to.dot(ahead));
+    let f = w as f64 * 0.5 / (v.fov * 0.5).tan();
+    let sun = (up * 0.5 - right * 0.75 - ahead * 0.35).normalize();
+    let sky = Vec3::new(0.42, 0.55, 0.70);
+    let columns: Vec<Vec<Vec3>> = (0..w)
+        .into_par_iter()
+        .map(|cx| {
+            let mut col = vec![Vec3::ZERO; h];
+            let a = (cx as f64 + 0.5 - w as f64 * 0.5) / f;
+            let side = (ahead + right * a).normalize();
+            let squash = 1.0 / (1.0 + a * a).sqrt();
+            let mut painted = h as i64;
+            let mut dist = 0.3;
+            while dist < 420_000.0 && painted > 0 {
+                let step = (dist * 0.0022).max(0.03);
+                let dir = (v.eye + side * dist).normalize();
+                let wide = step.max(dist / f);
+                let mut top = planet.height(dir, wide);
+                let ground = top;
+                let mut s = None;
+                if trees && dist > 25.0 {
+                    let found = planet.surface(dir, wide);
+                    top = top.max(found.water);
+                    if found.forest > 0.3 {
+                        let p = dir * R;
+                        let crown = ((p.x * 0.31).sin() * (p.y * 0.27 + p.x * 0.05).sin() * (p.z * 0.29).cos()).abs();
+                        top += (16.0 + 22.0 * crown) * found.forest as f64;
+                    }
+                    s = Some(found);
+                }
+                let q = dir * (R + top) - v.eye;
+                let (z, y) = (q.dot(ahead).max(1e-3), q.dot(up));
+                let tilt = (y).atan2(z / squash) - pitch * squash;
+                let row = (h as f64 * 0.5 - tilt.tan() * f).floor().max(0.0) as i64;
+                if row < painted {
+                    let s = s.unwrap_or_else(|| planet.surface(dir, wide));
+                    let (e, n, u) = east_north_up(dir);
+                    let k = wide.max(0.2);
+                    let g = |o: DVec3| (planet.height((dir + o * (k / R)).normalize(), wide) - ground) / k;
+                    let normal = if s.water > s.height { u } else { (u - e * g(e) - n * g(n)).normalize() };
+                    let light = normal.dot(sun).max(0.0) as f32;
+                    let mut c = colour(&s) * (0.24 * (0.6 + 0.4 * normal.dot(u) as f32) + 1.2 * light);
+                    if s.water > s.height {
+                        c = c * 0.5 + sky * 0.35;
+                    }
+                    let haze = 1.0 - (-(q.length() as f32) / 45_000.0).exp();
+                    let c = c.lerp(sky, haze);
+                    for r in row..painted {
+                        col[r as usize] = c;
+                    }
+                    painted = row;
+                }
+                dist += step;
+            }
+            for r in 0..painted.max(0) {
+                col[r as usize] = sky * (0.75 + 0.4 * r as f32 / h as f32);
+            }
+            col
+        })
+        .collect();
+    (0..w * h).map(|i| columns[i % w][i / w]).collect()
+}
+
+fn speed(planet: &Planet) {
+    let site = planet.site();
+    let time = |name: &str, centre: DVec3, spread: f64, min: f64| {
+        let n = 100_000;
+        let (e, no, _) = east_north_up(centre);
+        let dirs: Vec<DVec3> = (0..n)
+            .map(|i| {
+                let t = i as f64 * 0.618_034;
+                (centre + (e * (t.fract() - 0.5) + no * (i as f64 / n as f64 - 0.5)) * (spread / R)).normalize()
+            })
+            .collect();
+        let t = Instant::now();
+        let sum: f64 = dirs.iter().map(|d| planet.height(*d, min)).sum();
+        let a = t.elapsed().as_secs_f64() / n as f64 * 1e6;
+        let t = Instant::now();
+        let more: f64 = dirs.iter().map(|d| planet.surface(*d, min).height).sum();
+        let b = t.elapsed().as_secs_f64() / n as f64 * 1e6;
+        assert_eq!(sum, more);
+        println!("{name:<28} height {a:.2} us, surface {b:.2} us");
+    };
+    time("far away, all detail", -site.landing, 3e5, 0.0);
+    time("far away, 1 km and up", -site.landing, 3e6, 1000.0);
+    time("country, all detail", (site.landing + DVec3::Y * 0.015).normalize(), 5e4, 0.0);
+    time("valley, all detail", site.valley, 8e3, 0.0);
+    time("valley, 30 m and up", site.valley, 2e4, 30.0);
+    time("clearing, all detail", site.landing, 100.0, 0.0);
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let out = args.next().expect("give an output folder");
+    let only: Vec<String> = args.collect();
+    let t = Instant::now();
+    let planet = Planet::new(1);
+    println!("planet ready in {:.2} s", t.elapsed().as_secs_f32());
+    let wanted = |n: &str| only.is_empty() || only.iter().any(|o| o == n);
+    std::fs::create_dir_all(&out).unwrap();
+    let site = *planet.site();
+    if wanted("speed") {
+        speed(&planet);
+    }
+    let n = 900;
+    let maps = [
+        ("globe", site.landmark, 0.0),
+        ("globe-east", (DVec3::Y.cross(site.landmark) - site.landmark * 0.5).normalize(), 0.0),
+        ("globe-west", (-DVec3::Y.cross(site.landmark) - site.landmark * 0.5).normalize(), 0.0),
+        ("4000km", site.landmark, 4e6),
+        ("1000km", site.landmark, 1e6),
+        ("460km", site.landmark, 4.6e5),
+        ("100km", site.landmark, 1e5),
+        ("40km", site.valley, 4e4),
+        ("10km", site.landing, 1e4),
+        ("1km", site.landing, 1e3),
+        ("100m", site.landing, 1e2),
+    ];
+    for (name, centre, width) in maps {
+        if wanted(name) {
+            let t = Instant::now();
+            save(&format!("{out}/map-{name}.png"), n, n, &map(&planet, centre, width, n));
+            println!("map-{name} {:.1} s", t.elapsed().as_secs_f32());
+        }
+    }
+    let (e, no, up) = east_north_up(site.landing);
+    let from = |x: f64, y: f64, h: f64| {
+        let d = (up * R + e * x + no * y).normalize();
+        let s = planet.surface(d, 0.0);
+        d * (R + s.height.max(s.water) + h)
+    };
+    let summit = |h: f64| site.landmark * (R + 390.0 + h);
+    // Metres east and north of the clearing, height above ground, aim above the valley floor, field of view, trees.
+    let views = [
+        ("ground", from(0.0, 0.0, 1.7), summit(1500.0), 1.25, false),
+        ("ground-trees", from(0.0, 0.0, 1.7), summit(1500.0), 1.25, true),
+        ("ground-south", from(0.0, 0.0, 1.7), from(-2000.0, -9000.0, 100.0), 1.25, false),
+        ("bank", from(-150.0, -350.0, 3.0), from(300.0, 500.0, 2.0), 1.1, false),
+        ("low", from(500.0, -5000.0, 700.0), summit(1300.0), 1.3, false),
+        ("approach", from(-3000.0, -16000.0, 4500.0), summit(700.0), 1.2, false),
+        ("gap", from(-26000.0, 2000.0, 2500.0), summit(1000.0), 1.1, false),
+        ("back", from(12000.0, 21000.0, 3500.0), summit(1500.0), 1.2, false),
+        ("far", from(-20000.0, -70000.0, 9000.0), summit(1000.0), 0.7, false),
+    ];
+    for (name, eye, look, fov, trees) in views {
+        if wanted(name) {
+            let t = Instant::now();
+            save(&format!("{out}/view-{name}.png"), 1200, 675, &view(&planet, &View { eye, look, fov }, 1200, 675, trees));
+            println!("view-{name} {:.1} s", t.elapsed().as_secs_f32());
+        }
+    }
+}
