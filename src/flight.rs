@@ -3,6 +3,7 @@
 //! Everything here is plain simulation on f64 world positions. It never draws,
 //! so the same code runs in the window, in tests and in scripted trips.
 
+use crate::body::{Bodies, Ground as Body};
 use crate::forest::Trunk;
 use crate::input::Controls;
 use crate::planet::{PLANET_RADIUS, Planet};
@@ -25,35 +26,94 @@ const HOLD_SECONDS: f64 = 0.55;
 const FOV: f64 = 0.96;
 /// Getting in or out.
 const CLIMB_SECONDS: f64 = 1.5;
+/// Farther out than this there is nothing to see.
+const FARTHEST: f64 = 9.0e7;
+/// Seconds per e-fold of distance while landing: from orbit, and straight in from space.
+const LANDING_PACE: f64 = 8.6;
+const ARRIVING_PACE: f64 = 5.5;
 
-/// Where the ground is. Tests and distant flight use the planet itself. Near the
-/// ground the app passes what is drawn, so feet meet the visible surface.
-pub struct Ground<'a> {
-    pub planet: &'a Planet,
-    pub drawn: Option<&'a dyn Fn(DVec3) -> Option<f64>>,
+/// Everything there is to fly to and stand on. Tests and distant flight use the
+/// bodies themselves. Near the ground the app passes what is drawn, so feet meet
+/// the visible surface.
+pub struct World<'a> {
+    pub bodies: &'a Bodies,
+    /// Drawn height on a body, by its place in `Bodies::list`.
+    pub drawn: Option<&'a dyn Fn(usize, DVec3) -> Option<f64>>,
     /// Trees close enough to bump into.
     pub trunks: &'a [Trunk],
 }
 
-impl Ground<'_> {
-    /// Metres above sea level of the solid ground.
+impl<'a> World<'a> {
+    pub fn of(bodies: &'a Bodies) -> Self {
+        Self { bodies, drawn: None, trunks: &[] }
+    }
+}
+
+pub const PLANET: usize = 0;
+pub const MOON: usize = 1;
+
+/// The one body that matters right now. Directions and positions are from its centre.
+pub struct Ground<'a> {
+    pub body: &'a dyn Body,
+    pub drawn: Option<&'a dyn Fn(DVec3) -> Option<f64>>,
+    pub trunks: &'a [Trunk],
+}
+
+impl<'a> Ground<'a> {
+    pub fn of(body: &'a dyn Body) -> Self {
+        Self { body, drawn: None, trunks: &[] }
+    }
+
+    fn radius(&self) -> f64 {
+        self.body.radius()
+    }
+
+    /// Metres above height 0 of the solid ground.
     pub fn height(&self, dir: DVec3) -> f64 {
-        self.drawn
-            .and_then(|f| f(dir))
-            .unwrap_or_else(|| self.planet.height(dir, 0.0))
+        self.drawn.and_then(|f| f(dir)).unwrap_or_else(|| self.body.height(dir, 0.0))
     }
 
     /// Solid ground or water, whichever is higher.
     fn top(&self, dir: DVec3, detail: f64) -> f64 {
         if detail == 0.0 {
-            return self.height(dir).max(self.planet.surface(dir, 0.0).water);
+            return self.height(dir).max(self.body.surface(dir, 0.0).water);
         }
-        let s = self.planet.surface(dir, detail);
+        let s = self.body.surface(dir, detail);
         s.height.max(s.water)
     }
 
     fn depth(&self, dir: DVec3) -> f64 {
-        self.planet.surface(dir, 0.0).water - self.height(dir)
+        self.body.surface(dir, 0.0).water - self.height(dir)
+    }
+
+    /// Ground point in a direction, from the body's centre.
+    fn point(&self, dir: DVec3) -> DVec3 {
+        dir * (self.radius() + self.body.height(dir, 0.0))
+    }
+
+    /// The direction reached after going `metres` along the surface.
+    fn over(&self, dir: DVec3, heading: DVec3, metres: f64) -> DVec3 {
+        let a = metres / self.radius();
+        (dir * a.cos() + heading * a.sin()).normalize()
+    }
+
+    /// Surface distance between two directions.
+    fn arc(&self, a: DVec3, b: DVec3) -> f64 {
+        a.cross(b).length().atan2(a.dot(b)) * self.radius()
+    }
+
+    /// Metres per second, each second.
+    fn gravity(&self) -> f64 {
+        if self.body.has_air() { 9.8 } else { 1.62 }
+    }
+
+    fn orbit(&self) -> f64 {
+        if self.body.has_air() { ORBIT_HEIGHT } else { 150_000.0 }
+    }
+
+    /// Height where "level with the ground" stops meaning anything and the view floats free.
+    fn free_height(&self) -> f64 {
+        if self.body.has_air() { 1.6e6 } else { 6.0e5 }
     }
 }
 
@@ -72,6 +132,8 @@ pub enum Aim {
     Place(DVec3),
     /// Open sky: go back up.
     Orbit,
+    /// The other body, seen across space.
+    Across { to: usize, center: DVec3 },
 }
 
 /// What the screen should say, if anything.
@@ -97,12 +159,16 @@ struct Course {
     /// Remaining distance shrinks by this fraction each second.
     range_rate: f64,
     height_rate: f64,
+    /// Straight in from space.
+    arriving: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Goal {
     Land { landmark: DVec3, landing: DVec3 },
     Orbit { look_back: DVec3 },
+    /// Leave this body and cross to another. Becomes a landing once that one is nearer.
+    Cross { to: usize },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +185,8 @@ struct Lander {
 
 #[derive(Clone, Copy, Debug)]
 struct Walker {
+    /// Pull of the body underfoot, metres per second each second.
+    gravity: f64,
     /// Under the body, on the ground.
     feet: DVec3,
     velocity: DVec3,
@@ -129,6 +197,8 @@ struct Walker {
     from: f64,
     to: f64,
     left: bool,
+    /// A jump asked for in mid-air waits this long for the next footfall.
+    spring_up: f64,
     /// Vertical speed while in the air.
     fall: Option<f64>,
     dip: DVec2,
@@ -146,6 +216,13 @@ enum Mode {
 
 pub struct Player {
     mode: Mode,
+    /// The nearest body. All positions below are from its centre.
+    body: usize,
+    center: DVec3,
+    /// Which way the top of the view points. Straight up near the ground, free in space.
+    roof: DVec3,
+    /// The view is held level.
+    level: bool,
     lander: Lander,
     /// Unit look direction in world space.
     look: DVec3,
@@ -181,6 +258,10 @@ impl Player {
         let look = (landmark - position).normalize();
         Self {
             mode: Mode::Fly,
+            body: PLANET,
+            center: DVec3::ZERO,
+            roof: start,
+            level: true,
             lander: Lander {
                 position,
                 velocity: DVec3::ZERO,
@@ -206,13 +287,27 @@ impl Player {
         }
     }
 
+    /// In the lander on the planet's landing spot, facing the landmark.
+    pub fn at_rest(planet: &Planet) -> Self {
+        let mut p = Self::in_orbit(planet);
+        let site = planet.site();
+        let ahead = tangent(site.landmark, site.landing);
+        let ground = Ground::of(planet);
+        p.lander.position = parked(&ground, site.landing, ahead).0;
+        p.lander.up = ground_normal(&ground, site.landing, SKIDS);
+        p.lander.heading = ahead;
+        p.look = aim_point(p.lander.position, surface_point(planet, site.landmark), site.landing);
+        p.mode = Mode::Parked;
+        p
+    }
+
     /// Put the player on foot at a place, for tests and shortcuts.
     pub fn on_foot(planet: &Planet, dir: DVec3, look: DVec3) -> Self {
         let mut p = Self::in_orbit(planet);
-        let ground = Ground { planet, drawn: None, trunks: &[] };
+        let ground = Ground::of(planet);
         let heading = tangent(look, dir);
         let parked = walk_over(dir, -heading, 7.0);
-        p.lander.position = parked * (PLANET_RADIUS + ground.height(parked));
+        p.lander.position = parked * (ground.radius() + ground.height(parked));
         p.lander.up = ground_normal(&ground, parked, SKIDS);
         p.lander.heading = heading;
         p.look = look.normalize();
@@ -220,7 +315,13 @@ impl Player {
         p
     }
 
-    pub fn step(&mut self, ground: &Ground, controls: &Controls, dt: f64) {
+    pub fn step(&mut self, world: &World, controls: &Controls, dt: f64) {
+        self.choose_body(world);
+        let index = self.body;
+        let bodies = world.bodies.list();
+        let drawn = |dir| world.drawn.and_then(|f| f(index, dir));
+        let trunks = if index == PLANET { world.trunks } else { &[] };
+        let ground = &Ground { body: &*bodies[index], drawn: Some(&drawn), trunks };
         let pressed = controls.act && !self.was_acting;
         let jump = controls.jump && !self.was_jumping;
         self.was_acting = controls.act;
@@ -232,7 +333,7 @@ impl Player {
         self.clock += dt;
         self.blocked = None;
         // Choosing a place far below draws the eye in. Setting off lets it back out.
-        let far = self.lander.position.length() - PLANET_RADIUS > 60_000.0;
+        let far = self.lander.position.length() - ground.radius() > 60_000.0;
         let choosing = match self.course {
             Some(c) => matches!(c.goal, Goal::Land { .. }) && c.time < 3.5,
             None => self.held > 0.0 && matches!(self.aim, Some(Aim::Place(_))),
@@ -245,18 +346,63 @@ impl Player {
         let part = Controls { look: controls.look / n * (1.0 - 0.6 * self.zoom), ..*controls };
         for i in 0..n as usize {
             let first = i == 0;
-            self.substep(ground, &part, pressed && first, jump && first, dt / n);
+            self.substep(world.bodies, ground, &part, pressed && first, jump && first, dt / n);
         }
         if matches!(self.mode, Mode::Fly) {
-            self.choose_course(ground.planet, controls, dt);
+            self.choose_course(world.bodies, ground, controls, dt);
         } else {
             self.aim = None;
         }
     }
 
-    fn substep(&mut self, ground: &Ground, c: &Controls, pressed: bool, jump: bool, dt: f64) {
+    /// Measure from whichever body is closest. Only flight goes far enough to change it.
+    fn choose_body(&mut self, world: &World) {
+        let position = self.center + self.lander.position;
+        let list = world.bodies.list();
+        let nearest = (0..list.len()).min_by(|a, b| list[*a].altitude(position).total_cmp(&list[*b].altitude(position))).unwrap();
+        if nearest == self.body || !matches!(self.mode, Mode::Fly) {
+            return;
+        }
+        self.body = nearest;
+        self.center = list[nearest].center();
+        self.lander.position = position - self.center;
+        self.lander.up = self.lander.position.normalize();
+        self.level = false;
+        // A crossing turns into a landing. Anything else was about the body left behind.
+        self.course = match self.course {
+            Some(Course { goal: Goal::Cross { to }, time, .. }) if to == nearest => {
+                let ground = Ground::of(&*list[nearest]);
+                let (landmark, landing) = home(world.bodies, nearest);
+                Some(Course { time, arriving: true, ..landing_course(&ground, self.lander.position, landmark, landing, ARRIVING_PACE) })
+            }
+            _ => None,
+        };
+    }
+
+    /// Hold the view level near the ground and let it float in space.
+    fn steady(&mut self, ground: &Ground, up: DVec3, dt: f64) {
+        let height = self.lander.position.length() - ground.radius();
+        let free = ground.free_height();
+        if self.level {
+            self.roof = up;
+            self.level = height < free;
+            return;
+        }
+        let ahead = if self.course.is_some() { self.guide } else { self.look };
+        let pull = 1.0 - smooth((height - free * 0.5) / (free * 2.0));
+        let follow = (1.0 - pull) * (1.0 - (-dt * 4.0).exp());
+        let roof = self.roof.lerp(tangent(self.roof, ahead), follow);
+        self.roof = roof.lerp(up, 1.0 - (-dt * pull * 2.0).exp()).normalize_or(up);
+        // Close enough to level that nobody can see it click into place.
+        self.level = height < free * 0.5 && self.roof.dot(up) > 0.999_999;
+        if self.level {
+            self.roof = up;
+        }
+    }
+
+    fn substep(&mut self, bodies: &Bodies, ground: &Ground, c: &Controls, pressed: bool, jump: bool, dt: f64) {
         match self.mode {
-            Mode::Fly => self.fly(ground, c, dt),
+            Mode::Fly => self.fly(bodies, ground, c, dt),
             Mode::Parked => {
                 self.settle(ground, dt);
                 self.turn(c.look, self.lander.position.normalize());
@@ -299,28 +445,31 @@ impl Player {
 
     // Flying ---------------------------------------------------------------
 
-    fn fly(&mut self, ground: &Ground, c: &Controls, dt: f64) {
+    fn fly(&mut self, bodies: &Bodies, ground: &Ground, c: &Controls, dt: f64) {
         let up = self.lander.position.normalize();
         // Skids up to the ground: the only distance that matters when landing.
-        let detail = (self.lander.position.length() - PLANET_RADIUS).abs() * 0.001;
-        let floor = PLANET_RADIUS + ground.top(up, if detail < 1.0 { 0.0 } else { detail });
+        let detail = (self.lander.position.length() - ground.radius()).abs() * 0.001;
+        let floor = ground.radius() + ground.top(up, if detail < 1.0 { 0.0 } else { detail });
         let clear = (self.lander.position.length() - floor).max(0.0);
         if c.cancel {
             self.course = None;
         }
 
         let look_before = self.look;
+        self.steady(ground, up, dt);
+        let roof = if self.level { up } else { self.roof };
         let mut wanted = match self.course {
             Some(mut course) => {
                 course.time += dt;
-                let v = self.follow(ground, &course, c, clear, up, dt);
-                self.course = (!self.finished(&course)).then_some(course);
+                let v = self.follow(bodies, ground, &course, c, clear, up, dt);
+                self.course = (!self.finished(ground, &course)).then_some(course);
                 v
             }
             None => {
-                self.turn(c.look, up);
-                let right = self.look.cross(up).normalize();
-                let wish = self.look * c.travel.y + right * c.travel.x + up * c.climb;
+                self.turn_view(c.look, up);
+                let roof = if self.level { up } else { self.roof };
+                let right = self.look.cross(roof).normalize();
+                let wish = self.look * c.travel.y + right * c.travel.x + roof * c.climb;
                 wish.clamp_length_max(1.0) * top_speed(clear) * if c.fast { 2.2 } else { 1.0 }
             }
         };
@@ -336,23 +485,29 @@ impl Player {
             wanted -= side * (1.0 - smooth(clear / 30.0)) * 0.5;
         }
 
-        let ease = if self.course.is_some() { 0.5 } else { 0.45 };
+        // In space the lander coasts: it takes a while to gather way and to lose it.
+        let coast = 1.6 * smooth((clear - 1.0e6) / 5.0e6);
+        let ease = if self.course.is_some() { 0.5 } else { 0.45 } + coast;
         let mut v = self.lander.velocity.lerp(wanted, 1.0 - (-dt / ease).exp());
         v = self.stay_above(ground, v, up);
         self.lander.velocity = v;
         let moved = self.lander.position + v * dt;
         let new_up = moved.normalize();
-        let new_floor = PLANET_RADIUS + ground.top(new_up, if detail < 1.0 { 0.0 } else { detail });
-        self.lander.position = new_up * moved.length().clamp(new_floor, PLANET_RADIUS + 2.0e6);
-        self.lander.velocity = carry(self.lander.velocity, up, new_up);
-        self.look = carry(self.look, up, new_up);
-        self.guide = carry(self.guide, up, new_up);
-        self.lander.up = new_up;
-        self.lander.heading = tangent(self.look, new_up);
+        let new_floor = ground.radius() + ground.top(new_up, if detail < 1.0 { 0.0 } else { detail });
+        self.lander.position = new_up * moved.length().clamp(new_floor, FARTHEST);
+        // Near the ground the world turns under the lander. In space it does not.
+        if self.level {
+            self.lander.velocity = carry(self.lander.velocity, up, new_up);
+            self.look = carry(self.look, up, new_up);
+            self.guide = carry(self.guide, up, new_up);
+        }
+        self.lander.up = if self.level { new_up } else { self.roof };
+        self.lander.heading = tangent(self.look, self.lander.up);
 
         // Lean into turns.
-        let turned = signed_yaw(look_before, self.look, new_up) / dt;
-        let side = v.dot(self.look.cross(new_up).normalize()) / top_speed(clear).max(1.0);
+        let roof = if self.level { new_up } else { roof };
+        let turned = signed_yaw(look_before, self.look, roof) / dt;
+        let side = v.dot(self.look.cross(roof).normalize()) / top_speed(clear).max(1.0);
         let lean = (turned * 0.22 - side * 0.09).clamp(-0.22, 0.22) * smooth(clear / 25.0);
         self.bank += (lean - self.bank) * (1.0 - (-dt / 0.45).exp());
 
@@ -375,7 +530,7 @@ impl Player {
             let reach = speed * ahead;
             let dir = (self.lander.position + along * ahead).normalize();
             let margin = (speed * 0.22).min(60.0) * (ahead / 2.6);
-            let need = PLANET_RADIUS + ground.top(dir, reach * 0.05) + margin;
+            let need = ground.radius() + ground.top(dir, reach * 0.05) + margin;
             let climb = (need - r) / ahead;
             let rising = v.dot(up);
             if climb > rising && need > r - margin {
@@ -411,7 +566,7 @@ impl Player {
     fn settle(&mut self, ground: &Ground, dt: f64) {
         let l = &mut self.lander;
         let up = l.position.normalize();
-        let rest = PLANET_RADIUS + seat(ground, up, l.heading);
+        let rest = ground.radius() + seat(ground, up, l.heading);
         let r = l.position.length();
         l.position = up * (r + (rest - r) * (1.0 - (-dt / 0.35).exp()));
         l.up = l.up.lerp(ground_normal(ground, up, SKIDS), 1.0 - (-dt / 0.45).exp()).normalize();
@@ -421,91 +576,120 @@ impl Player {
 
     // Courses --------------------------------------------------------------
 
-    fn choose_course(&mut self, planet: &Planet, c: &Controls, dt: f64) {
-        self.aim = if self.course.is_some() { None } else { self.look_for_place(planet) };
+    fn choose_course(&mut self, bodies: &Bodies, ground: &Ground, c: &Controls, dt: f64) {
+        self.aim = if self.course.is_some() { None } else { self.look_for_place(bodies, ground) };
         let (Some(aim), true, false) = (self.aim, c.act, self.spent) else { return };
         self.held += dt;
         if self.held >= HOLD_SECONDS {
             self.spent = true;
             self.held = 0.0;
-            self.set_course(planet, aim);
+            self.set_course(bodies, aim);
         }
     }
 
     /// What a held button would pick right now.
-    fn look_for_place(&self, planet: &Planet) -> Option<Aim> {
+    fn look_for_place(&self, bodies: &Bodies, ground: &Ground) -> Option<Aim> {
         let eye = self.lander.position;
         let up = eye.normalize();
-        let height = eye.length() - PLANET_RADIUS;
-        let landmark = surface_point(planet, planet.site().landmark);
+        let radius = ground.radius();
+        let height = eye.length() - radius;
+        let landmark = match self.body {
+            PLANET => ground.point(bodies.planet.site().landmark),
+            _ => ground.point(ground.body.landing()),
+        };
         let to = landmark - eye;
         let close = to.normalize().dot(self.look) > 0.09_f64.cos();
-        if close && ray_to_sphere(eye, to.normalize(), PLANET_RADIUS).is_none_or(|t| t > to.length() * 0.98) {
-            return Some(Aim::Place(landmark));
+        if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
+            return Some(Aim::Place(self.center + landmark));
         }
-        if let Some(t) = ray_to_sphere(eye, self.look, PLANET_RADIUS) {
+        // The other body, when it is not behind this one.
+        for (i, other) in bodies.list().iter().enumerate() {
+            let to = other.center() - self.center - eye;
+            let reach = (other.radius() / to.length()).asin() + 0.02;
+            if i != self.body
+                && self.look.dot(to.normalize()) > reach.cos()
+                && ray_to_sphere(eye, self.look, radius).is_none()
+            {
+                return Some(Aim::Across { to: i, center: other.center() });
+            }
+        }
+        if let Some(t) = ray_to_sphere(eye, self.look, radius) {
             let hit = (eye + self.look * t).normalize();
-            let place = surface_point(planet, hit);
-            return (height > 300.0 && planet.surface(hit, 200.0).water < planet.height(hit, 200.0))
-                .then_some(Aim::Place(place));
+            let place = ground.point(hit);
+            return (height > 300.0 && ground.body.surface(hit, 200.0).water < ground.body.height(hit, 200.0))
+                .then_some(Aim::Place(self.center + place));
         }
-        (self.look.dot(up) > 0.35 && height < ORBIT_HEIGHT * 0.7).then_some(Aim::Orbit)
+        (self.look.dot(up) > 0.35 && height < ground.orbit() * 0.7).then_some(Aim::Orbit)
     }
 
-    pub fn set_course(&mut self, planet: &Planet, aim: Aim) {
+    pub fn set_course(&mut self, bodies: &Bodies, aim: Aim) {
+        let list = bodies.list();
+        let ground = &Ground::of(&*list[self.body]);
         let position = self.lander.position;
         let up = position.normalize();
         self.glance = DVec2::ZERO;
         self.guide = self.look;
         self.course = Some(match aim {
-            Aim::Orbit => Course {
-                // Leaving the site, the ridge is what falls away below.
-                goal: Goal::Orbit {
-                    look_back: if arc(up, planet.site().landmark) < 40_000.0 {
-                        surface_point(planet, planet.site().landmark)
-                    } else {
-                        position + tangent(self.look, up) * 4_000.0
-                    },
-                },
-                time: 0.0,
-                range_rate: 0.0,
-                height_rate: 0.145,
-            },
-            Aim::Place(landmark) => {
-                let landing = find_landing(planet, landmark, position);
-                let ground = PLANET_RADIUS + planet.height(landing, 0.0);
-                let height = (position.length() - ground).max(60.0);
-                let range = arc(up, landing).max(150.0);
-                // Both distances shrink together, so the ground always seems to
-                // rush at the same pace. The end values set the glide angle.
-                let time = ((height.hypot(range) / 25.0).ln() * 8.6).max(12.0);
+            Aim::Orbit => {
+                let ridge = bodies.planet.site().landmark;
                 Course {
-                    goal: Goal::Land { landmark, landing },
+                    // Leaving the site, the ridge is what falls away below.
+                    goal: Goal::Orbit {
+                        look_back: if self.body == PLANET && ground.arc(up, ridge) < 40_000.0 {
+                            ground.point(ridge)
+                        } else {
+                            position + tangent(self.look, up) * 4_000.0
+                        },
+                    },
                     time: 0.0,
-                    range_rate: (range / 60.0).ln().max(0.5) / time,
-                    height_rate: (height / 14.0).ln().max(0.5) / time,
+                    range_rate: 0.0,
+                    height_rate: 0.145,
+                    arriving: false,
                 }
+            }
+            Aim::Across { to, .. } => {
+                Course { goal: Goal::Cross { to }, time: 0.0, range_rate: 0.0, height_rate: 0.23, arriving: false }
+            }
+            Aim::Place(place) => {
+                let place = place - self.center;
+                let (landmark, own) = home(bodies, self.body);
+                let known = if self.body == PLANET { bodies.planet.site().landmark } else { own };
+                let near = ground.arc(place.normalize(), known) < 100.0;
+                let landing = if near { own } else { find_landing(ground, place, position) };
+                // On the moon it is the planet in the sky that is worth facing.
+                let landmark = if self.body == PLANET { place } else { landmark };
+                landing_course(ground, position, landmark, landing, LANDING_PACE)
             }
         });
     }
 
-    fn finished(&self, course: &Course) -> bool {
+    fn finished(&self, ground: &Ground, course: &Course) -> bool {
         matches!(course.goal, Goal::Orbit { .. })
-            && self.lander.position.length() - PLANET_RADIUS > ORBIT_HEIGHT * 0.985
+            && self.lander.position.length() - ground.radius() > ground.orbit() * 0.985
     }
 
     /// Velocity that follows the course, plus whatever the player adds.
-    fn follow(&mut self, ground: &Ground, course: &Course, c: &Controls, clear: f64, up: DVec3, dt: f64) -> DVec3 {
+    #[allow(clippy::too_many_arguments)]
+    fn follow(
+        &mut self,
+        bodies: &Bodies,
+        ground: &Ground,
+        course: &Course,
+        c: &Controls,
+        clear: f64,
+        up: DVec3,
+        dt: f64,
+    ) -> DVec3 {
         let position = self.lander.position;
         let start = smooth(course.time / 5.0);
         let (velocity, target, pace) = match course.goal {
             Goal::Land { landmark, landing } => {
-                let base = PLANET_RADIUS + ground.planet.height(landing, 0.0);
+                let base = ground.radius() + ground.body.height(landing, 0.0);
                 let height = (position.length() - base).max(0.0);
-                let range = arc(up, landing);
+                let range = ground.arc(up, landing);
                 // Swing in from the side that puts the landmark behind the landing.
                 let onward = tangent(landmark - landing * landmark.dot(landing), landing);
-                let gate = walk_over(landing, -onward, range * 0.45 * smooth(range / 400.0));
+                let gate = ground.over(landing, -onward, range * 0.45 * smooth(range / 400.0));
                 let towards = if range > 1.0 { tangent(gate - up * gate.dot(up), up) } else { DVec3::ZERO };
                 // The last stretch closes faster, so the lander arrives rather than hovers.
                 let near = 1.0 - smooth((height - 15.0) / 120.0);
@@ -514,11 +698,22 @@ impl Player {
                 // Hold height until the spot is close enough to drop onto.
                 let hold = smooth(1.6 - range / (height * 6.0 + 12.0));
                 let pace = (along.hypot(down)).max(4.0);
-                (towards * along - up * down * hold, aim_point(position, landmark, up), pace)
+                // Coming in from space both could ask for more than the lander has.
+                let limit = if course.arriving && clear > 10_000.0 { (top_speed(clear) / pace).min(1.0) } else { 1.0 };
+                let target = aim_point(position, landmark, up);
+                let target = if self.body == PLANET && !course.arriving {
+                    target
+                } else {
+                    // Watch the ground come up, then turn to what stands over it.
+                    let low = 1.0 - smooth((height - 1_200.0) / 30_000.0);
+                    let spot = (ground.point(landing) - position).normalize_or(-up);
+                    swing(spot, target, low, up)
+                };
+                ((towards * along - up * down * hold) * limit, target, pace * limit)
             }
             Goal::Orbit { look_back } => {
-                let height = position.length() - PLANET_RADIUS;
-                let left = (ORBIT_HEIGHT - height).max(0.0);
+                let height = position.length() - ground.radius();
+                let left = (ground.orbit() - height).max(0.0);
                 let rise = (course.height_rate * (clear + 25.0)).min(left * 0.25 + 400.0);
                 let out = rise * 0.75 * smooth((clear - 200.0) / 4_000.0);
                 let heading = tangent(self.look, up);
@@ -528,13 +723,24 @@ impl Player {
                 let target = back.normalize().lerp(horizon.normalize(), w).normalize();
                 (up * rise + heading * out, target, rise.max(4.0))
             }
+            Goal::Cross { to } => {
+                let there = bodies.list()[to].center() - self.center - position;
+                let straight = there.normalize();
+                let pace = (course.height_rate * (clear + 25.0)).min(top_speed(clear));
+                // Straight up first, then towards it, but never lower than a steady climb.
+                let clearing = smooth((clear - 60.0) / 6_000.0);
+                let shallow = (0.5 - straight.dot(up)).max(0.0) * (1.0 - smooth((clear - 3.0e5) / 1.5e6));
+                let way = (up * (1.0 - clearing) + straight * clearing + up * shallow).normalize();
+                (way * pace, straight, pace.max(4.0))
+            }
         };
 
         // Sticks lean on the course instead of fighting it.
-        let ahead = tangent(self.look, up);
-        let right = ahead.cross(up);
+        let roof = if self.level { up } else { self.roof };
+        let ahead = tangent(self.look, roof);
+        let right = ahead.cross(roof);
         let pull = if c.travel.y < 0.0 { 1.0 + 0.8 * c.travel.y } else { 1.0 + 0.7 * c.travel.y };
-        let nudge = right * c.travel.x * 0.55 + up * c.climb * 0.6;
+        let nudge = right * c.travel.x * 0.55 + roof * c.climb * 0.6;
         let velocity = velocity * start * pull + nudge * pace * if c.fast { 1.5 } else { 1.0 };
 
         // Glance around freely. The view drifts back to the landmark on its own.
@@ -543,17 +749,36 @@ impl Player {
         }
         self.glance_idle += dt;
         self.glance += c.look;
-        self.glance = self.glance.clamp(dvec2(-2.6, -1.2), dvec2(2.6, 1.2));
+        // In space it is worth turning right round.
+        let round = if self.level { 2.6 } else { 3.3 };
+        self.glance = self.glance.clamp(dvec2(-round, -1.2), dvec2(round, 1.2));
+        let before = self.glance;
         self.glance *= (-dt * smooth((self.glance_idle - 0.7) / 1.2) / 0.8).exp();
+        if !self.level {
+            // From right behind, that would be a whirl.
+            self.glance = before + (self.glance - before).clamp_length_max(1.1 * dt);
+        }
 
         let ease = 1.0 - (-dt * smooth(course.time / 2.5) / 0.55).exp();
         self.guide = self.guide.lerp(target, ease).normalize();
-        self.look = turned(self.guide, self.glance, up);
+        self.look = turned(self.guide, self.glance, roof);
         velocity
     }
 }
 
 impl Player {
+    /// Turn in flight. Without a level the whole view tips, so nothing is out of reach.
+    fn turn_view(&mut self, by: DVec2, up: DVec3) {
+        if self.level {
+            return self.turn(by, up);
+        }
+        let right = self.look.cross(self.roof).normalize();
+        let tip = DQuat::from_axis_angle(right, by.y);
+        let (look, roof) = (tip * self.look, tip * self.roof);
+        self.look = (DQuat::from_axis_angle(roof, -by.x) * look).normalize();
+        self.roof = roof.normalize();
+    }
+
     fn turn(&mut self, by: DVec2, up: DVec3) {
         self.look = turned(self.look, by, up);
     }
@@ -562,7 +787,7 @@ impl Player {
     fn door(&self, ground: &Ground) -> DVec3 {
         let up = self.lander.position.normalize();
         let left = up.cross(self.lander.heading);
-        let step = |a: f64, b: f64| walk_over(up, (self.lander.heading * a + left * b).normalize(), a.hypot(b));
+        let step = |a: f64, b: f64| ground.over(up, (self.lander.heading * a + left * b).normalize(), a.hypot(b));
         // The flattest of a few spots, so nobody steps onto a boulder.
         [(2.6, 1.6), (2.6, -1.6), (1.0, 3.0), (1.0, -3.0)]
             .map(|(a, b)| step(a, b))
@@ -595,9 +820,25 @@ impl Player {
                 (a + flat * smooth(t * 1.35) + drop * smooth(t * 1.35 - 0.35), roll * t)
             }
         };
-        let up = position.normalize();
-        let level = View::look_at(DVec3::ZERO, self.look, up);
+        let roof = if self.level { position.normalize() } else { self.roof };
+        let level = View::look_at(DVec3::ZERO, self.look, roof);
+        let position = self.center + position;
         Eye { position, rotation: level * DQuat::from_rotation_z(-roll), fov_y: FOV * 0.36_f64.powf(smooth(self.zoom)) }
+    }
+
+    /// Which body the player is at, by its place in `Bodies::list`.
+    pub fn body(&self) -> usize {
+        self.body
+    }
+
+    /// The way the top of the view points.
+    pub fn top(&self) -> DVec3 {
+        if self.level { self.up() } else { self.roof }
+    }
+
+    /// Straight up from the nearest body.
+    pub fn up(&self) -> DVec3 {
+        (self.eye().position - self.center).normalize()
     }
 
     pub fn look(&self) -> DVec3 {
@@ -621,8 +862,8 @@ impl Player {
     /// The place being flown to.
     pub fn destination(&self) -> Option<DVec3> {
         match self.course?.goal {
-            Goal::Land { landmark, .. } => Some(landmark),
-            Goal::Orbit { .. } => None,
+            Goal::Land { landmark, .. } => Some(self.center + landmark),
+            Goal::Orbit { .. } | Goal::Cross { .. } => None,
         }
     }
 
@@ -640,15 +881,15 @@ impl Player {
 
     /// Eye height above the solid ground straight below, metres.
     pub fn clearance(&self, ground: &Ground) -> f64 {
-        let eye = self.eye().position;
-        eye.length() - PLANET_RADIUS - ground.height(eye.normalize())
+        let eye = self.eye().position - self.center;
+        eye.length() - ground.radius() - ground.height(eye.normalize())
     }
 
     /// How far the soles are from the ground below them, or None when not standing.
     pub fn foot_gap(&self, ground: &Ground) -> Option<f64> {
         match &self.mode {
             Mode::Walk(w) if w.fall.is_none() => {
-                Some(w.feet.length() - PLANET_RADIUS - ground.height(w.feet.normalize()))
+                Some(w.feet.length() - ground.radius() - ground.height(w.feet.normalize()))
             }
             _ => None,
         }
@@ -664,7 +905,7 @@ impl Player {
     pub fn lander(&self) -> (DVec3, DQuat) {
         let l = &self.lander;
         let ahead = tangent(l.heading, l.up);
-        (l.position + l.up * l.sag.x, View::look_at(DVec3::ZERO, ahead, l.up))
+        (self.center + l.position + l.up * l.sag.x, View::look_at(DVec3::ZERO, ahead, l.up))
     }
 
     /// Whether the player's last change of state was what this hint asks for.
@@ -681,7 +922,7 @@ impl Player {
     pub fn hint(&self) -> Option<Hint> {
         match &self.mode {
             Mode::Fly => self.blocked.or(match self.aim? {
-                Aim::Place(_) => Some(Hint::SetCourse),
+                Aim::Place(_) | Aim::Across { .. } => Some(Hint::SetCourse),
                 Aim::Orbit => Some(Hint::ReturnToOrbit),
             }),
             Mode::Parked => Some(if self.walked { Hint::LiftOff } else { Hint::StepOut }),
@@ -695,8 +936,9 @@ impl Player {
 
 impl Walker {
     fn standing(ground: &Ground, dir: DVec3) -> Self {
-        let r = PLANET_RADIUS + ground.height(dir);
+        let r = ground.radius() + ground.height(dir);
         Self {
+            gravity: ground.gravity(),
             feet: dir * r,
             velocity: DVec3::ZERO,
             ride: r,
@@ -704,6 +946,7 @@ impl Walker {
             from: r,
             to: r,
             left: false,
+            spring_up: 0.0,
             fall: None,
             dip: DVec2::ZERO,
             steps: 0,
@@ -721,17 +964,27 @@ impl Walker {
         let going = self.velocity.length();
         if wish.length() > 0.01 {
             let along = wish.normalize();
-            let at = |d: f64| ground.height(walk_over(up, along, d));
+            let at = |d: f64| ground.height(ground.over(up, along, d));
             let grade = (at(0.7) - at(-0.3)) / 1.0;
             // People slow on climbs and on steep drops, and are quickest just downhill.
             let ease = (-2.6 * (grade + 0.05).abs()).exp() / 0.88;
             wish *= if c.fast { 5.2 } else { 2.3 } * ease.clamp(0.12, 1.1);
             // Too steep to stand: no further that way.
-            if grade > 1.5 || ground.depth(walk_over(up, along, 0.8)).max(0.0) > 1.0 {
+            if grade > 1.5 || ground.depth(ground.over(up, along, 0.8)).max(0.0) > 1.0 {
                 wish = DVec3::ZERO;
             }
         }
-        let grip = if self.fall.is_some() { 1.2 } else { 0.16 };
+        // Light feet: longer to start and stop, and long floating steps.
+        let light = self.gravity < 5.0;
+        if light && !c.fast {
+            wish *= 1.25;
+        }
+        let grip = match (self.fall.is_some(), light) {
+            (true, false) => 1.2,
+            (true, true) => 3.0,
+            (false, false) => 0.16,
+            (false, true) => 0.35,
+        };
         self.velocity = self.velocity.lerp(wish, 1.0 - (-dt / grip).exp());
 
         let before = self.feet;
@@ -749,18 +1002,30 @@ impl Walker {
         }
         let dir = moved.normalize();
         self.velocity = carry(self.velocity, up, dir);
-        let solid = PLANET_RADIUS + ground.height(dir);
+        let solid = ground.radius() + ground.height(dir);
         let speed = self.velocity.length();
 
-        if jump && self.fall.is_none() {
+        if jump && light {
+            self.spring_up = 1.5;
+        }
+        self.spring_up -= dt;
+        if (jump || self.spring_up > 0.0) && self.fall.is_none() {
+            self.spring_up = 0.0;
             self.fall = Some(3.1);
+        } else if light && self.fall.is_none() && wish.length() > 0.3 && speed > 0.6 {
+            // Every step is a small leap. It follows the ground up and lets it drop away.
+            let ahead = ground.radius() + ground.height(ground.over(dir, self.velocity.normalize(), speed * 0.6));
+            let slope = ((ahead - solid) / 0.6).clamp(-1.0, 1.6);
+            self.fall = Some(0.42 + 0.17 * speed + slope.max(0.0));
+            self.left = !self.left;
+            self.steps += 1;
         }
         if let Some(v) = self.fall {
-            let v = v - 9.8 * dt;
+            let v = v - self.gravity * dt;
             let r = before.length() + v * dt;
             if r <= solid {
                 self.fall = None;
-                self.dip.y = v * 0.55;
+                self.dip.y = v * if light { 0.4 } else { 0.55 };
                 (self.ride, self.from, self.to) = (solid, solid, solid);
                 self.phase = 0.0;
                 self.feet = dir * solid;
@@ -785,8 +1050,8 @@ impl Walker {
                     self.dip.y -= 0.05 + 0.035 * speed;
                 }
                 self.from = solid;
-                let next = walk_over(dir, self.velocity.normalize(), stride * (1.0 - self.phase));
-                self.to = PLANET_RADIUS + ground.height(next);
+                let next = ground.over(dir, self.velocity.normalize(), stride * (1.0 - self.phase));
+                self.to = ground.radius() + ground.height(next);
             }
             // Hips travel in straight lines between footfalls, so small bumps
             // are stepped over and big ones are climbed.
@@ -795,7 +1060,7 @@ impl Walker {
             self.ride += (ride - self.ride) * (1.0 - (-dt / 0.09).exp());
             self.ride = self.ride.clamp(solid - 0.35, solid + 0.45);
         }
-        self.dip = spring(self.dip, 11.0, 0.6, dt);
+        self.dip = spring(self.dip, if light { 7.0 } else { 11.0 }, 0.6, dt);
     }
 
     /// Eye position and head roll.
@@ -818,9 +1083,9 @@ impl Walker {
 // Small shared maths -------------------------------------------------------
 
 /// Metres per second at full stick. Rises with height so the ground always
-/// passes at a similar angle.
+/// passes at a similar angle. Far out it rises more slowly, so a crossing takes about a minute.
 fn top_speed(clear: f64) -> f64 {
-    (15.0 + 0.32 * clear).min(140_000.0)
+    (15.0 + 0.32 * clear).min(140_000.0) + 0.06 * (clear - 437_500.0).max(0.0)
 }
 
 fn smooth(t: f64) -> f64 {
@@ -868,6 +1133,15 @@ fn turned(look: DVec3, by: DVec2, up: DVec3) -> DVec3 {
     (ahead * pitch.cos() + up * pitch.sin()).normalize()
 }
 
+/// Part of the way from one look direction to another, as a head turns: round and up or
+/// down. Almost opposite directions always go round the same way.
+fn swing(a: DVec3, b: DVec3, t: f64, up: DVec3) -> DVec3 {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let yaw = (signed_yaw(a, b, up) + FRAC_PI_2).rem_euclid(TAU) - FRAC_PI_2;
+    let pitch = |v: DVec3| v.dot(up).clamp(-1.0, 1.0).asin();
+    turned(a, dvec2(yaw, pitch(b) - pitch(a)) * t, up)
+}
+
 fn signed_yaw(a: DVec3, b: DVec3, up: DVec3) -> f64 {
     let (a, b) = (tangent(a, up), tangent(b, up));
     -a.cross(b).dot(up).atan2(a.dot(b))
@@ -887,7 +1161,7 @@ fn ray_to_sphere(origin: DVec3, ray: DVec3, radius: f64) -> Option<f64> {
 fn ground_normal(ground: &Ground, dir: DVec3, reach: f64) -> DVec3 {
     let a = dir.any_orthonormal_vector();
     let b = dir.cross(a);
-    let h = |v: DVec3| ground.height(walk_over(dir, v, reach));
+    let h = |v: DVec3| ground.height(ground.over(dir, v, reach));
     let slope = |v: DVec3| (h(v) - h(-v)) / (2.0 * reach);
     (dir - a * slope(a) - b * slope(b)).normalize()
 }
@@ -896,30 +1170,50 @@ fn ground_normal(ground: &Ground, dir: DVec3, reach: f64) -> DVec3 {
 fn seat(ground: &Ground, dir: DVec3, heading: DVec3) -> f64 {
     let ahead = tangent(heading, dir);
     let side = dir.cross(ahead);
-    let corner = |a: f64, b: f64| ground.height(walk_over(dir, (ahead * a + side * b).normalize(), SKIDS));
+    let corner = |a: f64, b: f64| ground.height(ground.over(dir, (ahead * a + side * b).normalize(), SKIDS));
     [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].iter().map(|(a, b)| corner(*a, *b)).sum::<f64>() / 4.0
 }
 
 /// Where a lander standing at `dir` rests, leaning with the ground.
 pub fn parked(ground: &Ground, dir: DVec3, heading: DVec3) -> (DVec3, DQuat) {
     let up = ground_normal(ground, dir, SKIDS);
-    let position = dir * (PLANET_RADIUS + seat(ground, dir, heading));
+    let position = dir * (ground.radius() + seat(ground, dir, heading));
     (position, View::look_at(DVec3::ZERO, tangent(heading, up), up))
 }
 
-/// Dry, flat ground near a place. The authored site has its own clearing.
-fn find_landing(planet: &Planet, landmark: DVec3, from: DVec3) -> DVec3 {
-    let site = planet.site();
-    let goal = landmark.normalize();
-    if arc(goal, site.landmark) < 100.0 {
-        return site.landing;
+/// What to face and where to set down when no place was chosen, from the body's centre.
+fn home(bodies: &Bodies, body: usize) -> (DVec3, DVec3) {
+    if body == PLANET {
+        let site = bodies.planet.site();
+        return (surface_point(&bodies.planet, site.landmark), site.landing);
     }
-    let ground = Ground { planet, drawn: None, trunks: &[] };
+    (bodies.planet.center() - bodies.moon.center(), bodies.moon.landing())
+}
+
+/// Both distances shrink together, so the ground always seems to rush at the
+/// same pace. The end values set the glide angle.
+fn landing_course(ground: &Ground, position: DVec3, landmark: DVec3, landing: DVec3, pace: f64) -> Course {
+    let base = ground.radius() + ground.body.height(landing, 0.0);
+    let height = (position.length() - base).max(60.0);
+    let range = ground.arc(position.normalize(), landing).max(150.0);
+    let time = ((height.hypot(range) / 25.0).ln() * pace).max(12.0);
+    Course {
+        goal: Goal::Land { landmark, landing },
+        time: 0.0,
+        range_rate: (range / 60.0).ln().max(0.5) / time,
+        height_rate: (height / 14.0).ln().max(0.5) / time,
+        arriving: false,
+    }
+}
+
+/// Dry, flat ground near a place.
+fn find_landing(ground: &Ground, place: DVec3, from: DVec3) -> DVec3 {
+    let goal = place.normalize();
     let back = tangent(from, goal);
     let side = goal.cross(back);
     let score = |dir: DVec3, far: f64| {
-        let s = planet.surface(dir, 0.0);
-        let slope = 1.0 - ground_normal(&ground, dir, 6.0).dot(dir);
+        let s = ground.body.surface(dir, 0.0);
+        let slope = 1.0 - ground_normal(ground, dir, 6.0).dot(dir);
         let wet = if s.water > s.height - 0.5 { 1e3 } else { 0.0 };
         slope * 60.0 + s.forest as f64 + far / 3_000.0 + wet
     };
@@ -927,7 +1221,7 @@ fn find_landing(planet: &Planet, landmark: DVec3, from: DVec3) -> DVec3 {
         .map(|i| {
             let far = 12.0 * i as f64;
             let turn = i as f64 * 2.399_963;
-            let dir = walk_over(goal, back * turn.cos() + side * turn.sin(), far);
+            let dir = ground.over(goal, back * turn.cos() + side * turn.sin(), far);
             (score(dir, far), dir)
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -946,11 +1240,17 @@ fn aim_point(eye: DVec3, landmark: DVec3, up: DVec3) -> DVec3 {
     (ahead * pitch.cos() + up * pitch.sin()).normalize()
 }
 
-/// One planet for all tests: shaping it takes a while.
+/// One planet and moon for all tests: shaping them takes a while.
+#[cfg(test)]
+pub fn test_bodies() -> &'static Bodies {
+    static BODIES: std::sync::LazyLock<Bodies> =
+        std::sync::LazyLock::new(|| Bodies::new(std::sync::Arc::new(Planet::new(1))));
+    &BODIES
+}
+
 #[cfg(test)]
 pub fn test_planet() -> &'static Planet {
-    static PLANET: std::sync::LazyLock<Planet> = std::sync::LazyLock::new(|| Planet::new(1));
-    &PLANET
+    &test_bodies().planet
 }
 
 #[cfg(test)]
@@ -966,7 +1266,7 @@ mod tests {
         let ahead = tangent(planet.site().landmark, start);
         let base = surface_point(planet, walk_over(start, ahead, 6.0));
         let trunks = [Trunk { base, radius: 1.2, height: 30.0 }];
-        let g = Ground { planet, drawn: None, trunks: &trunks };
+        let g = World { bodies: test_bodies(), drawn: None, trunks: &trunks };
         let mut p = Player::on_foot(planet, start, ahead);
         for _ in 0..300 {
             p.step(&g, &Controls { travel: dvec2(0.1, 1.0), ..Default::default() }, DT);
@@ -982,11 +1282,11 @@ mod tests {
     #[test]
     fn never_through_the_ground() {
         let planet = test_planet();
-        let g = Ground { planet, drawn: None, trunks: &[] };
+        let (world, g) = (World::of(test_bodies()), Ground::of(planet));
         let mut p = Player::in_orbit(planet);
         let c = Controls { travel: dvec2(0.0, 1.0), fast: true, ..Default::default() };
         for i in 0..5_000 {
-            p.step(&g, &Controls { climb: if i % 900 > 850 { 1.0 } else { 0.0 }, ..c }, DT);
+            p.step(&world, &Controls { climb: if i % 900 > 850 { 1.0 } else { 0.0 }, ..c }, DT);
             assert!(p.clearance(&g) > 1.0, "{} m at frame {i}", p.clearance(&g));
         }
     }

@@ -11,7 +11,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::flight::{Ground, Player};
+use crate::body::Bodies;
+use crate::flight::{self, PLANET, Player};
 use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
@@ -36,7 +37,7 @@ struct Screen {
 
 /// Everything that takes a while to make. Built on its own thread.
 struct World {
-    planet: &'static Planet,
+    bodies: &'static Bodies,
     renderer: Renderer,
     player: Player,
     sun: Sun,
@@ -51,9 +52,10 @@ impl World {
         let planet_took = start.elapsed();
         let renderer = Renderer::new(gpu, shared.clone(), size, format);
         eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
-        // There is one planet and it lasts as long as the game.
-        let planet: &'static Planet = &**Box::leak(Box::new(shared));
-        Self { planet, renderer, player: Player::in_orbit(planet), sun: Sun::new(planet), trees: Trees::default() }
+        // These last as long as the game.
+        let bodies: &'static Bodies = Box::leak(Box::new(Bodies::new(shared)));
+        let planet = &*bodies.planet;
+        Self { bodies, renderer, player: Player::in_orbit(planet), sun: Sun::new(planet), trees: Trees::default() }
     }
 }
 
@@ -164,17 +166,17 @@ impl App {
                 tour.frames.push((self.time, whole * 1e3));
             }
             let trip =
-                tour.trip.get_or_insert_with(|| Trip::through(world.planet, &world.renderer.forest.placement));
+                tour.trip.get_or_insert_with(|| Trip::through(&world.bodies.planet, &world.renderer.forest.placement));
             world.renderer.lander.pose = trip.lander(self.time);
             trip.view(self.time)
         } else {
             let controls = self.input.poll(dt);
             if self.settled {
                 let terrain = &world.renderer.terrain;
-                let drawn = |dir| terrain.drawn_height(dir);
+                let drawn = |body, dir| (body == PLANET).then(|| terrain.drawn_height(dir)).flatten();
                 world.trees.follow(&world.renderer.forest, world.player.eye().position);
-                let ground = Ground { planet: world.planet, drawn: Some(&drawn), trunks: &world.trees.near };
-                world.player.step(&ground, &controls, dt);
+                let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &world.trees.near };
+                world.player.step(&around, &controls, dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());
             let eye = world.player.eye();

@@ -35,7 +35,9 @@ impl Ground for MoonGround {
         false
     }
     fn landing(&self) -> DVec3 {
-        // Facing the planet, until the ground has a rim to land on.
-        -self.moon.center.normalize()
+        // The planet stands 22 degrees up, until the ground has a rim to land on.
+        let home = -self.moon.center.normalize();
+        let (across, along) = 68.0_f64.to_radians().sin_cos();
+        home * along + home.any_orthonormal_vector() * across
     }
 }

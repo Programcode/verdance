@@ -26,6 +26,56 @@ const EYE: f64 = 1.68;
 /// Pictures are composed for this shape.
 const ASPECT: f64 = 16.0 / 9.0;
 
+/// A trip that plays by itself.
+pub trait Script: Sync {
+    /// Seconds.
+    fn duration(&self) -> f64;
+    fn shot_time(&self, name: &str) -> Option<f64>;
+    fn view(&self, time: f64) -> View;
+    /// Where the lander stands, when it is not the one the camera rides in.
+    fn lander(&self, time: f64) -> Option<(DVec3, DQuat)>;
+    fn chapter(&self, time: f64) -> &'static str;
+    /// Metres above the ground straight below.
+    fn clearance(&self, eye: DVec3) -> f64;
+    /// Metres along the ground to the landing.
+    fn distance(&self, eye: DVec3) -> f64;
+    fn on_foot(&self, time: f64) -> bool;
+    /// Metres from the eye to the nearest bark.
+    fn nearest_trunk(&self, _eye: DVec3) -> Option<f64> {
+        None
+    }
+}
+
+impl Script for Trip<'_> {
+    fn duration(&self) -> f64 {
+        DURATION
+    }
+    fn shot_time(&self, name: &str) -> Option<f64> {
+        shot_time(name)
+    }
+    fn view(&self, time: f64) -> View {
+        self.view(time)
+    }
+    fn lander(&self, time: f64) -> Option<(DVec3, DQuat)> {
+        self.lander(time)
+    }
+    fn chapter(&self, time: f64) -> &'static str {
+        Trip::chapter(time)
+    }
+    fn clearance(&self, eye: DVec3) -> f64 {
+        self.clearance(eye)
+    }
+    fn distance(&self, eye: DVec3) -> f64 {
+        self.distance(eye)
+    }
+    fn on_foot(&self, time: f64) -> bool {
+        Trip::on_foot(time)
+    }
+    fn nearest_trunk(&self, eye: DVec3) -> Option<f64> {
+        self.nearest_trunk(eye)
+    }
+}
+
 /// Camera in the air. Distances in metres: behind the landing (away from the
 /// landmark), to the right, and above the landing.
 struct AirKey {
@@ -265,7 +315,7 @@ impl<'a> Trip<'a> {
             trees: Vec::new(),
             crowns: Vec::new(),
             sun: Sun::new(planet),
-            lander: parked(&Ground { planet, drawn: None, trunks: &[] }, landing, onward),
+            lander: parked(&Ground::of(planet), landing, onward),
             lift: Vec::new(),
         };
         trip.open = if trip.depth_beside(1.0) >= trip.depth_beside(-1.0) { 1.0 } else { -1.0 };

@@ -148,7 +148,7 @@ impl Hud {
         let ease = 1.0 - (-dt / 0.18).exp() as f32;
 
         let place = match player.aim() {
-            Some(Aim::Place(p)) => project(view, p, size),
+            Some(Aim::Place(p) | Aim::Across { center: p, .. }) => project(view, p, size),
             Some(Aim::Orbit) => Some(vec2(size.0 as f32, size.1 as f32) * 0.5),
             None => None,
         };

@@ -18,6 +18,7 @@ pub mod light;
 pub mod opening;
 pub mod moon;
 pub mod moon_ground;
+pub mod moon_trip;
 pub mod pilot;
 pub mod planet;
 pub mod post;

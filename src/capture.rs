@@ -9,17 +9,19 @@ use image::{Rgba, RgbaImage, imageops};
 use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::flight::{Ground, Player};
+use crate::body::Bodies;
+use crate::flight::{Ground, Player, World};
 use crate::forest::Trees;
 use crate::forest::PlantsMissing;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Device;
 use crate::pilot::{Pilot, Stage};
-use crate::planet::{PLANET_RADIUS, Planet};
+use crate::planet::Planet;
 use crate::renderer::Renderer;
 use crate::terrain::TerrainStats;
-use crate::trip::{self, Sun, Trip};
+use crate::moon_trip::{self, MoonTrip};
+use crate::trip::{self, Script, Sun, Trip};
 use crate::view::View;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -31,6 +33,7 @@ capture --out DIR
   --shot NAME            one named camera position, may be repeated
   --at SECONDS           one moment of the trip, may be repeated
   --all-shots            every named camera position
+  --moon                 the moon trip instead of the planet trip
   --from S --to S        part of the trip
   --size 1280x720        picture size
   --fps 2                pictures per second of trip
@@ -45,7 +48,9 @@ struct Options {
     out: PathBuf,
     size: (u32, u32),
     fps: f64,
-    moments: Vec<(String, f64)>,
+    /// Name, and when if that is not up to the trip.
+    moments: Vec<(String, Option<f64>)>,
+    moon: bool,
     from: f64,
     to: f64,
     live: bool,
@@ -123,12 +128,14 @@ fn parse(args: &[String]) -> Options {
         fps: 2.0,
         moments: Vec::new(),
         from: 0.0,
-        to: trip::DURATION,
+        moon: false,
+        to: f64::INFINITY,
         live: false,
         samples: 2,
         played: false,
         jpeg: false,
     };
+    let mut all = false;
     let mut args = args.iter();
     while let Some(a) = args.next() {
         let mut value = || args.next().cloned().unwrap_or_else(|| fail(&format!("{a} needs a value")));
@@ -137,16 +144,20 @@ fn parse(args: &[String]) -> Options {
             "--out" => o.out = value().into(),
             "--shot" => {
                 let name = value();
-                let time = trip::shot_time(&name)
-                    .unwrap_or_else(|| fail(&format!("no shot called {name}. Shots: {}", trip::SHOTS.join(", "))));
-                o.moments.push((name, time));
+                if moon_trip::SHOTS.contains(&name.as_str()) {
+                    o.moon = true;
+                } else if !trip::SHOTS.contains(&name.as_str()) {
+                    let all = [&trip::SHOTS[..], &moon_trip::SHOTS].concat().join(", ");
+                    fail(&format!("no shot called {name}. Shots: {all}"));
+                }
+                o.moments.push((name, None));
             }
             "--all-shots" => {
-                o.moments.extend(trip::SHOTS.iter().map(|s| (s.to_string(), trip::shot_time(s).unwrap())));
+                all = true;
             }
             "--at" => {
                 let time = number(value());
-                o.moments.push((format!("at_{time:06.2}"), time));
+                o.moments.push((format!("at_{time:06.2}"), Some(time)));
             }
             "--from" => o.from = number(value()),
             "--to" => o.to = number(value()),
@@ -161,9 +172,14 @@ fn parse(args: &[String]) -> Options {
             "--samples" => o.samples = number(value()) as u32,
             "--jpeg" => o.jpeg = true,
             "--played" => o.played = true,
+            "--moon" => o.moon = true,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
         }
+    }
+    if all {
+        let names: &[&str] = if o.moon { &moon_trip::SHOTS } else { &trip::SHOTS };
+        o.moments.extend(names.iter().map(|s| (s.to_string(), None)));
     }
     o
 }
@@ -184,19 +200,26 @@ pub fn run(args: &[String]) {
     let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
     eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
     renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
-    let trip = Trip::through(&planet, &renderer.forest.placement);
     let target = Readback::new(&gpu, o.size);
     if o.played {
-        return play(&gpu, &planet, &mut renderer, &target, &o);
+        return play(&gpu, Bodies::new(planet), &mut renderer, &target, &o);
     }
+    let trip: Box<dyn Script> = if o.moon {
+        Box::new(MoonTrip::new(Bodies::new(planet.clone())))
+    } else {
+        Box::new(Trip::through(&planet, &renderer.forest.placement))
+    };
+    let trip = &*trip;
 
     // Frame numbers count from the start of the trip, whatever part is drawn.
     let moments: Vec<(String, usize, f64)> = if o.moments.is_empty() {
         let first = (o.from * o.fps).ceil() as usize;
-        let last = (o.to.min(trip::DURATION) * o.fps).floor() as usize;
+        let last = (o.to.min(trip.duration()) * o.fps).floor() as usize;
         (first..=last).map(|i| (format!("frame_{i:05}"), i, i as f64 / o.fps)).collect()
     } else {
-        o.moments.iter().map(|(n, t)| (n.clone(), (t * o.fps).round() as usize, *t)).collect()
+        let find = |name: &str| trip.shot_time(name).unwrap_or_else(|| fail(&format!("{name} is not part of this trip")));
+        let timed = o.moments.iter().map(|(n, t)| (n.clone(), t.unwrap_or_else(|| find(n))));
+        timed.map(|(n, t)| (n, (t * o.fps).round() as usize, t)).collect()
     };
 
     let mut frames = Vec::new();
@@ -205,7 +228,7 @@ pub fn run(args: &[String]) {
         let view = trip.view(seconds);
         let start = Instant::now();
         let loaded = match (o.live, previous) {
-            (true, Some(before)) => stream_live(&gpu, &mut renderer, &trip, before, seconds),
+            (true, Some(before)) => stream_live(&gpu, &mut renderer, trip, before, seconds),
             _ => settle(&gpu, &mut renderer, &view),
         };
         previous = Some(seconds);
@@ -223,16 +246,16 @@ pub fn run(args: &[String]) {
             file,
             frame,
             seconds,
-            chapter: Trip::chapter(seconds),
-            clearance_m: view.eye.length() - PLANET_RADIUS - ground,
+            chapter: trip.chapter(seconds),
+            clearance_m: trip.clearance(view.eye),
             to_landing_m: trip.distance(view.eye),
             load_ms: ms(load),
             frame_ms: ms(drawn),
             loaded,
             terrain: renderer.terrain.stats.clone(),
             plants_missing: renderer.forest.missing(),
-            trunk_m: Trip::on_foot(seconds).then(|| trip.nearest_trunk(view.eye)).flatten(),
-            foot_gap_m: Trip::on_foot(seconds)
+            trunk_m: trip.on_foot(seconds).then(|| trip.nearest_trunk(view.eye)).flatten(),
+            foot_gap_m: (trip.on_foot(seconds) && !o.moon)
                 .then(|| renderer.terrain.drawn_height(dir).map(|h| h - ground))
                 .flatten(),
         };
@@ -252,7 +275,7 @@ pub fn run(args: &[String]) {
         size: o.size,
         fps: o.fps,
         live_streaming: o.live,
-        camera: watch_camera(&trip),
+        camera: watch_camera(trip),
         summary: Summary {
             frame_ms_median: times.get(times.len() / 2).copied().unwrap_or(0.0),
             frame_ms_worst: worst(|f| f.frame_ms),
@@ -271,8 +294,9 @@ pub fn run(args: &[String]) {
 }
 
 /// Fly the real controls with a stand-in player at 60 steps a second.
-fn play(gpu: &Gpu, planet: &Planet, renderer: &mut Renderer, target: &Readback, o: &Options) {
+fn play(gpu: &Gpu, bodies: Bodies, renderer: &mut Renderer, target: &Readback, o: &Options) {
     let mut trees = Trees::default();
+    let planet = &*bodies.planet;
     let sun = Sun::new(planet);
     let mut player = Player::in_orbit(planet);
     let mut pilot = Pilot::default();
@@ -286,8 +310,7 @@ fn play(gpu: &Gpu, planet: &Planet, renderer: &mut Renderer, target: &Readback, 
         }
         let controls = pilot.controls(&player, TICK);
         trees.follow(&renderer.forest, player.eye().position);
-        let ground = Ground { planet, drawn: None, trunks: &trees.near };
-        player.step(&ground, &controls, TICK);
+        player.step(&World { bodies: &bodies, drawn: None, trunks: &trees.near }, &controls, TICK);
         let eye = player.eye();
         let view = View {
             eye: eye.position,
@@ -310,8 +333,8 @@ fn play(gpu: &Gpu, planet: &Planet, renderer: &mut Renderer, target: &Readback, 
             file,
             seconds,
             stage: format!("{:?}", pilot.stage),
-            clearance_m: player.clearance(&ground),
-            foot_gap_m: player.foot_gap(&ground),
+            clearance_m: player.clearance(&Ground::of(&*bodies.list()[player.body()])),
+            foot_gap_m: player.foot_gap(&Ground::of(&*bodies.list()[player.body()])),
         });
     }
     write_json(&o.out.join("played.json"), &log);
@@ -343,7 +366,7 @@ pub fn settle(gpu: &Gpu, renderer: &mut Renderer, view: &View) -> bool {
 }
 
 /// Fly from one picture to the next in real time, loading as a player's machine would.
-fn stream_live(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, from: f64, to: f64) -> bool {
+fn stream_live(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, from: f64, to: f64) -> bool {
     let ticks = ((to - from) / TICK).round().max(1.0) as usize;
     let mut loaded = false;
     let start = Instant::now();
@@ -356,9 +379,9 @@ fn stream_live(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, from: f64, to: f
 }
 
 /// Step the camera at 60 a second and note anything that is not smooth motion.
-fn watch_camera(trip: &Trip) -> CameraReport {
+fn watch_camera(trip: &dyn Script) -> CameraReport {
     let views: Vec<View> =
-        (0..(trip::DURATION / TICK) as usize).into_par_iter().map(|i| trip.view(i as f64 * TICK)).collect();
+        (0..(trip.duration() / TICK) as usize).into_par_iter().map(|i| trip.view(i as f64 * TICK)).collect();
     let mut report = CameraReport { jumps: Vec::new(), sharpest_turn_change: 0.0, sharpest_speed_change: 0.0 };
     for (i, w) in views.windows(3).enumerate() {
         let height = trip.clearance(w[1].eye) + 2.0;
@@ -537,7 +560,7 @@ pub fn compare(args: &[String]) {
     frames.sort_by(|x, y| y.worst_block.total_cmp(&x.worst_block));
 
     // Named shots always get a picture. So do the frames that changed most.
-    let named = |f: &str| trip::SHOTS.contains(&f.split('.').next().unwrap_or_default());
+    let named = |f: &str| [&trip::SHOTS[..], &moon_trip::SHOTS].concat().contains(&f.split('.').next().unwrap_or_default());
     frames
         .iter()
         .enumerate()
