@@ -1,7 +1,7 @@
 //! Turns the planet into tiles on background threads.
 
 use super::tree::TileId;
-use crate::planet::{PLANET_RADIUS, Planet};
+use crate::planet::{PLANET_RADIUS, Planet, Surface};
 use crossbeam_channel::{Receiver, Sender};
 use glam::{DVec3, Vec3, Vec4};
 use std::collections::HashSet;
@@ -23,7 +23,9 @@ const REACH: usize = 3;
 /// Widest mesh quad that still follows a river, metres. Matches the level in terrain.wgsl.
 const RIVER_QUAD: f64 = 12.0;
 /// Widest quad that can hold a puddle, metres. Matches the level in tile.wgsl.
-const PUDDLE_QUAD: f64 = 2.5;
+const PUDDLE_QUAD: f64 = 1.3;
+/// From this level down one sample per mesh vertex is enough to say what the ground is made of.
+const SPARSE_LEVEL: u8 = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, Default)]
@@ -121,13 +123,24 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
     let texel = size / (RELIEF - 1) as f64;
     let at = |i: usize, j: usize| id.dir(i as f64 / QUADS as f64, j as f64 / QUADS as f64);
 
-    // The mesh drops detail its vertices cannot carry. The finest level keeps everything.
-    let mesh_wave = if id.level == super::tree::MAX_LEVEL { 0.0 } else { quad * 2.0 };
+    // One pass over the planet serves the ground cover, the mesh and the water. It leaves out detail
+    // the mesh's vertices cannot carry.
+    let finest = id.level == super::tree::MAX_LEVEL;
+    let stride = if id.level < SPARSE_LEVEL { 2 } else { 1 };
+    let side = QUADS * stride + 1;
+    let samples: Vec<Surface> = (0..side * side)
+        .map(|k| {
+            let at = |c: usize| c as f64 / (side - 1) as f64;
+            planet.surface(id.dir(at(k % side), at(k / side)), quad * 2.0)
+        })
+        .collect();
+    let mesh_sample = |k: usize| &samples[(k / SIDE * stride) * side + k % SIDE * stride];
     let mut world = Vec::with_capacity(SIDE * SIDE);
     for j in 0..SIDE {
         for i in 0..SIDE {
             let dir = at(i, j);
-            let height = planet.height(dir, mesh_wave);
+            // The finest level keeps everything, because feet stand on it.
+            let height = if finest { planet.height(dir, 0.0) } else { mesh_sample(grid_index(i, j)).height };
             world.push((dir * (PLANET_RADIUS + height) + planet.overhang(dir, height), height as f32));
         }
     }
@@ -205,26 +218,29 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
         .collect();
     let relief = slopes(id, &around, ring);
 
-    let mut cover = Vec::with_capacity(COVER * COVER);
-    let mut extra = Vec::with_capacity(COVER * COVER);
-    for j in 0..COVER {
-        for i in 0..COVER {
-            let dir = id.dir(i as f64 / (COVER - 1) as f64, j as f64 / (COVER - 1) as f64);
-            let s = planet.surface(dir, cover_step * 2.0);
-            cover.push([s.rock, s.snow, s.sand, s.forest].map(unorm));
-            let depth = if s.water == f64::MIN { -2000.0 } else { s.water - s.height };
-            // How far the ground sits below its surroundings, for soft shading in valleys and gullies.
-            let here = around[j * ring + i + REACH * ring + REACH];
-            let sum: f64 = [(REACH, 0), (0, REACH), (REACH * 2, REACH), (REACH, REACH * 2)]
-                .iter()
-                .map(|(di, dj)| around[(j + dj) * ring + i + di] - here)
-                .sum();
-            let hollow = sum / (4.0 * REACH as f64 * cover_step);
-            extra.push([unorm(s.moisture), unorm(0.5 + hollow as f32), pack_depth(depth), pack_bank(s.bank)]);
-        }
+    let cover = to_cover(side, |k| {
+        let s = &samples[k];
+        [s.rock, s.snow, s.sand, s.forest].map(unorm)
+    });
+    let mut extra = to_cover(side, |k| {
+        let s = &samples[k];
+        let depth = if s.water == f64::MIN { -2000.0 } else { s.water - s.height };
+        [unorm(s.moisture), 0, pack_depth(depth), pack_bank(s.bank)]
+    });
+    for (k, extra) in extra.iter_mut().enumerate() {
+        // How far the ground sits below its surroundings, for soft shading in valleys and gullies.
+        let (i, j) = (k % COVER, k / COVER);
+        let here = around[(j + REACH) * ring + i + REACH];
+        let sum: f64 = [(REACH, 0), (0, REACH), (REACH * 2, REACH), (REACH, REACH * 2)]
+            .iter()
+            .map(|(di, dj)| around[(j + dj) * ring + i + di] - here)
+            .sum();
+        extra[1] = unorm(0.5 + (sum / (4.0 * REACH as f64 * cover_step)) as f32);
     }
 
-    let water = water_mesh(planet, id, origin, parent, quad);
+    let surface: Vec<&Surface> = (0..SIDE * SIDE).map(mesh_sample).collect();
+    let ground: Vec<f32> = world.iter().map(|w| w.1).collect();
+    let water = water_mesh(planet, id, origin, parent, quad, &surface, &ground);
     TileData {
         id,
         origin,
@@ -297,11 +313,12 @@ fn water_mesh(
     origin: DVec3,
     parent: Option<&TileData>,
     quad: f64,
+    surface: &[&Surface],
+    ground: &[f32],
 ) -> Option<Vec<WaterVertex>> {
-    let mut levels: Vec<Option<f64>> = (0..SIDE * SIDE)
-        .map(|k| {
-            let dir = id.dir((k % SIDE) as f64 / QUADS as f64, (k / SIDE) as f64 / QUADS as f64);
-            let s = planet.surface(dir, quad * 2.0);
+    let mut levels: Vec<Option<f64>> = surface
+        .iter()
+        .map(|s| {
             // Past the bank the surface carries on under the ground, which draws the shoreline itself.
             // Rivers too narrow for this mesh are painted on the ground instead.
             let river = quad < RIVER_QUAD && (s.bank as f64) < quad * 2.5;
@@ -310,7 +327,7 @@ fn water_mesh(
         .collect();
     let mut puddle = vec![false; SIDE * SIDE];
     if quad < PUDDLE_QUAD && levels.iter().all(Option::is_none) {
-        puddles(planet, id, quad, &mut levels, &mut puddle);
+        puddles(planet, id, quad, ground, &mut levels, &mut puddle);
     }
     if levels.iter().all(Option::is_none) {
         return None;
@@ -361,29 +378,66 @@ fn water_mesh(
 }
 
 /// Damp level ground holds water where it dips below its own average.
-fn puddles(planet: &Planet, id: TileId, quad: f64, levels: &mut [Option<f64>], puddle: &mut [bool]) {
+fn puddles(planet: &Planet, id: TileId, quad: f64, ground: &[f32], levels: &mut [Option<f64>], puddle: &mut [bool]) {
     const BROAD: f64 = 9.0;
-    let mut any = false;
-    let mut found = vec![None; SIDE * SIDE];
-    for (k, found) in found.iter_mut().enumerate() {
-        let at = |i: f64, j: f64| id.dir(i / QUADS as f64, j / QUADS as f64);
-        let (i, j) = ((k % SIDE) as f64, (k / SIDE) as f64);
-        let step = 3.0 / quad;
-        let smooth = |di: f64, dj: f64| planet.height(at(i + di * step, j + dj * step), BROAD);
-        let (here, east, north) = (smooth(0.0, 0.0), smooth(1.0, 0.0), smooth(0.0, 1.0));
-        let slope = (east - here).hypot(north - here) / 3.0;
-        // Judged coarsely, so a puddle's edge comes from the ground and not from this test.
-        let damp = planet.surface(at(i, j), BROAD);
-        // On dry or tilted ground the surface sinks out of sight.
-        let hold = (damp.moisture as f64 - 0.45).clamp(-0.5, 0.3) - slope * 1.6 - damp.snow as f64;
-        let level = here - 0.16 + hold * 0.35;
-        *found = Some(level);
-        any |= level > planet.height(at(i, j), quad * 2.0);
+    // The surface is smooth over metres, so a few points and straight lines between them will do.
+    let mut stride = 1;
+    while stride < 8 && (stride * 2) as f64 * quad <= 3.0 {
+        stride *= 2;
     }
-    if any {
-        levels.copy_from_slice(&found);
+    let nodes = QUADS / stride + 1;
+    let level_at: Vec<f64> = (0..nodes * nodes)
+        .map(|k| {
+            let (i, j) = ((k % nodes * stride) as f64, (k / nodes * stride) as f64);
+            let at = |i: f64, j: f64| id.dir(i / QUADS as f64, j / QUADS as f64);
+            let step = 3.0 / quad;
+            // Judged coarsely, so a puddle's edge comes from the ground and not from this test.
+            let damp = planet.surface(at(i, j), BROAD);
+            let here = damp.height;
+            let (east, north) = (planet.height(at(i + step, j), BROAD), planet.height(at(i, j + step), BROAD));
+            let slope = (east - here).hypot(north - here) / 3.0;
+            // On dry or tilted ground the surface sinks out of sight.
+            let hold = (damp.moisture as f64 - 0.45).clamp(-0.5, 0.3) - slope * 1.6 - damp.snow as f64;
+            here - 0.16 + hold * 0.35
+        })
+        .collect();
+    let found: Vec<f64> = (0..SIDE * SIDE)
+        .map(|k| {
+            let (i, j) = (k % SIDE, k / SIDE);
+            let (x, y) = ((i / stride).min(nodes - 2), (j / stride).min(nodes - 2));
+            let (u, v) = ((i - x * stride) as f64 / stride as f64, (j - y * stride) as f64 / stride as f64);
+            let n = |x: usize, y: usize| level_at[y * nodes + x];
+            let row = |y: usize| n(x, y) + (n(x + 1, y) - n(x, y)) * u;
+            row(y) + (row(y + 1) - row(y)) * v
+        })
+        .collect();
+    if found.iter().zip(ground).any(|(level, ground)| *level > *ground as f64) {
+        for (to, level) in levels.iter_mut().zip(found) {
+            *to = Some(level);
+        }
         puddle.fill(true);
     }
+}
+
+/// Packs samples into the cover texture, filling in between when there are half as many.
+fn to_cover(side: usize, pack: impl Fn(usize) -> [u8; 4]) -> Vec<[u8; 4]> {
+    let packed: Vec<[u8; 4]> = (0..side * side).map(pack).collect();
+    if side == COVER {
+        return packed;
+    }
+    (0..COVER * COVER)
+        .map(|k| {
+            let (i, j) = (k % COVER, k / COVER);
+            let corner = |i: usize, j: usize| packed[j * side + i].map(u32::from);
+            let four = [
+                corner(i / 2, j / 2),
+                corner(i.div_ceil(2), j / 2),
+                corner(i / 2, j.div_ceil(2)),
+                corner(i.div_ceil(2), j.div_ceil(2)),
+            ];
+            std::array::from_fn(|c| ((four.iter().map(|f| f[c]).sum::<u32>() + 2) / 4) as u8)
+        })
+        .collect()
 }
 
 pub struct Want {
@@ -423,7 +477,7 @@ impl Builders {
     }
 
     pub fn request(&self, mut wants: Vec<Want>) {
-        wants.sort_unstable_by(|a, b| b.urgency.total_cmp(&a.urgency));
+        wants.sort_unstable_by(|a, b| a.urgency.total_cmp(&b.urgency));
         let mut queue = self.shared.0.lock().unwrap();
         wants.retain(|w| !queue.building.contains(&w.id));
         queue.wants = wants;

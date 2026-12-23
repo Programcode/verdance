@@ -35,6 +35,8 @@ const WATER_SLOTS: usize = 700;
 const QUAD_PIXELS: f64 = 8.0;
 /// How far past its range a level is loaded ahead of time.
 const AHEAD: f64 = 1.1;
+/// Tiles are ordered for where the camera will be this many seconds from now.
+const FORESIGHT: f64 = 1.2;
 /// Most tiles handed to the graphics card in one frame, about 150 KB each.
 const UPLOADS_PER_FRAME: usize = 6;
 
@@ -78,6 +80,8 @@ struct Drawn {
 pub struct TerrainStats {
     pub tiles_loaded: usize,
     pub tiles_missing: usize,
+    /// Of those, the ones this view lacks right now. The rest are being loaded ahead of time.
+    pub tiles_late: usize,
     /// Loaded or not, everything this view would like to have.
     pub tiles_wanted: usize,
     pub tiles_drawn: usize,
@@ -122,11 +126,14 @@ pub struct Terrain {
     ranges: [f64; MAX_LEVEL as usize + 1],
     drawn: Vec<Drawn>,
     eye: DVec3,
+    /// Metres per second.
+    velocity: DVec3,
+    /// Just started or cut to another place, so there is no earlier picture to blend from.
+    arriving: bool,
     landmark: DVec3,
     focus: Focus,
     tick: u64,
     last_update: Option<(Instant, f64)>,
-    build_ms_total: f64,
     pub stats: TerrainStats,
 }
 
@@ -272,11 +279,12 @@ impl Terrain {
             ranges: [0.0; MAX_LEVEL as usize + 1],
             drawn: Vec::new(),
             eye: DVec3::ZERO,
+            velocity: DVec3::ZERO,
+            arriving: true,
             landmark: planet.site().landmark,
             focus: Focus::default(),
             tick: 0,
             last_update: None,
-            build_ms_total: 0.0,
             stats: TerrainStats::default(),
         };
         let roots: Vec<_> = (0..6u8).into_par_iter().map(|f| build::build(&planet, TileId::root(f), None)).collect();
@@ -291,6 +299,7 @@ impl Terrain {
     pub fn update(&mut self, gpu: &Gpu, view: &View, size: (u32, u32)) -> bool {
         let start = Instant::now();
         self.tick += 1;
+        let moved = view.eye - self.eye;
         self.eye = view.eye;
         self.focus = Focus::new(self.landmark, view.eye);
         // Blend on the trip clock, or on real time while the clock is held.
@@ -299,6 +308,11 @@ impl Terrain {
             if trip > 0.0 { trip } else { at.elapsed().as_secs_f64() }
         });
         self.last_update = Some((start, view.time));
+        // A cut to another place is not movement.
+        let height = (self.eye.length() - PLANET_RADIUS).max(100.0);
+        let cut = moved.length() > height;
+        self.arriving |= cut;
+        self.velocity = if step > 1e-4 && !cut { moved / step } else { DVec3::ZERO };
         let step = step.min(0.1);
 
         self.stats.upload_bytes = 0;
@@ -316,6 +330,7 @@ impl Terrain {
         // of a view from the ground would not all fit.
         let reach = (pixels / (QUADS as f64 * QUAD_PIXELS)).clamp(4.0, 4.6);
         let settled = self.choose_ranges(reach, step);
+        self.arriving &= self.stats.tiles_late > 0;
         let before = std::mem::take(&mut self.drawn);
         self.choose_tiles();
         self.measure_switches(&before, pixels as f32);
@@ -338,6 +353,9 @@ impl Terrain {
         let ahead = if self.stats.tiles_wanted > SLOTS * 9 / 10 { 1.0 } else { AHEAD };
         let mut inside: Vec<TileId> = (0..6).map(TileId::root).collect();
         self.ranges[0] = f64::MAX;
+        let soon = self.eye + self.velocity * FORESIGHT;
+        let focus_soon = Focus::new(self.landmark, soon);
+        let mut late = 0;
         for level in 1..=MAX_LEVEL {
             let full = reach * tile_size(level);
             // Borders need the finer side fully turned into its parent and the coarser side not yet
@@ -369,7 +387,10 @@ impl Terrain {
                     }
                     nearest[q] = distance;
                     nearest_child = nearest_child.min(distance);
-                    if distance > full * ahead || below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
+                    // Not needed yet, but it will be by the time it is built.
+                    let coming = ahead > 1.0
+                        && (focus_soon.judge_sphere((bounds.center - soon).as_vec3(), bounds.radius as f32).0 as f64) < full;
+                    if (distance > full * ahead && !coming) || below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
                         continue;
                     }
                     let child = id.child(q);
@@ -378,6 +399,7 @@ impl Terrain {
                     } else {
                         limit = limit.min(distance);
                         settled &= distance >= full;
+                        late += (distance < full) as usize;
                         let urgency = full / (distance + 0.05 * full) + if distance < full { 1e3 } else { 0.0 };
                         wants.push(Want { id: child, urgency, parent: Some(data.clone()) });
                     }
@@ -387,7 +409,8 @@ impl Terrain {
             let old = self.ranges[level as usize];
             // Growing up to the nearest tile shows nothing, so that part can happen at once.
             let hidden = nearest_child.min(full).max(0.3);
-            let range = limit.min(old.max(hidden) * (3.0 * step).exp().min(GROWTH)).max(0.0);
+            let grown = if self.arriving { full } else { old.max(hidden) * (3.0 * step).exp().min(GROWTH) };
+            let range = limit.min(grown).max(0.0);
             settled &= range >= limit;
             self.ranges[level as usize] = range;
             in_use += next.len();
@@ -398,6 +421,7 @@ impl Terrain {
             self.tiles.get_mut(&id).expect("just listed").wanted = self.tick;
         }
         self.stats.tiles_missing = wants.len();
+        self.stats.tiles_late = late;
         self.stats.tiles_wanted = in_use + wants.len();
         self.builders.request(wants);
         settled
@@ -461,8 +485,7 @@ impl Terrain {
 
     fn insert(&mut self, gpu: &Gpu, mut tile: TileData) {
         self.stats.tiles_built += 1;
-        self.build_ms_total += tile.build_ms as f64;
-        self.stats.build_ms_mean = (self.build_ms_total / self.stats.tiles_built as f64) as f32;
+        self.stats.build_ms_mean += (tile.build_ms - self.stats.build_ms_mean) / self.stats.tiles_built as f32;
         self.stats.build_ms_worst = self.stats.build_ms_worst.max(tile.build_ms);
         if self.tiles.contains_key(&tile.id) {
             return;

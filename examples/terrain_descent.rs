@@ -1,18 +1,20 @@
-//! Falls from orbit to the landing spot at 30 frames a second without drawing, and reports what the
-//! ground costs: tiles, triangles, build time, uploads, and how far vertices jump when levels change.
+//! Flies part of the scripted trip in real time without drawing, and reports what the ground costs:
+//! tiles, triangles, build time, uploads, and how far vertices jump when levels change.
 //!
-//! cargo run --profile fast --example terrain_descent [SECONDS]
+//! cargo run --profile fast --example terrain_descent [FROM] [TO]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use verdance::gpu::Gpu;
-use verdance::planet::{PLANET_RADIUS, Planet, east_north_up};
+use verdance::planet::{PLANET_RADIUS, Planet};
 use verdance::terrain::Terrain;
-use verdance::view::View;
+use verdance::trip::Trip;
 
 fn main() {
-    let seconds: f64 = std::env::args().nth(1).map_or(45.0, |s| s.parse().expect("seconds"));
+    let number = |n: usize, or: f64| std::env::args().nth(n).map_or(or, |s| s.parse().expect("seconds"));
+    let (from, to) = (number(1, 60.0), number(2, 104.0));
+    let seconds = to - from;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
@@ -23,28 +25,20 @@ fn main() {
     let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
 
     let site = *planet.site();
-    let (east, north, up) = east_north_up(site.landing);
-    let ground = planet.height(site.landing, 0.0).max(0.0);
-    let view_at = |t: f64| {
-        // Height falls by the same share every second, sliding in from the south.
-        let s = (t / seconds).min(1.0);
-        let height = 400_000.0 * (1.7f64 / 400_000.0).powf(s);
-        let dir = (up * PLANET_RADIUS - north * height * 1.5 + east * height * 0.3).normalize();
-        let floor = planet.height(dir, height * 0.02).max(ground * (1.0 - s).min(1.0)).max(0.0);
-        let eye = dir * (PLANET_RADIUS + floor + height);
-        let target = site.landmark * (PLANET_RADIUS + 1_500.0);
-        View { eye, rotation: View::look_at(eye, target, dir), fov_y: 0.9, sun_dir: up.as_vec3(), time: t }
-    };
+    let trip = Trip::new(&planet);
+    let view_at = |t: f64| trip.view(from + t);
     let size = (1920, 1080);
     let first = view_at(0.0);
     let start = Instant::now();
     while !terrain.update(&gpu, &first, size) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    println!("orbit ready in {:.2?}, {} tiles", start.elapsed(), terrain.stats.tiles_loaded);
+    println!("start ready in {:.2?}, {} tiles", start.elapsed(), terrain.stats.tiles_loaded);
+    // The rest is about the flight, not about loading the first view.
+    terrain.stats = Default::default();
 
     let frame = Duration::from_secs_f64(1.0 / 30.0);
-    let (mut slow, mut worst_update, mut behind, mut widest_gap) = (0, 0.0f32, 0, 0.0f64);
+    let (mut slow, mut worst_update, mut behind, mut most_late, mut widest_gap) = (0, 0.0f32, 0, 0, 0.0f64);
     let mut before = terrain.ranges().to_vec();
     let start = Instant::now();
     for n in 1..=(seconds * 30.0) as u32 {
@@ -65,15 +59,16 @@ fn main() {
         before = terrain.ranges().to_vec();
         let s = &terrain.stats;
         slow += (s.update_ms > 4.0) as u32;
-        behind += (s.tiles_missing > 0) as u32;
+        behind += (s.tiles_late > 0) as u32;
+        most_late = most_late.max(s.tiles_late);
         if n % 90 == 0 {
             let gap = terrain.widest_gap(&view, size.1);
             widest_gap = widest_gap.max(gap);
             println!(
-                "{:5.1}s height {:9.1} m: {} loaded, {} missing, {} wanted, {} chosen, level {}, update {:.2} ms, {} switches, {:.3} px, gap {gap:.4} px",
+                "{:5.1}s height {:9.1} m: {} loaded, {} missing ({} late), {} wanted, {} chosen, level {}, update {:.2} ms, {} switches, {:.3} px, gap {gap:.4} px",
                 view.time,
                 view.eye.length() - PLANET_RADIUS,
-                s.tiles_loaded, s.tiles_missing, s.tiles_wanted, s.tiles_drawn, s.finest_level, s.update_ms, s.switches, s.switch_pixels
+                s.tiles_loaded, s.tiles_missing, s.tiles_late, s.tiles_wanted, s.tiles_drawn, s.finest_level, s.update_ms, s.switches, s.switch_pixels
             );
         }
         if let Some(rest) = (frame * n).checked_sub(start.elapsed()) {
@@ -87,7 +82,7 @@ fn main() {
     }
     println!("sharp {:.2?} after arriving", settle.elapsed());
     println!("widest gap at any tile border {widest_gap:.4} px");
-    println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames with tiles on order: {behind}");
+    println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once", seconds * 30.0);
     let drawn = terrain.drawn_height(site.landing).unwrap();
     println!("drawn ground is {:+.3} m from the planet's at the landing spot", drawn - planet.height(site.landing, 0.0));
     println!("{}", serde_json::to_string_pretty(&terrain.stats).unwrap());
