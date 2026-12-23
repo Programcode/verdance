@@ -864,6 +864,13 @@ fn seat(ground: &Ground, dir: DVec3, heading: DVec3) -> f64 {
     [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].iter().map(|(a, b)| corner(*a, *b)).sum::<f64>() / 4.0
 }
 
+/// Where a lander standing at `dir` rests, leaning with the ground.
+pub fn parked(ground: &Ground, dir: DVec3, heading: DVec3) -> (DVec3, DQuat) {
+    let up = ground_normal(ground, dir, SKIDS);
+    let position = dir * (PLANET_RADIUS + seat(ground, dir, heading));
+    (position, View::look_at(DVec3::ZERO, tangent(heading, up), up))
+}
+
 /// Dry, flat ground near a place. The authored site has its own clearing.
 fn find_landing(planet: &Planet, landmark: DVec3, from: DVec3) -> DVec3 {
     let site = planet.site();

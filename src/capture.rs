@@ -197,6 +197,7 @@ pub fn run(args: &[String]) {
         previous = Some(seconds);
         let load = start.elapsed();
         let start = Instant::now();
+        renderer.lander.pose = trip.lander(seconds);
         let picture = target.draw(&gpu, &mut renderer, &view, o.samples);
         let drawn = start.elapsed();
         let file = format!("{name}.png");
@@ -283,6 +284,7 @@ fn play(gpu: &Gpu, planet: &Planet, renderer: &mut Renderer, target: &Readback, 
         }
         settle(gpu, renderer, &view);
         let file = format!("played_{:05}.png", tick / every);
+        renderer.lander.pose = Some(player.lander());
         let picture = target.draw_with(gpu, renderer, &view, o.samples, Some(&hud));
         picture.save(o.out.join(&file)).expect("could not write the picture");
         log.push(PlayedFrame {

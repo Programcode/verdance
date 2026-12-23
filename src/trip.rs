@@ -6,7 +6,7 @@
 
 use glam::{DQuat, DVec2, DVec3, dvec2};
 
-use crate::flight::{arc, surface_point, tangent, walk_over};
+use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
 
@@ -38,8 +38,8 @@ const fn air(time: f64, back: f64, side: f64, height: f64) -> AirKey {
 }
 
 const DOWN: [AirKey; 9] = [
-    air(0.0, 1_250_000.0, -260_000.0, 470_000.0),
-    air(12.0, 900_000.0, -170_000.0, 400_000.0),
+    air(0.0, 900_000.0, -190_000.0, 560_000.0),
+    air(12.0, 640_000.0, -120_000.0, 420_000.0),
     air(28.0, 230_000.0, -42_000.0, 165_000.0),
     air(52.0, 40_000.0, -7_000.0, 21_000.0),
     air(68.0, 13_000.0, -1_900.0, 5_200.0),
@@ -56,7 +56,7 @@ const UP: [AirKey; 7] = [
     air(187.0, 4_800.0, -1_900.0, 3_600.0),
     air(196.0, 48_000.0, -15_000.0, 38_000.0),
     air(205.0, 330_000.0, -80_000.0, 210_000.0),
-    air(DURATION, 900_000.0, -190_000.0, 400_000.0),
+    air(DURATION, 760_000.0, -160_000.0, 480_000.0),
 ];
 
 #[derive(Clone, Copy)]
@@ -86,9 +86,9 @@ const fn look(time: f64, subject: Subject, across: f64, rise: f64, fov: f64) -> 
 /// is what makes the place on the ground the place seen from space.
 const SIDE: f64 = -0.34;
 
-const LOOKS: [LookKey; 17] = [
-    look(0.0, Subject::Ridge, 0.0, -0.42, 0.87),
-    look(12.0, Subject::Ridge, SIDE * 0.5, -0.30, 0.87),
+const LOOKS: [LookKey; 19] = [
+    look(0.0, Subject::Ridge, 0.0, -0.20, 0.87),
+    look(12.0, Subject::Ridge, SIDE * 0.5, -0.12, 0.85),
     look(26.0, Subject::Ridge, SIDE, 0.16, 0.50),
     look(52.0, Subject::Ridge, SIDE, 0.22, 0.80),
     look(80.0, Subject::Ridge, SIDE, 0.45, 0.95),
@@ -101,9 +101,11 @@ const LOOKS: [LookKey; 17] = [
     look(134.0, Subject::Ridge, SIDE, 0.44, 1.18),
     look(139.0, Subject::Path, 0.0, 0.12, 1.0),
     look(147.0, Subject::Path, 0.0, 0.05, 1.0),
-    look(153.0, Subject::Ridge, -SIDE, 0.70, 1.05),
+    look(151.0, Subject::Ridge, SIDE, 0.60, 1.05),
+    look(156.0, Subject::Path, 0.0, 0.02, 0.92),
+    look(164.0, Subject::Path, 0.0, -0.04, 0.92),
     look(172.0, Subject::Ridge, SIDE, 0.70, 1.08),
-    look(DURATION, Subject::Ridge, 0.0, -0.40, 0.87),
+    look(DURATION, Subject::Ridge, 0.0, -0.18, 0.87),
 ];
 
 /// One stretch of walking, resting at both ends.
@@ -178,6 +180,7 @@ pub struct Trip<'a> {
     open: f64,
     legs: Vec<Leg>,
     sun: Sun,
+    lander: (DVec3, DQuat),
     /// Extra height that keeps the flight clear of hills, ten a second.
     lift: Vec<f64>,
 }
@@ -198,6 +201,7 @@ impl<'a> Trip<'a> {
             open: 1.0,
             legs: Vec::new(),
             sun: Sun::new(planet),
+            lander: parked(&Ground { planet, drawn: None }, landing, onward),
             lift: Vec::new(),
         };
         trip.open = if trip.depth_beside(1.0) >= trip.depth_beside(-1.0) { 1.0 } else { -1.0 };
@@ -442,6 +446,12 @@ impl<'a> Trip<'a> {
         }
     }
 
+    /// The parked lander, or None while the camera flies in it.
+    pub fn lander(&self, time: f64) -> Option<(DVec3, DQuat)> {
+        let parked = (TOUCHDOWN..LIFT_OFF).contains(&time);
+        parked.then(|| self.lander)
+    }
+
     pub fn summit(&self) -> DVec3 {
         self.summit
     }
@@ -478,9 +488,9 @@ impl Sun {
         let site = planet.site();
         let onward = tangent(site.landmark, site.landing);
         let right = onward.cross(site.landing);
-        // Low, from the left and a little behind: it catches the edge of every
-        // fin and leaves the next one dark.
-        Self((site.landing * 0.46 - right * 0.86 - onward * 0.22).normalize())
+        // Low and warm from behind the right shoulder of someone facing the
+        // landmark. It rakes across the ribs of the wall and throws long shadows.
+        Self((site.landing * 0.38 + right * 0.88 - onward * 0.30).normalize())
     }
 
     /// Direction to the sun, `seconds` into the trip.

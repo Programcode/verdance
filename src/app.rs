@@ -84,6 +84,7 @@ impl App {
         };
         let size = (r.config.width, r.config.height);
         r.hud.update(&r.gpu, &self.player, &view, size, self.input.device, dt);
+        r.renderer.lander.pose = Some(self.player.lander());
         match r.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 let output = t.texture.create_view(&Default::default());

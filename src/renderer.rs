@@ -8,6 +8,7 @@ use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
 use crate::clouds::Clouds;
 use crate::forest::Forest;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::lander::Lander;
 use crate::light::Light;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::post::Post;
@@ -72,6 +73,7 @@ pub struct Renderer {
     pub globals: Globals,
     pub targets: Targets,
     pub terrain: Terrain,
+    pub lander: Lander,
     pub shadow: Shadow,
     pub forest: Forest,
     pub water: Water,
@@ -95,6 +97,7 @@ impl Renderer {
         let shadow = Shadow::new(gpu, &quality, &clouds.shade);
         Self {
             terrain: Terrain::new(gpu, &globals, &shadow, planet.clone()),
+            lander: Lander::new(gpu, &globals, &shadow),
             forest: Forest::new(gpu, &globals, &targets),
             water: Water::new(gpu, &globals, &targets),
             sky: Sky::new(gpu, &globals, &targets),
@@ -149,6 +152,7 @@ impl Renderer {
         let ground = view.eye.length() - PLANET_RADIUS - self.planet.height(up, 0.0).max(0.0);
         let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0));
         self.light.update(gpu, &self.globals, &self.planet);
+        self.lander.update(gpu, view);
         let (g, t) = (&self.globals, &self.targets);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.sky.prepare(g, &mut encoder);
@@ -156,6 +160,7 @@ impl Renderer {
         for cascade in &cascades {
             let mut pass = self.shadow.begin(g, &mut encoder, cascade);
             self.terrain.draw_shadow(&mut pass, cascade);
+            self.lander.draw_shadow(&mut pass, cascade);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -177,6 +182,7 @@ impl Renderer {
                 ..Default::default()
             });
             self.terrain.draw(g, &self.shadow, &mut pass);
+            self.lander.draw(&self.shadow, g, &mut pass);
         }
         self.forest.draw(gpu, g, t, &mut encoder);
         self.light.draw_occlusion(g, t, &mut encoder);

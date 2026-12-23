@@ -10,6 +10,7 @@ pub mod forest;
 pub mod gpu;
 pub mod hud;
 pub mod input;
+pub mod lander;
 pub mod light;
 pub mod pilot;
 pub mod planet;
