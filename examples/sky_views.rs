@@ -83,7 +83,7 @@ fn main() {
             }
         };
         settle(&gpu, &mut renderer, &view);
-        target.draw(&gpu, &mut renderer, &view).save(out.join(format!("{name}.png"))).unwrap();
+        target.draw(&gpu, &mut renderer, &view, 8).save(out.join(format!("{name}.png"))).unwrap();
         println!("{name}");
     }
 }
