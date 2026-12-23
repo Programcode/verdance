@@ -16,6 +16,8 @@ pub const VERTS: usize = SIDE * SIDE + 4 * SIDE;
 /// Slope texels along an edge. Edge texels lie exactly on the tile border.
 pub const RELIEF: usize = 129;
 pub const COVER: usize = 65;
+/// Shortest ripple kept in the slopes, in texels. Any shorter and they alias into a weave.
+const RIPPLE: f64 = 4.0;
 /// Cover texels between a point and the neighbours that decide how hollow it is.
 const REACH: usize = 3;
 /// Widest mesh quad that still follows a river, metres. Matches the level in terrain.wgsl.
@@ -194,7 +196,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
             let step = 1.0 / (RELIEF - 1) as f64;
             let dir = id.dir((i as f64 - 1.0) * step, (j as f64 - 1.0) * step);
             dirs[j * wide + i] = dir;
-            heights[j * wide + i] = planet.height(dir, texel * 2.0);
+            heights[j * wide + i] = planet.height(dir, texel * RIPPLE);
         }
     }
     let mut relief = Vec::with_capacity(RELIEF * RELIEF);
@@ -221,7 +223,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
                 heights[(j as usize * 2 + 1) * wide + i as usize * 2 + 1]
             } else {
                 let step = 1.0 / (COVER - 1) as f64;
-                planet.height(id.dir(i as f64 * step, j as f64 * step), texel * 2.0)
+                planet.height(id.dir(i as f64 * step, j as f64 * step), texel * RIPPLE)
             }
         })
         .collect();
