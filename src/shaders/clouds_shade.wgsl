@@ -1,5 +1,6 @@
 // Draws the cloud shadow map: how much cloud each line of sunlight crosses.
 
+// center.w: 1 when this level is drawn this frame
 struct ShadeLevel { x: vec4f, y: vec4f, center: vec4f };
 @group(2) @binding(0) var<uniform> shade: array<ShadeLevel, 3>;
 @group(2) @binding(1) var shade_out: texture_storage_2d_array<rgba16float, write>;
@@ -7,6 +8,7 @@ struct ShadeLevel { x: vec4f, y: vec4f, center: vec4f };
 @compute @workgroup_size(8, 8, 1)
 fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
     let l = shade[id.z];
+    if l.center.w < 0.5 { return; }
     let size = vec2f(textureDimensions(shade_out).xy);
     let at = l.center.xy + ((vec2f(id.xy) + 0.5) / size * 2.0 - 1.0) * l.center.z;
     let q = l.x.xyz * at.x + l.y.xyz * at.y;
@@ -22,13 +24,14 @@ fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
     if rr < top * top {
         let start = sqrt(top * top - rr);
         let end = sqrt(max(base * base - rr, 0.0));
-        let count = 10;
+        let count = 26;
         let dt = (start - end) / f32(count);
+        let jitter = fract(52.9829189 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715))));
         let blur = max(l.center.z * 2.0 / size.x, 60.0);
         var first = -1.0;
         var last = 1.4;
         for (var i = 0; i < count; i++) {
-            let p = q + sun * (mid + start - dt * (f32(i) + 0.5));
+            let p = q + sun * (mid + start - dt * (f32(i) + jitter));
             let h = height_at(p);
             let w = weather_at(p);
             let cover = envelope(w, h);
@@ -39,7 +42,7 @@ fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
             if d > 0.0 {
                 if first < 0.0 { first = h * 0.001; }
                 last = h * 0.001;
-                out.r += d * min(dt, 1500.0) * THICKNESS;
+                out.r += d * dt * THICKNESS;
             }
         }
         if first > 0.0 {

@@ -55,7 +55,8 @@ fn depth_to_sun(p: vec3f, h: f32, w: vec4f, d: f32, blur: f32, jitter: f32) -> f
         start += width;
         width *= 2.1;
     }
-    return sum * THICKNESS;
+    // Shade from further off: other towers, whole banks when the sun is low.
+    return sum * THICKNESS + cloud_depth_to_sun(p + frame.sun_dir * start);
 }
 
 // Ice cloud far above the rest: one thin sheet.
@@ -72,9 +73,9 @@ fn high_cloud(ray: vec3f, limit: f32) -> vec2f {
     let n = textureSampleLevel(big_noise, tiled, field.broad.xyz + p * field.broad.w, lod).a;
     let m = textureSampleLevel(fine_noise, tiled, field.big.xyz + p * field.big.w * 0.7, max(log2(blur * field.big.w * 45.0), 0.0)).g;
     let fade = smoothstep(0.0, 900.0, abs(frame.eye_height - HIGH_CLOUD)) * smoothstep(0.0, 1500.0, t);
-    let thin = clamp(w.b * 1.3 - 0.2 + (n - 0.5) * 0.7 + (m - 0.6) * 0.5, 0.0, 1.0);
+    let thin = clamp(w.b * 1.3 - 0.22 + (n - 0.5) * 0.7 * w.b + (m - 0.6) * 0.45, 0.0, 1.0);
     let slant = 1.0 / max(abs(dot(ray, up_at(p))), 0.12);
-    return vec2f(t, (1.0 - exp(-thin * thin * 0.7 * min(slant, 3.0))) * fade);
+    return vec2f(t, (1.0 - exp(-thin * thin * 0.7 * min(slant, 1.6))) * fade);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -93,7 +94,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
 
     let tile = textureDimensions(blue_noise);
     let blue = textureLoad(blue_noise, vec2i((id.xy * field.steps.w + vec2u(field.pick.xy)) % tile), 0).r;
-    let jitter = fract(blue + f32(frame.frame_index % 64u) * 0.61803399 * field.pick.z);
+    let jitter = fract(blue + f32(frame.frame_index % 64u) * 0.61803399);
 
     var added = vec3f(0.0);
     var left = 1.0;
@@ -179,7 +180,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         let sun = frame.sun_illuminance * sun_transmittance(p);
         var sky = sky_irradiance(p, up) / 3.14159;
         // Bouncing around inside greys the sky's blue.
-        sky = mix(sky, vec3f(dot(sky, vec3f(0.25, 0.6, 0.15))), 0.4);
+        sky = mix(sky, vec3f(dot(sky, vec3f(0.25, 0.6, 0.15))), 0.15);
         let bounce = (sun * max(dot(up, frame.sun_dir), 0.0) * 0.1 + sky_irradiance(p, up) * 0.1) / 3.14159;
         let color = (sun * sunlit + sky * above + bounce * below) / seen;
         added = apply_haze(color, p) * seen;
@@ -188,7 +189,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     let high = high_cloud(ray, limit);
     if high.y > 0.0 {
         let p = ray * high.x;
-        let phase = cloud_lobe(mu, 0.75) * 0.5 + cloud_lobe(mu, 0.2) * 0.9;
+        let phase = cloud_lobe(mu, 0.75) * 0.45 + 0.105;
         let color = frame.sun_illuminance * sun_transmittance(p) * phase + sky_irradiance(p, up_at(p)) * 0.3;
         let lit = apply_haze(color, p) * high.y;
         if high.x < middle || seen <= 0.0 {

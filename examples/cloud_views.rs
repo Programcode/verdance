@@ -1,0 +1,88 @@
+//! Draws the clouds from set places, to compare changes to them.
+//! cargo run --profile fast --example cloud_views -- OUT [NAME | SECONDS]... [--moving low|medium|high] [--size WxH] [--samples N]
+//!
+//! A name is a view below or a shot of the trip, a number is a moment of the trip.
+//! `--moving` flies into the picture at 60 frames a second with a setting meant for play,
+//! so it shows what blending across frames does.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use glam::DVec3;
+use verdance::capture::{Readback, settle};
+use verdance::clouds::Quality;
+use verdance::gpu::Gpu;
+use verdance::planet::{PLANET_RADIUS, Planet, east_north_up};
+use verdance::renderer::Renderer;
+use verdance::trip::{self, Trip};
+use verdance::view::View;
+
+/// Name, kilometres up, and how far east and north of the landmark in planet radii. Looks straight down.
+const VIEWS: [(&str, f64, f64, f64); 4] = [
+    ("globe", 9_000.0, 0.0, 0.0),
+    ("other-side", 9_000.0, 2.0, -0.6),
+    ("country", 2_500.0, 0.1, 0.1),
+    ("storm", 1_600.0, -0.17, 0.2),
+];
+
+fn main() {
+    let (mut out, mut moving, mut size, mut samples) = (None, None, (960, 540), 4);
+    let mut wanted: Vec<String> = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--moving" => {
+                moving = Some(match args.next().as_deref() {
+                    Some("low") => Quality::Low,
+                    Some("high") => Quality::High,
+                    _ => Quality::Medium,
+                })
+            }
+            "--size" => {
+                let v = args.next().unwrap();
+                let (w, h) = v.split_once('x').unwrap();
+                size = (w.parse().unwrap(), h.parse().unwrap());
+            }
+            "--samples" => samples = args.next().unwrap().parse().unwrap(),
+            _ if out.is_none() => out = Some(std::path::PathBuf::from(a)),
+            _ => wanted.push(a),
+        }
+    }
+    let out = out.expect("give an output folder");
+    std::fs::create_dir_all(&out).unwrap();
+    if wanted.is_empty() {
+        wanted = VIEWS.map(|v| v.0.to_string()).to_vec();
+    }
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let gpu = Gpu::new(&instance, None);
+    let planet = Arc::new(Planet::new(1));
+    let trip = Trip::new(&planet);
+    let mut renderer = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.clouds.set_quality(&gpu, &renderer.targets, moving.unwrap_or(Quality::Still));
+    let target = Readback::new(&gpu, size);
+    for name in wanted {
+        let start = Instant::now();
+        let seconds = name.parse().ok().or_else(|| trip::shot_time(&name));
+        let view = match VIEWS.iter().find(|v| v.0 == name) {
+            Some(v) => above(&planet, v),
+            None => trip.view(seconds.unwrap_or_else(|| panic!("no view called {name}"))),
+        };
+        settle(&gpu, &mut renderer, &view);
+        if let (Some(_), Some(seconds)) = (moving, seconds) {
+            for i in (1..=24).rev() {
+                target.draw(&gpu, &mut renderer, &trip.view(seconds - i as f64 / 60.0), 0);
+            }
+        }
+        let picture = target.draw(&gpu, &mut renderer, &view, if moving.is_some() { 0 } else { samples });
+        picture.save(out.join(format!("{name}.png"))).unwrap();
+        println!("{name} {:.1?}", start.elapsed());
+    }
+}
+
+fn above(planet: &Planet, &(_, up, east, north): &(&str, f64, f64, f64)) -> View {
+    let (e, n, landmark) = east_north_up(planet.site().landmark);
+    let dir = (landmark + e * east + n * north).normalize();
+    let eye = dir * (PLANET_RADIUS + up * 1000.0);
+    let sun_dir = (dir + e * 0.8 + n * 0.2).normalize().as_vec3();
+    View { eye, rotation: View::look_at(eye, DVec3::ZERO, n), fov_y: 0.8, sun_dir, time: 0.0 }
+}

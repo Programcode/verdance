@@ -320,7 +320,12 @@ impl Readback {
 
     /// `samples` frames of the same instant are averaged into one clean picture.
     pub fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View, samples: u32) -> RgbaImage {
-        renderer.render_still(gpu, view, samples, &self.texture.create_view(&Default::default()));
+        let picture = self.texture.create_view(&Default::default());
+        match samples {
+            // As in play, building on the frames before.
+            0 => renderer.render(gpu, view, &picture),
+            _ => renderer.render_still(gpu, view, samples, &picture),
+        }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             self.texture.as_image_copy(),
