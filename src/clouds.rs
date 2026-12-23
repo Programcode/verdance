@@ -330,6 +330,11 @@ impl Clouds {
         self.age = 0;
     }
 
+    /// Forget earlier frames, after a cut.
+    pub fn start_over(&mut self) {
+        self.age = 0;
+    }
+
     pub fn set_quality(&mut self, gpu: &Gpu, targets: &Targets, quality: Quality) {
         if quality != self.quality {
             self.quality = quality;

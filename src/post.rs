@@ -174,6 +174,7 @@ impl Post {
             [&resolve_uniform, &meter_uniform, &exposure],
             &sampler,
             [&resolve_layout, &bloom_layout, &meter_layout, &tone_layout],
+            None,
         );
         Self {
             still: 0,
@@ -199,6 +200,9 @@ impl Post {
     }
 
     pub fn resize(&mut self, gpu: &Gpu, targets: &Targets, size: (u32, u32)) {
+        // When only the drawn image changes size, what has been gathered so far still fits.
+        let kept = (size == self.screen.size).then(|| self.screen.history.clone());
+        self.cut |= kept.is_none();
         self.screen = Screen::new(
             gpu,
             targets,
@@ -206,8 +210,8 @@ impl Post {
             [&self.resolve_uniform, &self.meter_uniform, &self.exposure],
             &self.sampler,
             [&self.resolve_layout, &self.bloom_layout, &self.meter_layout, &self.tone_layout],
+            kept,
         );
-        self.cut = true;
     }
 
     pub fn draw(
@@ -216,6 +220,7 @@ impl Post {
         globals: &Globals,
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
+        mut done: impl FnMut(&mut wgpu::CommandEncoder, &str),
     ) {
         let s = &self.screen;
         let step = (globals.view.time - self.last_time).clamp(0.0, 1.0) as f32;
@@ -234,7 +239,7 @@ impl Post {
 
         let (past, now) = (self.frame % 2, (self.frame + 1) % 2);
         self.frame += 1;
-        let mut fill = |label, target: &wgpu::TextureView, load, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup| {
+        let fill = |encoder: &mut wgpu::CommandEncoder, label, target: &wgpu::TextureView, load, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup| {
             let mut pass = color_pass(encoder, label, target, load);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &globals.bind_group, &[]);
@@ -242,10 +247,11 @@ impl Post {
             pass.draw(0..3, 0..1);
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
-        fill("resolve", &s.history[now], clear, &self.resolve, &s.resolve[past]);
-        fill("bloom down", &s.bloom[0], clear, &self.down, &s.first_down[now]);
+        fill(encoder, "resolve", &s.history[now], clear, &self.resolve, &s.resolve[past]);
+        done(encoder, "resolve");
+        fill(encoder, "bloom down", &s.bloom[0], clear, &self.down, &s.first_down[now]);
         for i in 1..BLOOM_LEVELS {
-            fill("bloom down", &s.bloom[i], clear, &self.down, &s.sample[i - 1]);
+            fill(encoder, "bloom down", &s.bloom[i], clear, &self.down, &s.sample[i - 1]);
         }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("exposure"), ..Default::default() });
@@ -254,17 +260,12 @@ impl Post {
             pass.set_bind_group(1, &s.meter, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        let mut fill = |label, target: &wgpu::TextureView, load, pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup| {
-            let mut pass = color_pass(encoder, label, target, load);
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &globals.bind_group, &[]);
-            pass.set_bind_group(1, group, &[]);
-            pass.draw(0..3, 0..1);
-        };
         for i in (1..BLOOM_LEVELS).rev() {
-            fill("bloom up", &s.bloom[i - 1], wgpu::LoadOp::Load, &self.up, &s.sample[i]);
+            fill(encoder, "bloom up", &s.bloom[i - 1], wgpu::LoadOp::Load, &self.up, &s.sample[i]);
         }
-        fill("tone", output, clear, &self.tone, &s.tone[now]);
+        done(encoder, "bloom");
+        fill(encoder, "tone", output, clear, &self.tone, &s.tone[now]);
+        done(encoder, "tone");
     }
 }
 
@@ -276,8 +277,9 @@ impl Screen {
         [resolve_uniform, meter_uniform, exposure]: [&wgpu::Buffer; 3],
         sampler: &wgpu::Sampler,
         [resolve, bloom_layout, meter, tone]: [&wgpu::BindGroupLayout; 4],
+        history: Option<[wgpu::TextureView; 2]>,
     ) -> Self {
-        let history = [0, 1].map(|_| gpu.target("history", size, HDR_FORMAT));
+        let history = history.unwrap_or_else(|| [0, 1].map(|_| gpu.target("history", size, HDR_FORMAT)));
         let bloom: Vec<_> = (1..=BLOOM_LEVELS as u32)
             .map(|i| gpu.target("bloom", ((size.0 >> i).max(1), (size.1 >> i).max(1)), HDR_FORMAT))
             .collect();

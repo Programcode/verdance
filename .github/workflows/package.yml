@@ -89,7 +89,7 @@ jobs:
       - name: The Mac must draw what Linux draws
         run: |
           chmod +x shots-ubuntu-24.04/verdance
-          ./shots-ubuntu-24.04/verdance compare shots-ubuntu-24.04 shots-macos-15 --limit 12 --out linux-mac-difference
+          ./shots-ubuntu-24.04/verdance compare shots-ubuntu-24.04 shots-macos-15 --limit 6 --out linux-mac-difference
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: linux-mac-difference, path: linux-mac-difference }

@@ -244,8 +244,8 @@ impl Shadow {
         Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), resolution, taps, turn: 0, sun: DVec3::ZERO, redraw_all: false }
     }
 
-    /// Place the maps for this frame. Returns the ones that need drawing: the two
-    /// finest always, one wider map per frame, and any that fell too far behind.
+    /// Place the maps for this frame. Returns the ones that need drawing: the finest
+    /// always, the others in turn, and any that fell too far behind.
     /// `ground` is the eye's height above the terrain.
     pub fn update(&mut self, gpu: &Gpu, globals: &Globals, ground: f64) -> Vec<Cascade> {
         let view = &globals.view;
@@ -276,11 +276,19 @@ impl Shadow {
             let level = &mut self.levels[slot];
             let drift = (level.at.center - wanted).length() / radius;
             let turned = level.at.axes.z_axis.dot(sun) < 1.0 - 1e-9;
-            let due = step < 2
-                || level.at.rung != rung
+            // Leaves near the eye sway in the wind. From the air nothing seems to move, so a map lasts
+            // until the eye has left its middle, or a while, because trees still arrive. No two of
+            // these fall on the same frame.
+            let turn = self.turn % 12;
+            let due = level.at.rung != rung
                 || self.redraw_all
                 || drift > 0.3
-                || ((turned || drift > 0.04) && self.turn % (count - 2) == step - 2);
+                || match (step, rung) {
+                    (0, 0) => true,
+                    (_, 1) if step < 2 => turn % 2 == 0,
+                    (0 | 1, _) => turn == step * 6 || (drift > 0.08 && turn % 6 == step * 3),
+                    _ => (turned || drift > 0.04) && turn % 6 == [1, 5][step % 2] && turn / 6 == (step / 2) % 2,
+                };
             if due {
                 // Snap to whole texels so edges hold still while the camera moves.
                 let mut local = axes.transpose() * wanted;

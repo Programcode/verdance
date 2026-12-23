@@ -42,7 +42,7 @@ capture --out DIR
   --jpeg                 small files instead of exact ones
   --live-streaming       load on the clock instead of waiting, to show stalls and popping
 compare A B --out DIR    differences between two capture folders
-  --limit 12             fail if any picture is this different overall, 0 to 255, fine grain aside";
+  --limit 6             fail if any picture is this different overall, 0 to 255, fine grain aside";
 
 struct Options {
     out: PathBuf,

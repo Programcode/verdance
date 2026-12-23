@@ -17,8 +17,8 @@ use crate::view::View;
 const USAGE: &str = "\
 bench
   --size 1280x800        picture size, may be repeated. Default 1280x800 and 1440x900
-  --shot NAME            a named camera position, `flying` or `walking`, may be repeated
-  --frames 90            timed frames per shot
+  --shot NAME            a named camera position, `descending`, `flying` or `walking`, may be repeated
+  --frames 150           timed frames per shot
   --out FILE             where the numbers go, bench.json by default
   --pictures DIR         also save the last live frame of each shot";
 
@@ -29,7 +29,7 @@ const WARM_UP: usize = 24;
 /// Frames timed pass by pass.
 const PROBED: usize = 16;
 /// Moving stretches: name and where on the trip clock they start.
-const STRETCHES: [(&str, f64); 2] = [("flying", 78.0), ("walking", 139.5)];
+const STRETCHES: [(&str, f64); 3] = [("descending", 61.2), ("flying", 78.0), ("walking", 139.5)];
 
 #[derive(Serialize, Clone, Copy)]
 struct Spread {
@@ -61,6 +61,9 @@ struct Shot {
     drawn: (u32, u32),
     /// From one finished frame to the next with frames in flight, as in play.
     frame_ms: Spread,
+    /// The single longest frame, and when on the trip clock it came.
+    longest_ms: f64,
+    longest_at_s: f64,
     /// Time the main thread needs for a frame.
     cpu_ms: Spread,
     /// Each pass alone, less the cost of waiting for it.
@@ -76,6 +79,9 @@ struct Report {
     backend: String,
     software: bool,
     quality: crate::quality::Quality,
+    /// Trillions of multiply-adds times two per second. Apple's M1 reaches 2.6, an M4 with 10 cores
+    /// about 4.3, and a warm fanless laptop loses roughly a quarter of its own.
+    teraflops: f64,
     start: Start,
     shots: Vec<Shot>,
 }
@@ -98,7 +104,7 @@ fn fail(message: &str) -> ! {
 pub fn run(args: &[String]) {
     let mut sizes = Vec::new();
     let mut names = Vec::new();
-    let mut frames = 90usize;
+    let mut frames = 150usize;
     let mut out = PathBuf::from("bench.json");
     let mut pictures: Option<PathBuf> = None;
     let mut args = args.iter();
@@ -158,7 +164,9 @@ pub fn run(args: &[String]) {
         graphics_s + planet_s + renderer_s + loading_s + start.first_frame_s,
         start.first_frame_s,
     );
-    println!("{:>9} {:>9}  {:>8} {:>8} {:>8} {:>8}  passes alone, ms", "size", "shot", "frame", "slow 1%", "cpu", "gpu sum");
+    let teraflops = strength(&gpu);
+    println!("Raw speed of this graphics card: {teraflops:.2} teraflops");
+    println!("{:>9} {:>9}  {:>8} {:>8} {:>16} {:>8} {:>8}  passes alone, ms", "size", "shot", "frame", "slow 1%", "longest", "cpu", "gpu sum");
 
     let mut shots = Vec::new();
     for size in sizes {
@@ -170,10 +178,11 @@ pub fn run(args: &[String]) {
             passes.sort_by(|a, b| (b.ms.median * b.share).total_cmp(&(a.ms.median * a.share)));
             let list: Vec<_> = passes.iter().take(9).map(|p| format!("{} {:.1}", p.name, p.ms.median * p.share)).collect();
             println!(
-                "{:>9} {name:>9}  {:>8.1} {:>8.1} {:>8.1} {:>8.1}  {}",
+                "{:>9} {name:>9}  {:>8.1} {:>8.1} {:>16} {:>8.1} {:>8.1}  {}",
                 format!("{}x{}", size.0, size.1),
                 shot.frame_ms.median,
                 shot.frame_ms.worst_1_percent,
+                format!("{:.0} at {:.1} s", shot.longest_ms, shot.longest_at_s),
                 shot.cpu_ms.median,
                 shot.gpu_total_ms,
                 list.join(", ")
@@ -192,6 +201,7 @@ pub fn run(args: &[String]) {
         backend: format!("{:?}", info.backend),
         software: gpu.software,
         quality: crate::quality::Quality::chosen(&gpu),
+        teraflops,
         start,
         shots,
     };
@@ -243,6 +253,7 @@ fn measure(
         last = Instant::now();
     }
     wait(gpu, None);
+    let longest = (0..whole.len()).max_by(|a, b| whole[*a].total_cmp(&whole[*b])).unwrap_or(0);
 
     renderer.probe = Some(Probe::default());
     for i in 0..PROBED {
@@ -263,6 +274,8 @@ fn measure(
         name: name.into(),
         size,
         drawn: renderer.targets.size,
+        longest_ms: whole[longest],
+        longest_at_s: from + (WARM_UP + longest) as f64 * STEP,
         frame_ms: Spread::of(whole),
         cpu_ms: Spread::of(cpu),
         gpu_passes,
@@ -299,4 +312,56 @@ fn gather(times: &[(String, f64)]) -> Vec<Part> {
             Part { name: name.to_string(), ms: Spread::of(sums.into_values().collect()), share }
         })
         .collect()
+}
+
+/// How fast the card multiplies and adds, so numbers from one machine can be scaled to another.
+fn strength(gpu: &Gpu) -> f64 {
+    const GROUPS: u32 = 4096;
+    const ROUNDS: u32 = 2048;
+    // Four independent chains of four numbers, so nothing waits for a result.
+    let source = format!(
+        "@group(0) @binding(0) var<storage, read_write> out: array<vec4f>;
+        @compute @workgroup_size(64) fn cs(@builtin(global_invocation_id) id: vec3u) {{
+            let x = vec4f(id.xyzx) * 1e-6;
+            var a = x; var b = x + 0.1; var c = x + 0.2; var d = x + 0.3;
+            for (var i = 0; i < {ROUNDS}; i++) {{
+                a = fma(a, b, x); b = fma(b, c, x); c = fma(c, d, x); d = fma(d, a, x);
+                a = fma(a, b, x); b = fma(b, c, x); c = fma(c, d, x); d = fma(d, a, x);
+            }}
+            out[id.x % 64u] = a + b + c + d;
+        }}"
+    );
+    let device = &gpu.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("cs"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let out = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 1024, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }],
+    });
+    let once = || {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(GROUPS, 1, 1);
+        }
+        let start = Instant::now();
+        gpu.queue.submit([encoder.finish()]);
+        wait(gpu, None);
+        start.elapsed().as_secs_f64()
+    };
+    once();
+    let best = (0..if gpu.software { 1 } else { 8 }).map(|_| once()).fold(f64::MAX, f64::min);
+    // Eight times four numbers a round, each a multiply and an add.
+    GROUPS as f64 * 64.0 * ROUNDS as f64 * 64.0 / best / 1e12
 }
