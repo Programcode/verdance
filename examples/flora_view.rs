@@ -189,13 +189,13 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
     const SS: usize = 2;
     let (fw, fh) = (w * SS, h * SS);
     let up = if (view.target - view.eye).normalize().y.abs() > 0.98 { Vec3::X } else { Vec3::Y };
-    let look = Mat4::look_at_rh(view.eye, view.target, up);
+    let look = glam::camera::rh::view::look_at_mat4(view.eye, view.target, up);
     let aspect = w as f32 / h as f32;
     let proj = if view.fov > 0.0 {
-        Mat4::perspective_infinite_reverse_rh(view.fov.to_radians(), aspect, 0.05)
+        glam::camera::rh::proj::directx::perspective_infinite_reverse(view.fov.to_radians(), aspect, 0.05)
     } else {
         let s = -view.fov;
-        Mat4::orthographic_rh(-s * aspect, s * aspect, -s, s, 400.0, -400.0)
+        glam::camera::rh::proj::directx::orthographic(-s * aspect, s * aspect, -s, s, 400.0, -400.0)
     } * look;
     let sun = Vec3::new(0.55, 0.75, 0.35).normalize();
 
@@ -212,8 +212,8 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
     } else {
         view.target.with_y(10.0)
     };
-    let light = Mat4::orthographic_rh(-span, span, -span, span, 300.0, -300.0)
-        * Mat4::look_at_rh(mid + sun * 10.0, mid, Vec3::Y);
+    let light = glam::camera::rh::proj::directx::orthographic(-span, span, -span, span, 300.0, -300.0)
+        * glam::camera::rh::view::look_at_mat4(mid + sun * 10.0, mid, Vec3::Y);
     let sh = 2048usize;
     let shadow = raster(f, items, light, sh, sh);
     let lit = |p: Vec3, n: Vec3| {

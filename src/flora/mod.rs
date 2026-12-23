@@ -11,7 +11,10 @@
 //! - Texture layer = `Vertex::wind[3]`. Both arrays use the same layer numbers.
 //! - There is no tangent. Build the tangent frame from the screen derivatives of position and uv.
 
+mod ground;
+mod leaves;
 mod mesh;
+mod paint;
 mod plants;
 mod textures;
 mod util;

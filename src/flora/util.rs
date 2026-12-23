@@ -131,15 +131,19 @@ pub fn tile_noise(p: Vec2, period: (i32, i32), seed: u32) -> f32 {
     let f = p - i;
     let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     let (x, y) = (i.x as i32, i.y as i32);
+    // Sixteen directions are plenty and cost no trigonometry.
+    const DIRS: [(f32, f32); 16] = [
+        (1.0, 0.0), (0.924, 0.383), (0.707, 0.707), (0.383, 0.924),
+        (0.0, 1.0), (-0.383, 0.924), (-0.707, 0.707), (-0.924, 0.383),
+        (-1.0, 0.0), (-0.924, -0.383), (-0.707, -0.707), (-0.383, -0.924),
+        (0.0, -1.0), (0.383, -0.924), (0.707, -0.707), (0.924, -0.383),
+    ];
+    let (x0, y0) = (x.rem_euclid(period.0), y.rem_euclid(period.1));
+    let step = |v: i32, d: i32, n: i32| if v + d == n { 0 } else { v + d };
     let g = |dx: i32, dy: i32| {
-        let h = lattice(
-            (x + dx).rem_euclid(period.0),
-            (y + dy).rem_euclid(period.1),
-            0,
-            seed,
-        );
-        let a = unit(h) * std::f32::consts::TAU;
-        a.cos() * (f.x - dx as f32) + a.sin() * (f.y - dy as f32)
+        let h = lattice(step(x0, dx, period.0), step(y0, dy, period.1), 0, seed);
+        let d = DIRS[(h >> 13) as usize & 15];
+        d.0 * (f.x - dx as f32) + d.1 * (f.y - dy as f32)
     };
     1.5 * mix(
         mix(g(0, 0), g(1, 0), w.x),
