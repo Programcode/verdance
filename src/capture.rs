@@ -9,11 +9,15 @@ use image::{Rgba, RgbaImage, imageops};
 use rayon::prelude::*;
 use serde::Serialize;
 
+use crate::flight::{Ground, Player};
 use crate::gpu::Gpu;
+use crate::hud::Hud;
+use crate::input::Device;
+use crate::pilot::{Pilot, Stage};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::Renderer;
 use crate::terrain::TerrainStats;
-use crate::trip::{self, Trip};
+use crate::trip::{self, Sun, Trip};
 use crate::view::View;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -29,6 +33,7 @@ capture --out DIR
   --size 1280x720        picture size
   --fps 2                pictures per second of trip
   --samples 8            frames averaged into each picture
+  --played               fly with the real controls and a stand-in player, and show the hints
   --live-streaming       load on the clock instead of waiting, to show stalls and popping
 compare A B --out DIR    differences between two capture folders";
 
@@ -41,6 +46,7 @@ struct Options {
     to: f64,
     live: bool,
     samples: u32,
+    played: bool,
 }
 
 #[derive(Serialize)]
@@ -111,6 +117,7 @@ fn parse(args: &[String]) -> Options {
         to: trip::DURATION,
         live: false,
         samples: 8,
+        played: false,
     };
     let mut args = args.iter();
     while let Some(a) = args.next() {
@@ -142,6 +149,7 @@ fn parse(args: &[String]) -> Options {
                     .unwrap_or_else(|| fail("--size looks like 1280x720"));
             }
             "--samples" => o.samples = number(value()).max(1.0) as u32,
+            "--played" => o.played = true,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
         }
@@ -164,6 +172,9 @@ pub fn run(args: &[String]) {
     let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
     renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
     let target = Readback::new(&gpu, o.size);
+    if o.played {
+        return play(&gpu, &planet, &mut renderer, &target, &o);
+    }
 
     // Frame numbers count from the start of the trip, whatever part is drawn.
     let moments: Vec<(String, usize, f64)> = if o.moments.is_empty() {
@@ -237,8 +248,63 @@ pub fn run(args: &[String]) {
         frames,
     };
     write_json(&o.out.join("metrics.json"), &metrics);
-    contact_sheet(&o.out, &metrics.frames);
+    contact_sheet(&o.out, &metrics.frames.iter().map(|f| f.file.as_str()).collect::<Vec<_>>());
     println!("Wrote {} pictures to {}", metrics.frames.len(), o.out.display());
+}
+
+/// Fly the real controls with a stand-in player at 60 steps a second.
+fn play(gpu: &Gpu, planet: &Planet, renderer: &mut Renderer, target: &Readback, o: &Options) {
+    let ground = Ground { planet, drawn: None };
+    let sun = Sun::new(planet);
+    let mut player = Player::in_orbit(planet);
+    let mut pilot = Pilot::default();
+    let mut hud = Hud::new(gpu, FORMAT);
+    let every = (60.0 / o.fps).round().max(1.0) as usize;
+    let mut log = Vec::new();
+    for tick in 0.. {
+        let seconds = tick as f64 * TICK;
+        if pilot.stage == Stage::Done || seconds > o.to.max(400.0) {
+            break;
+        }
+        let controls = pilot.controls(&player, TICK);
+        player.step(&ground, &controls, TICK);
+        let eye = player.eye();
+        let view = View {
+            eye: eye.position,
+            rotation: eye.rotation,
+            fov_y: eye.fov_y as f32,
+            sun_dir: sun.at(seconds).as_vec3(),
+            time: seconds,
+        };
+        hud.update(gpu, &player, &view, o.size, Device::Controller, TICK);
+        let wanted = seconds >= o.from && seconds <= o.to;
+        if tick % every != 0 || !wanted {
+            continue;
+        }
+        settle(gpu, renderer, &view);
+        let file = format!("played_{:05}.png", tick / every);
+        let picture = target.draw_with(gpu, renderer, &view, o.samples, Some(&hud));
+        picture.save(o.out.join(&file)).expect("could not write the picture");
+        log.push(PlayedFrame {
+            file,
+            seconds,
+            stage: format!("{:?}", pilot.stage),
+            clearance_m: player.clearance(&ground),
+            foot_gap_m: player.foot_gap(&ground),
+        });
+    }
+    write_json(&o.out.join("played.json"), &log);
+    contact_sheet(&o.out, &log.iter().map(|f| f.file.as_str()).collect::<Vec<_>>());
+    println!("Wrote {} pictures to {}", log.len(), o.out.display());
+}
+
+#[derive(Serialize)]
+struct PlayedFrame {
+    file: String,
+    seconds: f64,
+    stage: String,
+    clearance_m: f64,
+    foot_gap_m: Option<f64>,
 }
 
 /// Wait until nothing is left to load.
@@ -320,7 +386,22 @@ impl Readback {
 
     /// `samples` frames of the same instant are averaged into one clean picture.
     pub fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View, samples: u32) -> RgbaImage {
-        renderer.render_still(gpu, view, samples, &self.texture.create_view(&Default::default()));
+        self.draw_with(gpu, renderer, view, samples, None)
+    }
+
+    fn draw_with(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        view: &View,
+        samples: u32,
+        hud: Option<&Hud>,
+    ) -> RgbaImage {
+        let output = self.texture.create_view(&Default::default());
+        renderer.render_still(gpu, view, samples, &output);
+        if let Some(hud) = hud {
+            hud.draw(gpu, &output);
+        }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             self.texture.as_image_copy(),
@@ -347,16 +428,16 @@ impl Readback {
 }
 
 /// Up to 24 pictures from across the capture on one page.
-fn contact_sheet(out: &Path, frames: &[FrameMetrics]) {
+fn contact_sheet(out: &Path, frames: &[&str]) {
     if frames.len() < 2 {
         return;
     }
     let n = frames.len().min(24);
-    let picks: Vec<_> = (0..n).map(|i| &frames[i * (frames.len() - 1) / (n - 1)]).collect();
+    let picks: Vec<_> = (0..n).map(|i| frames[i * (frames.len() - 1) / (n - 1)]).collect();
     let small: Vec<RgbaImage> = picks
         .par_iter()
         .map(|f| {
-            let full = open(&out.join(&f.file));
+            let full = open(&out.join(f));
             let w = 480;
             imageops::resize(&full, w, w * full.height() / full.width(), imageops::FilterType::Triangle)
         })

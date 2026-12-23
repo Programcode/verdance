@@ -11,6 +11,7 @@ pub mod gpu;
 pub mod hud;
 pub mod input;
 pub mod light;
+pub mod pilot;
 pub mod planet;
 pub mod post;
 pub mod quality;

@@ -21,7 +21,8 @@ pub const DURATION: f64 = 214.0;
 
 const COCKPIT: f64 = 2.6;
 const EYE: f64 = 1.68;
-const FOV: f64 = 0.87;
+/// Pictures are composed for this shape.
+const ASPECT: f64 = 16.0 / 9.0;
 
 /// Camera in the air. Distances in metres: behind the landing (away from the
 /// landmark), to the right, and above the landing.
@@ -66,38 +67,38 @@ enum Subject {
     Path,
 }
 
-/// What the camera looks at, and how far off centre: positive yaw moves the
-/// subject left, positive pitch moves it down.
+/// What the camera looks at and where that sits in the picture: 0 is the
+/// middle, 1 the right or top edge.
 struct LookKey {
     time: f64,
     subject: Subject,
-    yaw: f64,
-    pitch: f64,
+    across: f64,
+    rise: f64,
     fov: f64,
 }
 
-const fn look(time: f64, subject: Subject, yaw: f64, pitch: f64, fov: f64) -> LookKey {
-    LookKey { time, subject, yaw, pitch, fov }
+const fn look(time: f64, subject: Subject, across: f64, rise: f64, fov: f64) -> LookKey {
+    LookKey { time, subject, across, rise, fov }
 }
 
 const LOOKS: [LookKey; 17] = [
-    look(0.0, Subject::Ridge, 0.0, 0.17, FOV),
-    look(12.0, Subject::Ridge, 0.02, 0.13, FOV),
-    look(26.0, Subject::Ridge, -0.02, 0.02, 0.60),
-    look(52.0, Subject::Ridge, 0.05, 0.02, 0.72),
-    look(80.0, Subject::Ridge, 0.03, -0.10, FOV),
-    look(94.0, Subject::Ridge, 0.0, -0.22, FOV),
-    look(101.0, Subject::Ridge, 0.0, -0.12, FOV),
-    look(107.0, Subject::Ridge, 0.04, -0.06, FOV),
-    look(112.0, Subject::Path, 0.0, -0.10, FOV),
-    look(123.0, Subject::Path, 0.0, -0.05, FOV),
-    look(129.0, Subject::Ridge, 0.0, 0.05, 1.0),
-    look(133.0, Subject::Ridge, 0.03, 0.03, 1.0),
-    look(139.0, Subject::Path, 0.05, -0.12, FOV),
-    look(166.0, Subject::Path, 0.0, -0.06, FOV),
-    look(169.8, Subject::Ridge, 0.0, -0.05, FOV),
-    look(190.0, Subject::Ridge, 0.0, 0.04, FOV),
-    look(DURATION, Subject::Ridge, 0.02, 0.15, FOV),
+    look(0.0, Subject::Ridge, 0.0, -0.42, 0.87),
+    look(12.0, Subject::Ridge, 0.0, -0.30, 0.87),
+    look(26.0, Subject::Ridge, 0.0, 0.10, 0.52),
+    look(52.0, Subject::Ridge, 0.0, 0.12, 0.85),
+    look(80.0, Subject::Ridge, 0.0, 0.45, 0.95),
+    look(94.0, Subject::Ridge, 0.0, 0.62, 1.05),
+    look(101.0, Subject::Ridge, 0.0, 0.70, 1.10),
+    look(107.0, Subject::Ridge, 0.0, 0.70, 1.10),
+    look(112.0, Subject::Path, 0.0, 0.12, 1.0),
+    look(123.0, Subject::Path, 0.0, 0.05, 1.0),
+    look(129.0, Subject::Ridge, 0.1, 0.42, 1.15),
+    look(134.0, Subject::Ridge, 0.0, 0.36, 1.15),
+    look(139.0, Subject::Path, 0.0, 0.15, 1.0),
+    look(165.0, Subject::Path, 0.0, 0.10, 1.0),
+    look(169.8, Subject::Ridge, 0.0, 0.66, 1.05),
+    look(190.0, Subject::Ridge, 0.0, 0.20, 0.90),
+    look(DURATION, Subject::Ridge, 0.0, -0.40, 0.87),
 ];
 
 /// One stretch of walking, resting at both ends.
@@ -353,13 +354,16 @@ impl<'a> Trip<'a> {
         let t = smooth((time - a.time) / (b.time - a.time));
         let subject = DQuat::IDENTITY.slerp(from, t) * aim(a);
         let of = |get: fn(&LookKey) -> f64| curve(LOOKS.iter().map(|k| (k.time, get(k))), time);
-        let ahead = DQuat::from_axis_angle(up, -of(|k| k.yaw)) * tangent(subject, up);
-        let pitch = (subject.dot(up).asin() + of(|k| k.pitch)).clamp(-1.5, 1.4);
+        let fov = of(|k| k.fov);
+        let edge = (fov * 0.5).tan();
+        let yaw = (of(|k| k.across) * edge * ASPECT).atan();
+        let ahead = DQuat::from_axis_angle(up, yaw) * tangent(subject, up);
+        let pitch = (subject.dot(up).asin() - (of(|k| k.rise) * edge).atan()).clamp(-1.5, 1.4);
         let forward = ahead * pitch.cos() + up * pitch.sin();
         View {
             eye,
             rotation: View::look_at(DVec3::ZERO, forward, up) * DQuat::from_rotation_z(-roll),
-            fov_y: of(|k| k.fov) as f32,
+            fov_y: fov as f32,
             sun_dir: self.sun.at(time).as_vec3(),
             time,
         }
@@ -478,7 +482,7 @@ mod tests {
             }
             if time < TOUCHDOWN {
                 let off = v.forward().dot((trip.summit() - v.eye).normalize()).acos();
-                assert!(off < 0.42, "ridge {off} rad off centre at {time}");
+                assert!(off < 0.5, "ridge {off} rad off centre at {time}");
             }
             if let Some((old, step, turn)) = last {
                 let new_step = v.eye - old.eye;

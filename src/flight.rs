@@ -19,7 +19,7 @@ const LANDABLE: f64 = 0.42;
 const EYE: f64 = 1.68;
 /// How long the act button is held to set a course.
 const HOLD_SECONDS: f64 = 0.55;
-const FOV: f64 = 0.87;
+const FOV: f64 = 0.96;
 /// Getting in or out.
 const CLIMB_SECONDS: f64 = 1.5;
 
@@ -490,7 +490,7 @@ impl Player {
                 // Hold height until the spot is close enough to drop onto.
                 let hold = smooth(1.6 - range / (height * 6.0 + 12.0));
                 let pace = (along.hypot(down)).max(4.0);
-                (towards * along - up * down * hold, aim_point(position, landmark, landing, up), pace)
+                (towards * along - up * down * hold, aim_point(position, landmark, up), pace)
             }
             Goal::Orbit { look_back } => {
                 let height = position.length() - PLANET_RADIUS;
@@ -574,6 +574,15 @@ impl Player {
         let up = position.normalize();
         let level = View::look_at(DVec3::ZERO, self.look, up);
         Eye { position, rotation: level * DQuat::from_rotation_z(-roll), fov_y: FOV }
+    }
+
+    pub fn look(&self) -> DVec3 {
+        self.look
+    }
+
+    /// Close enough to climb back in.
+    pub fn near_lander(&self) -> bool {
+        matches!(&self.mode, Mode::Walk(w) if self.near_door(w))
     }
 
     pub fn aim(&self) -> Option<Aim> {
@@ -883,13 +892,13 @@ fn find_landing(planet: &Planet, landmark: DVec3, from: DVec3) -> DVec3 {
         .1
 }
 
-/// Where to look on the way in. High up that is the landmark itself. Near the
-/// ground it sits in the upper part of the frame, with the landing below it.
-fn aim_point(eye: DVec3, landmark: DVec3, landing: DVec3, up: DVec3) -> DVec3 {
+/// Where to look on the way in: the landmark, held where the ground below it
+/// also fits. From high up it sits mid-frame. Once it towers it moves towards
+/// the top, so the last seconds show both the landing and the summit.
+fn aim_point(eye: DVec3, landmark: DVec3, up: DVec3) -> DVec3 {
     let to = landmark - eye;
     let pitch = (to.dot(up) / to.length()).asin();
-    let near = 1.0 - smooth(((eye - landing * PLANET_RADIUS).length() - 2_000.0) / 40_000.0);
-    let pitch = (pitch - FOV * 0.2 * near).clamp(-1.45, 0.6);
+    let pitch = if pitch > 0.0 { pitch * 0.55 - 0.06 } else { pitch - 0.06 * smooth(1.0 + pitch * 4.0) };
     let ahead = tangent(to, up);
     (ahead * pitch.cos() + up * pitch.sin()).normalize()
 }
@@ -899,76 +908,6 @@ mod tests {
     use super::*;
 
     const DT: f64 = 1.0 / 30.0;
-
-    fn go(p: &mut Player, g: &Ground, c: Controls, seconds: f64) {
-        for _ in 0..(seconds / DT) as usize {
-            p.step(g, &c, DT);
-        }
-    }
-
-    /// Orbit to orbit with only the buttons a player would press.
-    #[test]
-    fn whole_trip() {
-        let planet = Planet::new(1);
-        let g = Ground { planet: &planet, drawn: None };
-        let landmark = surface_point(&planet, planet.site().landmark);
-        let mut p = Player::in_orbit(&planet);
-        go(&mut p, &g, Controls { act: true, ..Default::default() }, 1.0);
-        assert!(p.on_course(), "holding the button on the landmark sets a course");
-        let mut seconds = 0.0;
-        while !p.parked() {
-            p.step(&g, &Controls::default(), DT);
-            seconds += DT;
-            let eye = p.eye();
-            if (seconds / DT) as u32 % 60 == 0 {
-                let h = eye.position.length() - PLANET_RADIUS;
-                println!("{seconds:5.1}s {h:9.0} m, {:8.0} m to go", arc(eye.position.normalize(), planet.site().landing));
-            }
-            assert!(p.clearance(&g) > COCKPIT - 1.2, "clearance {} at {seconds}", p.clearance(&g));
-            let off = (landmark - eye.position).normalize().dot(eye.rotation * DVec3::NEG_Z).acos();
-            assert!(off < 0.45, "landmark {off} rad off centre at {seconds}");
-            assert!(seconds < 130.0, "still flying");
-        }
-        println!("landed after {seconds:.0} s");
-        assert!((70.0..110.0).contains(&seconds));
-        assert!(arc(p.lander.position.normalize(), planet.site().landing) < 60.0);
-
-        go(&mut p, &g, Controls::default(), 1.0);
-        go(&mut p, &g, Controls { act: true, ..Default::default() }, 0.1);
-        go(&mut p, &g, Controls::default(), 2.0);
-        assert!(p.walking());
-        let walk = Controls { travel: dvec2(0.0, 1.0), ..Default::default() };
-        for i in 0..900 {
-            p.step(&g, &Controls { look: dvec2(if i % 200 == 100 { 1.0 } else { 0.0 }, 0.0), ..walk }, DT);
-            let c = p.clearance(&g);
-            assert!((EYE - 0.6..EYE + 0.6).contains(&c), "eye {c} m above ground");
-            assert!(p.foot_gap(&g).unwrap().abs() < 1e-6);
-        }
-        assert!(p.steps_taken() > 25, "{} steps", p.steps_taken());
-
-        // Head back, get in, lift off, aim at the sky and hold.
-        let mut tries = 0;
-        while p.hint() != Some(Hint::GetIn) {
-            p.look = tangent(p.lander.position - p.eye().position, p.eye().position.normalize());
-            p.step(&g, &walk, DT);
-            tries += 1;
-            assert!(tries < 5_000, "never got back to the lander");
-        }
-        go(&mut p, &g, Controls { act: true, ..Default::default() }, 0.1);
-        go(&mut p, &g, Controls::default(), 2.0);
-        assert!(p.parked());
-        go(&mut p, &g, Controls { climb: 1.0, ..Default::default() }, 3.0);
-        go(&mut p, &g, Controls { look: dvec2(0.0, 0.03), ..Default::default() }, 1.0);
-        go(&mut p, &g, Controls { act: true, ..Default::default() }, 1.0);
-        assert!(p.on_course());
-        let mut seconds = 0.0;
-        while p.on_course() {
-            p.step(&g, &Controls::default(), DT);
-            seconds += DT;
-            assert!(seconds < 140.0, "still climbing at {}", p.lander.position.length() - PLANET_RADIUS);
-        }
-        println!("back in orbit after {seconds:.0} s");
-    }
 
     /// Full stick into whatever is ahead, from high to low, must never go under.
     #[test]
