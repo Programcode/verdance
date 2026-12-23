@@ -102,6 +102,13 @@ fn sun_table_uv(h: f32, mu: f32, size: vec2f) -> vec2f {
 // Starlight and airglow, so night is dark but not black.
 const NIGHT: vec3f = vec3f(0.9e-4, 1.3e-4, 2.2e-4);
 
+// Sunlight sent back by the moon, strongest when it is full. Casts no shadows.
+fn moonlight(normal: vec3f) -> vec3f {
+    let to_moon = normalize(frame.moon.xyz);
+    let full = 0.5 - 0.5 * dot(to_moon, frame.sun_dir);
+    return vec3f(5.5e-4, 6.0e-4, 6.8e-4) * full * full * (0.35 + 0.65 * max(dot(normal, to_moon), 0.0));
+}
+
 // Light from the whole sky on a surface facing `normal`, including light bounced off the ground.
 fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let up = up_at(pos);
@@ -113,7 +120,7 @@ fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let side = frame.sun_dir - up * at.y;
     let toward = dot(normal, side) / max(length(side), 1e-3);
     let light = max(even + upward * dot(normal, up) + sunward * toward, even * 0.1);
-    return frame.sun_illuminance * (light + NIGHT);
+    return frame.sun_illuminance * (light + NIGHT + moonlight(normal));
 }
 
 fn rayleigh_phase(mu: f32) -> f32 {
