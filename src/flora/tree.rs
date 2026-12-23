@@ -28,7 +28,6 @@ struct Tree {
     nodes: Vec<Node>,
     clouds: Vec<Cloud>,
     center: Vec3,
-    height: f32,
     /// Trunk radius where sway starts to fade in.
     thick: f32,
 }
@@ -181,6 +180,8 @@ impl Tree {
             let along = (n.p - before).normalize_or(Vec3::Y);
             let at = before.lerp(n.p, rng.f()) + rng.in_sphere() * Vec3::new(0.55, 0.3, 0.55) * size;
             let cloud = self.nearest(at);
+            // Larger cards start further in, so the outline stays put.
+            let at = at.lerp(cloud.c, (0.10 * (size / cloud.r * 3.0 - 0.9)).clamp(0.0, 0.4));
             let out = (at - cloud.c) / Vec3::new(cloud.r, cloud.h, cloud.r);
             let away = (at - self.center).normalize_or(Vec3::Y);
             let mut d = along * 0.6 + out * 0.5 + rng.dir() * 0.95;
@@ -253,7 +254,7 @@ impl Buttress {
         self.core * (1.0 - 0.38 * t.powf(0.8)) + 0.25 * self.core * (-y.max(0.0) * 0.6).exp()
     }
 
-    /// Point of the cross-section `s` = -1..1 across fin `k`, and the arc length to the fin's edge.
+    /// Point of the cross-section at height `y`, `s` = -1..1 across fin `k`.
     fn point(&self, k: usize, s: f32, y: f32) -> Vec3 {
         let f = &self.fins[k];
         let n = self.fins.len() as f32;
@@ -387,7 +388,7 @@ pub fn finroot(seed: u32) -> Built {
         n.r *= mix(1.0, fit, k);
     }
     let center = clouds.iter().map(|c| c.c).sum::<Vec3>() / clouds.len() as f32 - Vec3::Y * dome * 0.35;
-    let tree = Tree { nodes, clouds, center, height, thick: trunk.radius(base) };
+    let tree = Tree { nodes, clouds, center, thick: trunk.radius(base) };
 
     let mut lods = Vec::new();
     for lod in 0..3 {
@@ -404,13 +405,13 @@ pub fn finroot(seed: u32) -> Built {
             1 => {
                 trunk.mesh(&mut b, 3, 10, 1.0);
                 tree.wood(&mut b, 0.10, 3, 7, layer::BARK, 0.9);
-                tree.leaves(&mut b, &mut rng, 2300, 2.0, layer::CLUMP, 1, 0.65);
+                tree.leaves(&mut b, &mut rng, 2150, 1.85, layer::CLUMP, 1, 0.65);
                 dress(&mut b, &trunk, &tree, seed, 3);
             }
             _ => {
                 trunk.mesh(&mut b, 1, 5, 1.0);
                 tree.wood(&mut b, 0.24, 6, 4, layer::BARK, 0.9);
-                tree.leaves(&mut b, &mut rng, 560, 3.7, layer::CLUMP, 1, 0.75);
+                tree.leaves(&mut b, &mut rng, 540, 3.15, layer::CLUMP, 1, 0.75);
             }
         }
         b.occlude(1.0, 0.42, true);
@@ -517,6 +518,51 @@ fn dress(b: &mut Builder, t: &Buttress, tree: &Tree, seed: u32, thin: usize) {
             fern_rosette(b, h, at, rng.range(0.7, 1.35), n, if thin == 1 { 3 } else { 1 });
         }
     }
+    // Lianas slung from limb to limb.
+    let limbs: Vec<&Node> = tree.nodes.iter().filter(|n| n.r > 0.06 && n.r < 0.3).collect();
+    let mut slung = 0;
+    for _ in 0..200 {
+        if limbs.is_empty() || slung == 4 {
+            break;
+        }
+        let (a, c) = (limbs[rng.below(limbs.len())].p, limbs[rng.below(limbs.len())].p);
+        let gap = a.distance(c);
+        if !(6.0..15.0).contains(&gap) || (a.y - c.y).abs() > gap * 0.45 {
+            continue;
+        }
+        slung += 1;
+        let (sag, r, phase) = (gap * rng.range(0.25, 0.6), rng.range(0.025, 0.055), rng.f());
+        let rows = [18, 6][(thin > 1) as usize];
+        let at = |t: f32| {
+            let wave = Vec3::new((t * 17.0 + phase * 9.0).sin(), 0.0, (t * 13.0).cos()) * 0.12;
+            a.lerp(c, t) + (wave - Vec3::Y * sag) * 4.0 * t * (1.0 - t)
+        };
+        let path: Vec<Knot> = (0..=rows)
+            .map(|i| {
+                let t = i as f32 / rows as f32;
+                Knot { p: at(t), r: r * wide.sqrt(), sway: 0.25 + 1.6 * t * (1.0 - t) }
+            })
+            .collect();
+        b.tube(&path, if thin == 1 { 5 } else { 3 }, layer::BARK, 1.0, phase, |v| {
+            v.moss = smooth(0.0, 0.8, v.n.y + noise3(v.p, seed)) * 0.9;
+        });
+        for i in (0..9).step_by(thin) {
+            let t = rng.range(0.12, 0.88);
+            let top = at(t);
+            let len = rng.range(0.5, 1.5);
+            let side = around(rng.angle());
+            let hair = i % 3 == 0;
+            let spine = [top, top - Vec3::Y * len];
+            let rect = Rect(if hair { 0.5 } else { 0.0 }, 0.0, 0.5, 1.0);
+            b.ribbon(&spine, side, |_| len * 0.2 * wide, 0.0, rect, 1, |v, k, _| {
+                v.n = (v.n * 0.6 + Vec3::Y * 0.5).normalize();
+                v.layer = layer::VINE;
+                v.sway = 0.25 + 1.6 * t * (1.0 - t) + 0.2 * k;
+                v.flutter = 0.7 * k;
+                v.phase = phase + 0.1 * i as f32;
+            });
+        }
+    }
     // Moss hair under the limbs.
     for (i, n) in tree.nodes.iter().enumerate() {
         let h = hash(seed ^ (i as u32).wrapping_mul(131));
@@ -574,7 +620,7 @@ pub fn lacewood(seed: u32) -> Built {
         n.r *= 1.0 + 0.9 * (-n.p.y.max(0.0) * 1.8).exp() * (n.p.y < 3.0) as u32 as f32;
     }
     let center = clouds.iter().map(|c| c.c).sum::<Vec3>() / want as f32 - Vec3::Y * height * 0.18;
-    let tree = Tree { nodes, clouds, center, height, thick: r0 };
+    let tree = Tree { nodes, clouds, center, thick: r0 };
     let mut lods = Vec::new();
     for lod in 0..3u32 {
         let mut b = Builder::default();
@@ -586,11 +632,11 @@ pub fn lacewood(seed: u32) -> Built {
             }
             1 => {
                 tree.wood(&mut b, 0.03, 3, 6, layer::BARK_SMOOTH, 0.8);
-                tree.leaves(&mut b, &mut rng, 900, 1.35, layer::CLUMP_FINE, 1, 0.4);
+                tree.leaves(&mut b, &mut rng, 800, 1.25, layer::CLUMP_FINE, 1, 0.4);
             }
             _ => {
                 tree.wood(&mut b, 0.07, 6, 4, layer::BARK_SMOOTH, 0.8);
-                tree.leaves(&mut b, &mut rng, 240, 2.4, layer::CLUMP_FINE, 1, 0.5);
+                tree.leaves(&mut b, &mut rng, 220, 2.05, layer::CLUMP_FINE, 1, 0.5);
             }
         }
         for v in &mut b.verts {
@@ -601,6 +647,5 @@ pub fn lacewood(seed: u32) -> Built {
         b.occlude(0.6, 0.38, true);
         lods.push((b, [24.0, 70.0, 180.0][lod as usize]));
     }
-    let _ = tree.height;
     Built { lods, attach: Vec::new() }
 }

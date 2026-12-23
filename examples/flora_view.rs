@@ -204,8 +204,6 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
 
     // Sun shadow map around the middle of the view.
     let far = items.iter().fold(8.0f32, |a, i| {
-        let v = &f.vertices[f.meshes[i.mesh].base_vertex as usize..];
-        let _ = v;
         a.max((i.at.w_axis.truncate() - view.target).length() + 45.0)
     });
     let size = items.iter().map(|i| mesh_size(f, i.mesh)).fold(1.0f32, f32::max);

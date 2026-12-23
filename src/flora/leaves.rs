@@ -428,7 +428,7 @@ pub fn broad(seed: u32) -> Canvas {
         veins: 8.0,
         lean: 0.55,
         fold: 0.22,
-        gloss: 0.36,
+        gloss: 0.44,
         thick: 0.38,
         ragged: 0.10,
         age: 0.25,
@@ -560,11 +560,13 @@ pub fn vine(seed: u32) -> Canvas {
         } else {
             vary(Vec3::new(0.09, 0.065, 0.035), &mut rng, 0.3)
         } * mix(0.55, 1.2, i as f32 / 70.0);
-        let (mut a, steps) = (Vec2::new(x, 0.0), 14);
+        let (mut a, steps) = (Vec2::new(mix(0.25, x, 0.38), 0.0), 14);
         let drift = rng.signed() * 0.05;
         for s in 0..steps {
             let t = (s + 1) as f32 / steps as f32;
-            let b = Vec2::new(x + drift * t + 0.008 * (t * 9.0 + x * 40.0).sin(), len * t);
+            // Strands leave one knot and spread out as they fall.
+            let spread = mix(0.25, x, smooth(-0.35, 0.5, t));
+            let b = Vec2::new(spread + drift * t + 0.008 * (t * 9.0 + x * 40.0).sin(), len * t);
             let r = mix(0.0042, 0.0014, t);
             c.twig(p, a, b, r, r * 0.9, color);
             if moss {
@@ -592,8 +594,8 @@ pub fn accent(seed: u32) -> Canvas {
         len: 1.02,
         half: 0.092,
         shape: Shape::Lance,
-        color: Vec3::new(0.30, 0.020, 0.014),
-        vein: Vec3::new(0.62, 0.17, 0.03),
+        color: Vec3::new(0.175, 0.012, 0.010),
+        vein: Vec3::new(0.42, 0.095, 0.018),
         veins: 22.0,
         lean: 2.6,
         fold: 0.35,
@@ -622,8 +624,8 @@ pub fn accent(seed: u32) -> Canvas {
             let net = noise3(Vec3::new(u * 60.0, v * 26.0, 0.0), seed) * 0.5
                 + noise3(Vec3::new(u * 140.0, v * 60.0, 0.0), seed + 1) * 0.5;
             let web = smooth(0.12, 0.0, net.abs());
-            let mut rgb = Vec3::new(0.78, 0.30, 0.035).lerp(Vec3::new(0.62, 0.10, 0.02), smooth(0.35, 0.0, v));
-            rgb = rgb.lerp(Vec3::new(0.30, 0.045, 0.012), line * 0.85 + web * 0.22);
+            let mut rgb = Vec3::new(0.62, 0.20, 0.018).lerp(Vec3::new(0.48, 0.065, 0.012), smooth(0.35, 0.0, v));
+            rgb = rgb.lerp(Vec3::new(0.20, 0.028, 0.009), line * 0.85 + web * 0.22);
             c.color[i] = rgb.extend(1.0);
             c.height[i] = (1.0 - rib * rib) * 0.012;
             c.thick[i] = 0.12 + 0.5 * line + 0.15 * web;

@@ -221,3 +221,51 @@ impl Flora {
         flora
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the renderer relies on: every index lands on a vertex, leaves never sample outside
+    /// their picture, and farther levels cost less.
+    #[test]
+    fn meshes_are_sound_and_repeatable() {
+        let f = Flora::build(3);
+        assert!(f.vertices.iter().all(|v| v.pos.iter().chain(&v.uv).all(|x| x.is_finite())));
+        for s in &f.species {
+            for v in &s.variants {
+                assert!(v.lods.len() >= 3, "{}", s.name);
+                let cost: Vec<u32> = v.lods.iter().map(|l| f.meshes[l.mesh].triangles()).collect();
+                assert!(cost.windows(2).all(|w| w[0] > w[1]), "{} {cost:?}", s.name);
+                for l in &v.lods {
+                    let m = &f.meshes[l.mesh];
+                    let at = |i: &u32| &f.vertices[(m.base_vertex as u32 + i) as usize];
+                    let range = |r: &Range<u32>| &f.indices[r.start as usize..r.end as usize];
+                    assert!(range(&m.solid).iter().all(|i| (at(i).wind[3] as u32) < layer::FIRST_LEAF));
+                    assert!(range(&m.cutout).iter().map(at).all(|v| {
+                        (layer::FIRST_LEAF..layer::COUNT).contains(&(v.wind[3] as u32))
+                            && v.uv.iter().all(|u| (-1e-4..=1.0001).contains(u))
+                    }), "{}", s.name);
+                }
+            }
+        }
+        let g = Flora::build(3);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&f.vertices), bytemuck::cast_slice::<_, u8>(&g.vertices));
+    }
+
+    /// Without this, distant crowns thin out until the trees look bare.
+    #[test]
+    fn leaves_keep_their_coverage_in_small_mips() {
+        let t = textures::build(3);
+        for l in layer::FIRST_LEAF..layer::COUNT {
+            let share = |m: &Vec<u8>| {
+                m.chunks(4).filter(|p| p[3] >= 128).count() as f32 / (m.len() / 4) as f32
+            };
+            let mips = &t.albedo.layers[l as usize];
+            for m in &mips[1..7] {
+                let (a, b) = (share(&mips[0]), share(m));
+                assert!((a - b).abs() < 0.04, "layer {l}: {a} became {b}");
+            }
+        }
+    }
+}

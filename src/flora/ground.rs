@@ -70,21 +70,20 @@ pub fn bark_fern(s: u32) -> Canvas {
     })
 }
 
-/// Cushions of tiny stars. About 0.8 m.
+/// Low cushions of tiny stars. About 0.8 m.
 pub fn moss(s: u32) -> Canvas {
     Canvas::solid(|uv| {
-        let warp = tile_fbm(uv, (8, 8), 3, s) * 0.05;
-        let (a, b, id) = tile_cells(uv + warp, (9, 9), s + 1);
-        let cushion = (1.0 - a * a).max(0.0) * smooth(0.0, 0.25, b - a);
-        let (t, _, tid) = tile_cells(uv + warp * 0.3, (74, 74), s + 2);
-        let star = (1.0 - t * 1.3).max(0.0);
-        let mid = tile_fbm(uv, (22, 22), 4, s + 3);
-        let h = 0.020 * cushion + 0.0085 * star * (0.6 + tid) + 0.010 * mid;
-        let light = (0.25 + 0.45 * cushion + 0.75 * star * (0.5 + tid * 0.8) + 0.7 * mid).max(0.03);
-        let old = tile_fbm(uv, (4, 4), 4, s + 4);
-        let c = Vec3::new(0.014, 0.023, 0.006)
-            .lerp(Vec3::new(0.070, 0.095, 0.018), light.min(1.3))
-            .lerp(Vec3::new(0.085, 0.070, 0.026) * light, smooth(0.10, 0.35, old + 0.2 * (id - 0.5)) * 0.55);
+        let swell = tile_fbm(uv, (7, 7), 4, s);
+        let warp = Vec2::new(swell, tile_fbm(uv, (8, 8), 2, s + 9)) * 0.03;
+        let (t, t2, tid) = tile_cells(uv + warp, (62, 62), s + 2);
+        let star = (1.0 - t * 1.25).max(0.0) * smooth(0.0, 0.3, t2 - t + 0.1);
+        let mid = tile_fbm(uv, (24, 24), 3, s + 3);
+        let h = 0.030 * swell + 0.010 * star * (0.5 + tid) + 0.012 * mid;
+        let light = (0.22 + 0.9 * swell + 0.85 * star * (0.45 + tid) + 0.8 * mid).max(0.03);
+        let old = tile_fbm(uv, (4, 4), 3, s + 4);
+        let c = Vec3::new(0.013, 0.021, 0.006)
+            .lerp(Vec3::new(0.072, 0.095, 0.018), light.min(1.4))
+            .lerp(Vec3::new(0.080, 0.064, 0.025) * light, smooth(0.08, 0.32, old) * 0.6);
         (c, h, 0.95)
     })
 }

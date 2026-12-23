@@ -94,12 +94,35 @@ fn lattice(x: i32, y: i32, z: i32, s: u32) -> u32 {
     )
 }
 
+/// Floor and fraction. Spelled out because `f32::floor` is a slow call on older x86 targets.
+#[inline]
+fn split(x: f32) -> (i32, f32) {
+    let i = x as i32 - (x < 0.0) as i32;
+    (i, x - i as f32)
+}
+
+#[inline]
+fn fade(f: f32) -> f32 {
+    f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+}
+
+/// `v + d` wrapped to `n`, for `v` already inside and `d` within one step.
+#[inline]
+fn wrap(v: i32, d: i32, n: i32) -> i32 {
+    let x = v + d;
+    if x >= n {
+        x - n
+    } else if x < 0 {
+        x + n
+    } else {
+        x
+    }
+}
+
 /// Smooth value noise, -1..1.
 pub fn noise3(p: Vec3, seed: u32) -> f32 {
-    let i = p.floor();
-    let f = p - i;
-    let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
+    let ((x, fx), (y, fy), (z, fz)) = (split(p.x), split(p.y), split(p.z));
+    let w = Vec3::new(fade(fx), fade(fy), fade(fz));
     let c = |dx, dy, dz| unit(lattice(x + dx, y + dy, z + dz, seed));
     let l = |a, b, t| mix(a, b, t);
     let a = l(
@@ -127,10 +150,8 @@ pub fn fbm3(p: Vec3, octaves: u32, seed: u32) -> f32 {
 
 /// Gradient noise that repeats every `period` cells, about -1..1.
 pub fn tile_noise(p: Vec2, period: (i32, i32), seed: u32) -> f32 {
-    let i = p.floor();
-    let f = p - i;
-    let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let (x, y) = (i.x as i32, i.y as i32);
+    let ((x, fx), (y, fy)) = (split(p.x), split(p.y));
+    let (f, w) = (Vec2::new(fx, fy), Vec2::new(fade(fx), fade(fy)));
     // Sixteen directions are plenty and cost no trigonometry.
     const DIRS: [(f32, f32); 16] = [
         (1.0, 0.0), (0.924, 0.383), (0.707, 0.707), (0.383, 0.924),
@@ -139,9 +160,8 @@ pub fn tile_noise(p: Vec2, period: (i32, i32), seed: u32) -> f32 {
         (0.0, -1.0), (0.383, -0.924), (0.707, -0.707), (0.924, -0.383),
     ];
     let (x0, y0) = (x.rem_euclid(period.0), y.rem_euclid(period.1));
-    let step = |v: i32, d: i32, n: i32| if v + d == n { 0 } else { v + d };
     let g = |dx: i32, dy: i32| {
-        let h = lattice(step(x0, dx, period.0), step(y0, dy, period.1), 0, seed);
+        let h = lattice(wrap(x0, dx, period.0), wrap(y0, dy, period.1), 0, seed);
         let d = DIRS[(h >> 13) as usize & 15];
         d.0 * (f.x - dx as f32) + d.1 * (f.y - dy as f32)
     };
@@ -167,25 +187,21 @@ pub fn tile_fbm(uv: Vec2, period: (i32, i32), octaves: u32, seed: u32) -> f32 {
 /// Distance to the nearest and second nearest cell point, and the nearest cell's random value.
 pub fn tile_cells(uv: Vec2, period: (i32, i32), seed: u32) -> (f32, f32, f32) {
     let p = uv * Vec2::new(period.0 as f32, period.1 as f32);
-    let i = p.floor();
-    let (mut a, mut b, mut id) = (9.0f32, 9.0f32, 0.0);
+    let ((x, fx), (y, fy)) = (split(p.x), split(p.y));
+    let (x0, y0) = (x.rem_euclid(period.0), y.rem_euclid(period.1));
+    let (mut a, mut b, mut id) = (81.0f32, 81.0f32, 0);
     for dy in -1..=1 {
         for dx in -1..=1 {
-            let c = i + Vec2::new(dx as f32, dy as f32);
-            let h = lattice(
-                (c.x as i32).rem_euclid(period.0),
-                (c.y as i32).rem_euclid(period.1),
-                1,
-                seed,
-            );
-            let q = c + Vec2::new(unit(h), unit(hash(h ^ 0x51ed)));
-            let d = q.distance(p);
+            let h = lattice(wrap(x0, dx, period.0), wrap(y0, dy, period.1), 1, seed);
+            let u = dx as f32 + (h & 0xffff) as f32 / 65536.0 - fx;
+            let v = dy as f32 + (h >> 16) as f32 / 65536.0 - fy;
+            let d = u * u + v * v;
             if d < a {
-                (b, a, id) = (a, d, unit(hash(h ^ 0x77)));
+                (b, a, id) = (a, d, h);
             } else if d < b {
                 b = d;
             }
         }
     }
-    (a, b, id)
+    (a.sqrt(), b.sqrt(), unit(hash(id ^ 0x77)))
 }

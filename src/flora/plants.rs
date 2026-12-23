@@ -492,7 +492,7 @@ fn elephant_leaf(seed: u32) -> Built {
             let back = if paddle { 0.0 } else { paint::HEART_STALK * len };
             let mut spine = arch(end - dir * back, dir, len, droop, rows);
             if back > 0.0 {
-                let fix = end - spine[0].lerp(*spine.last().unwrap(), 0.0) - dir * back;
+                let fix = end - spine[0] - dir * back;
                 spine.iter_mut().for_each(|p| *p += fix);
             }
             let across = turn(dir.cross(Vec3::Y).normalize_or(perp(dir)), dir, twist * 0.4);
@@ -607,7 +607,7 @@ fn hanging_vine(seed: u32) -> Built {
             });
             let (rect, half, step) = match kind {
                 1 => (Rect(0.0, 0.0, 0.5, 1.0), 0.22, 1.0),
-                3 => (Rect(0.5, 0.0, 0.5, 1.0), 0.30, 1.25),
+                3 => (Rect(0.5, 0.0, 0.5, 1.0), 0.15, 0.42),
                 _ => continue,
             };
             let cards = (len / step) as usize;
@@ -617,7 +617,7 @@ fn hanging_vine(seed: u32) -> Built {
                     continue;
                 }
                 let grow = [1.0, 1.5, 2.3][lod];
-                let l = 1.15 * k * grow;
+                let l = if kind == 3 { 0.85 } else { 1.15 } * k * grow;
                 let spine = [at(y), at((y + l * 0.5 / len).min(1.0)), at((y + l / len).min(1.0))];
                 b.ribbon(&spine[..], around(a), |_| half * k * grow, 0.0, rect, 1, |v, t, _| {
                     v.layer = layer::VINE;
@@ -776,11 +776,10 @@ fn fallen_log(seed: u32) -> Built {
                 let t = t0 + torn(t0.round(), a) * edge;
                 let p = skin(t, a);
                 let up = a.sin();
-                let bare = smooth(0.12, 0.35, noise3(p * 0.8, seed + 8));
                 b.push(V {
                     p,
                     uv: glam::Vec2::new(c as f32 / cols as f32 * 2.0, t * len / 2.0),
-                    layer: if bare > 0.5 && lod < 2 && i > 0 { layer::BARK } else { layer::BARK },
+                    layer: layer::BARK,
                     moss: smooth(-0.15, 0.65, up + 0.6 * noise3(p * 1.4, seed + 7)),
                     ao: mix(0.25, 1.0, smooth(-0.9, 0.2, up)),
                     tint: Vec3::new(0.95, 0.85, 0.75),
@@ -987,22 +986,29 @@ fn ember_crown(seed: u32) -> Built {
             ember_rosette(&mut b, seed, Vec3::ZERO, size, [18, 13, 9][lod], [4, 2, 1][lod]);
             let mut rng = Rng::new(seed, 5);
             for &(a, h) in &crooks {
-                let out = around(a);
-                let rows = [16, 7, 3][lod];
+                // Straight at first, then curling in on itself like a young fern.
+                let side = around(a + std::f32::consts::FRAC_PI_2);
+                let mut line = vec![around(a) * 0.05 * h];
+                let mut d = (Vec3::Y + around(a) * 0.10).normalize();
+                for i in 0..32 {
+                    let t = (i as f32 + 0.5) / 32.0;
+                    d = turn(d, side, 0.008 + 0.34 * smooth(0.36, 1.0, t).powf(1.3));
+                    line.push(line[i] + d * h * 1.25 / 32.0);
+                }
                 let at = |t: f32| {
-                    let c = smooth(0.45, 1.0, t);
-                    out * (0.05 + 0.12 * t + 0.30 * c * c.sqrt()) * h
-                        + Vec3::Y * h * (0.92 * t - 0.62 * c * c * c + 0.05 * (c * 3.1).sin())
+                    let x = (t * 32.0).min(31.99);
+                    line[x as usize].lerp(line[x as usize + 1], x.fract())
                 };
+                let rows = [20, 8, 4][lod];
                 let path: Vec<Knot> = (0..=rows)
                     .map(|i| {
                         let t = i as f32 / rows as f32;
-                        Knot { p: at(t), r: h * mix(0.012, 0.0045, t), sway: 0.6 * t * t }
+                        Knot { p: at(t), r: h * mix(0.0125, 0.004, t), sway: 0.6 * t * t }
                     })
                     .collect();
-                b.tube(&path, [6, 4, 3][lod], layer::BARK_SMOOTH, 0.5, 0.2, |v| v.tint = Vec3::new(0.55, 0.16, 0.10));
+                b.tube(&path, [6, 4, 3][lod], layer::BARK_SMOOTH, 0.5, 0.2, |v| v.tint = Vec3::new(0.40, 0.13, 0.09));
                 for i in 0..4 {
-                    let t = [1.0, 0.86, 0.74, 0.62][i];
+                    let t = [0.90, 0.78, 0.69, 0.61][i];
                     let r = h.min(1.7) * rng.range(0.028, 0.044) * (1.0 - 0.09 * i as f32);
                     let drop = h * rng.range(0.05, 0.10);
                     let phase = rng.f();
@@ -1013,7 +1019,7 @@ fn ember_crown(seed: u32) -> Built {
                     if lod < 2 {
                         let k = |p, r| Knot { p, r, sway: 0.6 * t * t };
                         b.tube(&[k(at(t), r * 0.09), k(top, r * 0.09)], 3, layer::BARK_SMOOTH, 0.5, phase, |v| {
-                            v.tint = Vec3::new(0.55, 0.16, 0.10);
+                            v.tint = Vec3::new(0.40, 0.13, 0.09);
                         });
                     }
                     lantern(&mut b, top, r, [10, 6, 4][lod], [7, 4, 2][lod], 0.6 * t * t, phase);
