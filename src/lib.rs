@@ -11,6 +11,7 @@ pub mod gpu;
 pub mod hud;
 pub mod input;
 pub mod lander;
+pub mod life;
 pub mod light;
 pub mod moon;
 pub mod pilot;

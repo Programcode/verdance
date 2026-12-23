@@ -79,6 +79,7 @@ A capture waits for terrain and plants to finish loading unless `--live-streamin
 | `src/clouds.rs`, `shaders/clouds*.wgsl` | clouds |
 | `src/flora/` | flora: plant meshes and leaf textures |
 | `src/forest.rs`, `shaders/forest*.wgsl` | forest: placing and drawing plants |
+| `src/life.rs`, `shaders/life.wgsl` | life: flocks, and motes, leaves and fireflies near the eye |
 | `src/shadow.rs`, `src/light.rs`, `src/post.rs` and their shaders | light |
 | `src/flight.rs`, `src/input.rs`, `src/trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
 | `src/gpu.rs`, `src/renderer.rs`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |
