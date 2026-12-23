@@ -59,6 +59,7 @@ All light uses one scale: linear HDR where the sun at the top of the atmosphere 
 ```
 cargo run --release                          fly it
 cargo run --release -- tour                  watch the trip in a window, then print real frame times
+cargo run --release -- tour --moon           the same for the trip to the moon and back
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --moon                                 the moon trip instead: planet to moon and back

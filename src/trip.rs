@@ -30,7 +30,7 @@ const EYE: f64 = 1.68;
 const ASPECT: f64 = 16.0 / 9.0;
 
 /// A trip that plays by itself.
-pub trait Script: Sync {
+pub trait Script: Send + Sync {
     /// Seconds.
     fn duration(&self) -> f64;
     fn shot_time(&self, name: &str) -> Option<f64>;
