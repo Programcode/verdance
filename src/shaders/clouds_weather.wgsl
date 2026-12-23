@@ -17,6 +17,11 @@ struct Paint {
 @group(0) @binding(0) var<uniform> paint: Paint;
 @group(0) @binding(1) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
 
+// 1 below `lo`, 0 above `hi`. smoothstep with swapped edges is undefined on some graphics cards.
+fn falling(lo: f32, hi: f32, x: f32) -> f32 {
+    return 1.0 - smoothstep(lo, hi, x);
+}
+
 fn scramble(v: vec3u) -> vec3u {
     var p = v * 1664525u + 1013904223u;
     p.x += p.y * p.z; p.y += p.z * p.x; p.z += p.x * p.y;
@@ -108,7 +113,7 @@ fn storms(dir: vec3f) -> Storms {
         let spin = select(-1.0, 1.0, center.y > 0.0);
         let d = length(dir - center) / size;
         if d > 3.0 { continue; }
-        let fade = smoothstep(3.0, 1.2, d);
+        let fade = falling(1.2, 3.0, d);
         out.dir = turn_about(out.dir, center, spin * 3.4 * exp(-d * 1.5) * fade);
         // Two arms on a logarithmic spiral, the leading one much heavier.
         let e = normalize(cross(vec3f(0.0, 1.0, 0.0), center));
@@ -116,12 +121,12 @@ fn storms(dir: vec3f) -> Storms {
         let v = dir - center;
         let rough = fbm(dir * 9.0 + f32(i), 4) * 0.55;
         let a = atan2(dot(v, n), dot(v, e)) * spin + 2.1 * log(d + 0.06) + rough * 1.3;
-        let reach = smoothstep(2.4, 0.5, d + rough * 0.5);
+        let reach = falling(0.5, 2.4, d + rough * 0.5);
         let arm = pow(0.5 + 0.5 * cos(a + r.x * 6.0), 2.2) + 0.45 * pow(0.5 + 0.5 * cos(a + r.x * 6.0 + 2.8), 5.0);
-        let core = smoothstep(0.5, 0.12, d) * smoothstep(0.015, 0.05, d);
+        let core = falling(0.12, 0.5, d) * smoothstep(0.015, 0.05, d);
         out.cloud = max(out.cloud, max(arm * reach, core) * 1.1);
         out.clear = max(out.clear, reach * (1.0 - clamp(arm, 0.0, 1.0)) * 0.8);
-        out.high = max(out.high, arm * smoothstep(2.9, 1.0, d) * smoothstep(0.1, 0.6, d));
+        out.high = max(out.high, arm * falling(1.0, 2.9, d) * smoothstep(0.1, 0.6, d));
     }
     return out;
 }
@@ -149,23 +154,27 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
     if extra > 0 { clumps = fbm((q + curl * 0.004) * vec3f(420.0, 560.0, 420.0), 5); }
     let front = 1.0 - abs(fbm((q + curl * 0.02) * 4.3 + 9.0, 5 + extra)) * 2.6;
 
-    var c = 0.36 + broad * 0.62 + streaks * 0.52 + lumps * 0.24;
-    c += wet * 0.2 + stormy * 0.16 - dry * 0.24;
+    var c = 0.24 + broad * 0.7 + streaks * 0.85 + lumps * 0.45;
+    c += wet * 0.2 + stormy * 0.14 - dry * 0.2;
     c += smoothstep(0.62, 1.0, front) * 0.3 * (1.0 - dry);
     c = mix(c, c * 0.45, s.clear);
     c = max(c, s.cloud * (0.78 + streaks * 0.5 + lumps * 0.4));
 
     // Cool seas under dry air grow a quilt of open and closed cells.
-    let quilt = smoothstep(0.02, 0.3, dry * 0.7 + fbm(dir * 2.1 - 4.0, 3) * 0.9 - 0.3);
+    let quilt = smoothstep(0.0, 0.3, dry * 0.5 + fbm(dir * 2.6 - 4.0, 4) * 1.1 - 0.42) * (1.0 - clamp(s.cloud * 2.0 + s.clear, 0.0, 1.0));
     if quilt > 0.0 {
         let k = cells((dir + curl * 0.004) * 175.0);
         let closed = smoothstep(0.02, 0.3, k.y);
-        let open = smoothstep(0.34, 0.05, k.y);
+        let open = falling(0.05, 0.34, k.y);
         let which = smoothstep(-0.12, 0.12, fbm(dir * 7.0 + 3.0, 4));
-        c = mix(c, 0.2 + mix(open * 0.62, closed * 0.6, which) + lumps * 0.3, quilt * 0.85);
+        c = mix(c, 0.12 + mix(open * 0.6, closed * 0.62, which) + lumps * 0.6 + broad * 0.5, quilt * 0.8);
     }
 
     c += clumps * 0.42 * smoothstep(0.05, 0.4, c);
+    // The first view from orbit looks across this country: keep it broken.
+    c -= hump(length(dir - paint.site.xyz + 0.05 * paint.north.xyz), 0.0, 0.26) * 0.12;
+    // Even a full overcast has thin places.
+    c = select(c, 0.45 + 0.5 * tanh((c - 0.45) * 1.5) + (streaks + lumps) * 0.12, c > 0.45);
 
     let deep = clamp(wet * 0.75 + s.cloud * 0.45 + stormy * 0.2 + lumps * 0.8 + 0.22, 0.0, 1.0);
     let kind = mix(deep, 0.12, quilt * 0.8) * smoothstep(0.15, 0.7, c) + 0.12;
@@ -185,16 +194,17 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     var p = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
     let w = dir * r / 1000.0;
     p += vec2f(fbm(w / 26.0, 5), fbm(w / 26.0 + 9.0, 5)) * 15.0;
-    p.x += 5.0;
-    let d = length(p / vec2f(29.0, 31.0));
+    p.x += 9.0;
+    let d = length(p / vec2f(34.0, 37.0));
     let bank = smoothstep(0.86, 1.14, d);
-    let far = smoothstep(1.6, 5.0, d);
+    let bands = fbm(vec3f(w.x + w.y, w.y * 2.2, w.z) / 34.0 - 7.0, 5);
+    let far = smoothstep(1.3, 2.9, d + bands * 1.2);
 
     // A solid deck around the opening, tallest at its rim, so the edge reads from space.
     let rolls = fbm(w / 11.0 + 3.0, 5);
     var deck = base;
-    deck.r = max(base.r, 0.72 + rolls * 0.55);
-    deck.g = max(base.g, 0.4 + hump(d, 1.25, 0.3) * 0.36 + rolls * 0.4);
+    deck.r = 0.72 + rolls * 0.5 + bands * 0.55;
+    deck.g = 0.36 + hump(d, 1.22, 0.25) * 0.36 + rolls * 0.45 + bands * 0.5;
     deck.b = base.b * 0.4;
     deck.a = 0.35;
     // Inside: small fair-weather heaps that keep off the ridge itself.
@@ -205,8 +215,8 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
 
     // One headland of the deck reaches in under the flight path: the way down goes
     // through its shoulder and out into the open with the ridge ahead.
-    let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 17.5, 0.0);
-    let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(6.5, 8.0)));
+    let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 14.5, -1.0);
+    let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(5.2, 6.5)));
     near = vec4f(max(near.r, lobe * 0.9), mix(near.g, 0.86, lobe), near.b, mix(near.a, 0.4, lobe));
     return clamp(mix(near, base, far), vec4f(0.0), vec4f(1.0));
 }
