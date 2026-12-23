@@ -16,7 +16,7 @@ use crate::terrain::TerrainStats;
 use crate::trip::{self, Trip};
 use crate::view::View;
 
-const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Clock used to look for camera jumps and to pace live loading.
 const TICK: f64 = 1.0 / 60.0;
 

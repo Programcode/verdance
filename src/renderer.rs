@@ -95,7 +95,7 @@ impl Renderer {
         let shadow = Shadow::new(gpu, &quality, &clouds.shade);
         Self {
             terrain: Terrain::new(gpu, &globals, &shadow, planet.clone()),
-            forest: Forest::new(gpu, &globals, &targets),
+            forest: Forest::new(gpu, &globals, &shadow, planet.clone()),
             water: Water::new(gpu, &globals, &targets, &shadow),
             sky: Sky::new(gpu, &globals, &targets),
             clouds,
@@ -139,7 +139,9 @@ impl Renderer {
 
     /// Ask for everything this view needs. Returns true once nothing is left to load.
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
-        self.terrain.update(gpu, view, self.targets.size)
+        let ground = self.terrain.update(gpu, view, self.targets.size);
+        let plants = self.forest.stream(gpu, view);
+        ground && plants
     }
 
     pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) {
@@ -153,9 +155,12 @@ impl Renderer {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.sky.prepare(g, &mut encoder);
         self.clouds.prepare(gpu, g, &mut encoder);
+        self.forest.cull(gpu, g, t, &mut encoder);
+        self.forest.cull_shadows(gpu, g, &cascades, &mut encoder);
         for cascade in &cascades {
             let mut pass = self.shadow.begin(g, &mut encoder, cascade);
             self.terrain.draw_shadow(&mut pass, cascade);
+            self.forest.draw_shadow(&mut pass, cascade);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -176,9 +181,9 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
+            self.forest.draw(g, &self.shadow, &mut pass);
             self.terrain.draw(g, &self.shadow, &mut pass);
         }
-        self.forest.draw(gpu, g, t, &mut encoder);
         self.light.draw_occlusion(g, t, &mut encoder);
         self.water.draw(g, t, &self.shadow, &self.terrain, &mut encoder);
         self.sky.draw(gpu, g, t, &mut encoder);

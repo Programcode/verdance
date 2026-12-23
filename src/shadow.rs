@@ -11,7 +11,7 @@ use crate::gpu::Gpu;
 use crate::quality::Quality;
 use crate::renderer::Globals;
 
-const MAX_LEVELS: usize = 6;
+pub const MAX_LEVELS: usize = 6;
 const FINEST: f64 = 14.0;
 const RATIO: f64 = 5.0;
 /// Half the angle the sun covers in the sky, a touch wide to look soft.
