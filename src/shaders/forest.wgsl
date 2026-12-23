@@ -406,12 +406,12 @@ fn fs_far(in: FarOut) -> @location(0) vec4f {
         local = vec3f(folded.x, local.y, folded.y);
     }
     let n = normalize(mat3x3f(in.turn_x, in.turn_y, in.turn_z) * local);
-    // The card is flat, so ask for the shadow from the sunny side of the tree. Its own shape is in
-    // the normals.
     // Shadow maps are too coarse out here for crown on crown, so height within the forest and
     // taller neighbours stand in for it.
     let deep = depth_in_forest(in.up) * in.tint.a;
-    let lit = shadow_fast(in.pos + frame.sun_dir * in.reach) * cloud_shadow(in.pos) * smoothstep(0.15, 0.95, deep);
+    // Ask above the crown, or a low sun would put every tree in its neighbour's shade.
+    let above = in.turn_y * (in.reach * 2.0 * (1.0 - saturate(in.up)) + 6.0) + frame.sun_dir * in.reach;
+    let lit = shadow_fast(in.pos + above) * cloud_shadow(in.pos) * smoothstep(0.15, 0.95, deep);
     return shade(Surface(albedo * in.tint.rgb, n, 0.75, detail.w, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit, in.clip.xy);
 }
 

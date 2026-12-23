@@ -319,8 +319,19 @@ const PROPS: [(f64, f64, Kind, usize, f32, f32); 7] = [
 /// Metres other giants keep away from a chosen one.
 const HERO_ROOM: f64 = 15.0;
 
+/// One of `PROPS` where it really came to lie.
+struct Prop {
+    dir: DVec3,
+    /// Where its long side points, along the ground.
+    along: DVec3,
+    kind: Kind,
+    shape: usize,
+    scale: f32,
+}
+
 pub struct Placement {
     pub plants: Vec<Plant>,
+    props: Vec<Prop>,
     heroes: Vec<Hero>,
     by_kind: Vec<(Kind, Vec<usize>)>,
     landing: DVec3,
@@ -391,7 +402,21 @@ impl Placement {
                 Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw: i as f32 * 2.4 }
             })
             .collect();
-        Placement { plants, heroes, by_kind, landing, to_landmark, right }
+        let props = (PROPS.iter())
+            .filter_map(|&(ahead, aside, kind, shape, scale, points)| {
+                let shapes = &by_kind.iter().find(|(k, _)| *k == kind)?.1;
+                // Step back towards the landing until the ground is dry.
+                let dir = (0..14).find_map(|i| {
+                    let k = 1.0 - i as f64 * 2.0 / f64::hypot(ahead, aside);
+                    let dir = (landing + (to_landmark * ahead + right * aside) * k / PLANET_RADIUS).normalize();
+                    let s = planet.surface(dir, 0.0);
+                    (k > 0.3 && s.height > s.water.max(0.0) + 0.3).then_some(dir)
+                })?;
+                let (sin, cos) = (points as f64).to_radians().sin_cos();
+                Some(Prop { dir, along: to_landmark * cos + right * sin, kind, shape: shapes[shape % shapes.len()], scale })
+            })
+            .collect();
+        Placement { plants, props, heroes, by_kind, landing, to_landmark, right }
     }
 
     fn shapes(&self, kind: Kind) -> &[usize] {
@@ -518,7 +543,7 @@ impl Placement {
         }
         // Trees at the thin edge of a forest and high on slopes stay smaller.
         let vigour = 0.6 + 0.4 * smooth(0.3, 0.9, s.forest) * smooth(p.max_slope, p.max_slope * 0.4, slope);
-        let age = 0.7 + 0.5 * smooth(0.3, 0.68, patches(dir, 240.0, 14));
+        let age = 0.62 + 0.62 * smooth(0.32, 0.66, patches(dir, 240.0, 14));
         let scale = if emergent { rng.range(1.12, 1.4) } else { age * rng.range(0.88, 1.14) } * vigour;
         let lean = Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * 0.035;
         // Sink the base by what the slope drops across the trunk.
@@ -653,50 +678,32 @@ impl Placement {
 
     /// The chosen fallen giants as rows of round obstacles.
     fn fallen<'a>(&'a self, planet: &'a Planet) -> impl Iterator<Item = Trunk> + 'a {
-        let lying = PROPS.iter().filter(|p| p.2 == Kind::Giant && p.3 >= 2 && !self.shapes(p.2).is_empty());
-        lying.flat_map(move |&(ahead, aside, kind, shape, scale, points)| {
-            let shapes = self.shapes(kind);
-            let half = self.plants[shapes[shape % shapes.len()]].crown_radius as f64 * scale as f64;
-            let (sin, cos) = (points as f64).to_radians().sin_cos();
-            let steps = (half / 1.5) as i32;
+        // The first two shapes are arches with room to walk under.
+        let first = self.shapes(Kind::Giant).get(2).copied().unwrap_or(usize::MAX);
+        self.props.iter().filter(move |p| p.kind == Kind::Giant && p.shape >= first).flat_map(move |p| {
+            let steps = (self.plants[p.shape].crown_radius * p.scale / 1.5) as i32;
             (-steps..=steps).map(move |i| {
-                let t = i as f64 * 1.5;
-                let off = self.to_landmark * (ahead + cos * t) + self.right * (aside + sin * t);
-                let dir = (self.landing + off / PLANET_RADIUS).normalize();
-                Trunk { base: dir * (PLANET_RADIUS + planet.height(dir, 0.0)), radius: 1.7 * scale, height: 2.5 * scale }
+                let dir = (p.dir + p.along * (i as f64 * 1.5 / PLANET_RADIUS)).normalize();
+                Trunk { base: dir * (PLANET_RADIUS + planet.height(dir, 0.0)), radius: 1.7 * p.scale, height: 2.5 * p.scale }
             })
         })
     }
 
-    /// The chosen logs and stones that lie in this cell.
+    /// The chosen pieces that lie in this cell.
     fn props(&self, planet: &Planet, id: CellId, origin: DVec3) -> Vec<Instance> {
         let mut out = Vec::new();
-        for (i, &(ahead, aside, kind, shape, scale, points)) in PROPS.iter().enumerate() {
-            // Step back towards the landing until the ground is dry.
-            let place = |back: f64| {
-                let k = 1.0 - back / ahead.hypot(aside);
-                (self.landing + (self.to_landmark * ahead + self.right * aside) * k / PLANET_RADIUS).normalize()
-            };
-            let dry = |d: &DVec3| {
-                let s = planet.surface(*d, 0.0);
-                s.height > s.water.max(0.0) + 0.3
-            };
-            let Some(dir) = (0..14).map(|i| place(i as f64 * 2.0)).find(dry) else { continue };
-            let (face, u, v) = cube_uv(dir, LAYERS[MID].cell);
-            let shapes = self.shapes(kind);
-            if (face, u as u32, v as u32) != (id.face, id.x, id.y) || shapes.is_empty() {
+        for (i, p) in self.props.iter().enumerate() {
+            let (face, u, v) = cube_uv(p.dir, LAYERS[MID].cell);
+            if (face, u as u32, v as u32) != (id.face, id.x, id.y) {
                 continue;
             }
-            let shape = shapes[shape % shapes.len()];
-            let (normal, _) = slope_at(planet, dir, 4.0);
-            let normal = if kind == Kind::Beacon { dir.as_vec3() } else { normal };
-            let (sin, cos) = (points as f64).to_radians().sin_cos();
-            let along = (self.to_landmark * cos + self.right * sin).as_vec3();
+            let normal = if p.kind == Kind::Beacon { p.dir.as_vec3() } else { slope_at(planet, p.dir, 4.0).0 };
+            let along = p.along.as_vec3();
             let flat = plant_rotation(normal, 0.0);
             let yaw = (-along.dot(flat * Vec3::Z)).atan2(along.dot(flat * Vec3::X)).rem_euclid(std::f32::consts::TAU);
-            let sink = self.plants[shape].trunk_radius as f64 * scale as f64 * 0.12;
-            let pos = dir * (PLANET_RADIUS + planet.height(dir, 0.0) - sink) - origin;
-            out.push(instance(pos.as_vec3(), normal, yaw, scale, shape, 0.7, Vec3::ONE, 1.0, &mut Rng(mix64(i as u64))));
+            let sink = self.plants[p.shape].trunk_radius as f64 * p.scale as f64 * 0.12;
+            let pos = p.dir * (PLANET_RADIUS + planet.height(p.dir, 0.0) - sink) - origin;
+            out.push(instance(pos.as_vec3(), normal, yaw, p.scale, p.shape, 0.7, Vec3::ONE, 1.0, &mut Rng(mix64(i as u64))));
         }
         out
     }
@@ -705,7 +712,7 @@ impl Placement {
         let mut rng = Rng(g.hash);
         // A rainforest canopy is a mosaic: neighbours differ a little, stands differ a lot.
         let warm = (patches(g.dir, 330.0, 21) - 0.5) * 0.65 + (patches(g.dir, 1500.0, 22) - 0.5) * 0.45 + rng.range(-0.12, 0.12);
-        let light = 0.95 + (patches(g.dir, 270.0, 23) - 0.5) * 0.7 + rng.range(-0.14, 0.14);
+        let light = 1.0 + (patches(g.dir, 270.0, 23) - 0.5) * 1.0 + rng.range(-0.14, 0.14);
         let tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.25, 1.0 - warm * 0.7) * light;
         instance((g.base - origin).as_vec3(), g.up, g.yaw, g.scale, g.shape, open, tint, 1.0, &mut rng)
     }
@@ -748,7 +755,7 @@ impl Placement {
         let depth = s.water - s.height;
         let reeds = depth < 0.5;
         // Pads keep to the shallows by the bank, where the current is slow.
-        if !(0.02..1.6).contains(&depth) || rng.unit() > if reeds { 0.6 } else { 0.42 } {
+        if !(0.02..1.6).contains(&depth) || rng.unit() > if reeds { 0.85 } else { 0.42 } {
             return None;
         }
         let shape = shapes[2 * reeds as usize + (rng.bits() & 1) as usize];
@@ -834,10 +841,12 @@ impl Placement {
             let stone = matches!(r.kind, Kind::Boulder | Kind::Moss | Kind::Carpet);
             let bare = (1.0 - s.sand) * (1.0 - s.snow);
             let fits = match r.kind {
-                Kind::Boulder => (0.4 + 1.6 * s.rock).min(1.6),
+                Kind::Boulder => (0.4 + 1.6 * s.rock + 0.5 * s.sand).min(1.6),
                 Kind::Moss => bare * (0.3 + 0.7 * s.moisture),
                 Kind::Grass => bare * (1.0 - s.rock * 0.9),
-                Kind::Midstorey | Kind::TreeFern | Kind::Log | Kind::Giant | Kind::Beacon => s.forest * bare,
+                // The river leaves driftwood on its beaches.
+                Kind::Log => s.forest * bare + 0.45 * s.sand * (1.0 - s.snow) * smooth(9.0, 1.5, (s.height - s.water) as f32),
+                Kind::Midstorey | Kind::TreeFern | Kind::Giant | Kind::Beacon => s.forest * bare,
                 _ => bare * (1.0 - s.rock * 0.8) * (0.25 + 0.75 * s.forest) * (0.5 + 0.5 * s.moisture),
             };
             let w = weights[i] * fits;
