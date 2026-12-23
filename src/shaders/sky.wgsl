@@ -169,7 +169,7 @@ fn paint(in: Screen) -> Air {
     if glare < 0.4 {
         air.light += stars(dir) * air.through * exp(-glare * 25.0);
     }
-    air.light += NIGHT * frame.sun_illuminance * 0.3;
+    air.light += NIGHT * frame.sun_illuminance * 0.3 * exp(-eye_km() / 30.0);
     air.through = vec3f(0.0);
     return air;
 }

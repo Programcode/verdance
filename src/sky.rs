@@ -30,7 +30,7 @@ pub struct Haze {
 impl Haze {
     pub fn for_planet(planet: &Planet) -> Self {
         let floor = planet.height(planet.site().valley, 1_000.0).max(0.0) as f32;
-        Self { floor, depth: 650.0, density: 0.16 }
+        Self { floor, depth: 650.0, density: 0.1 }
     }
 
     /// As `Frame::haze`, in kilometres.

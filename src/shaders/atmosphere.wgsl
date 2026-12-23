@@ -189,6 +189,9 @@ fn air_volume_span(h: f32, mu: f32, ground: bool) -> AirSpan {
     return AirSpan(span.start, min(span.end, span.start + 1.5 * horizon_km(min(h, AIR_KM)) + 250.0 + 2.0 * max(h - AIR_KM, 0.0)));
 }
 
+// How much blue air to leave out looking down from high up. 0 is what physics says.
+const CLEAR_AIR: f32 = 0.45;
+
 struct Air {
     // Light the air adds in front.
     light: vec3f,
@@ -205,6 +208,10 @@ fn air_from(main: vec4f, haze: vec4f, mu_sun: f32) -> Air {
 
 // Air between the eye and a position.
 fn air_to(pos: vec3f) -> Air {
+    return air_along(pos, CLEAR_AIR);
+}
+
+fn air_along(pos: vec3f, clear_air: f32) -> Air {
     let t = length(pos);
     let dir = pos / max(t, 1e-3);
     let at = sky_coord(dir);
@@ -215,7 +222,10 @@ fn air_to(pos: vec3f) -> Air {
     let size = AIR_SIZE * vec3f(1.0, 2.0, 2.0);
     let main = textureSampleLevel(air_lut, air_sampler, texel / size, 0.0);
     let haze = textureSampleLevel(air_lut, air_sampler, (texel + vec3f(0.0, 0.0, AIR_SIZE.z)) / size, 0.0);
-    return air_from(main, haze, dot(dir, frame.sun_dir));
+    // From high up, real air veils the ground in blue. Let more of the ground through
+    // straight down, and leave the horizon and its glow as they are.
+    let clear = 1.0 - clear_air * at.z * smoothstep(0.1, 0.6, at.y) * smoothstep(4000.0, 25000.0, frame.eye_height);
+    return air_from(main * clear, haze, dot(dir, frame.sun_dir));
 }
 
 // The open sky in a direction, without sun disc or stars. Good for reflections.

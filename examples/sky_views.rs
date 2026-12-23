@@ -1,5 +1,5 @@
 //! Draws the air from set places and sun heights, to compare changes to the sky.
-//! cargo run --profile fast --example sky_views -- OUT [NAME...] [--sun HEIGHT] [--turn DEGREES] [--haze DENSITY,DEPTH]
+//! cargo run --profile fast --example sky_views -- OUT [NAME...] [--sun HEIGHT] [--turn DEGREES] [--haze DENSITY,DEPTH] [--samples N]
 //!
 //! Names are the views below or shots of the trip. `--sun` and `--turn` move the sun of the trip shots.
 
@@ -38,10 +38,12 @@ fn main() {
     let mut out = None;
     let mut names: Vec<String> = Vec::new();
     let (mut sun_height, mut turn, mut haze) = (None, 0.0, None);
+    let mut samples = 4;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--sun" => sun_height = Some(args.next().unwrap().parse::<f64>().unwrap()),
+            "--samples" => samples = args.next().unwrap().parse().unwrap(),
             "--turn" => turn = args.next().unwrap().parse::<f64>().unwrap(),
             "--haze" => {
                 let v: Vec<f32> = args.next().unwrap().split(',').map(|v| v.parse().unwrap()).collect();
@@ -78,7 +80,8 @@ fn main() {
             sun_dir: sun.normalize().as_vec3(),
             time: 0.0,
         };
-        let morning = trip::shot(&planet, "landing").unwrap().sun_dir.as_dvec3();
+        let onward = planet.site().landmark.reject_from(up).normalize();
+        let morning = up * 0.26 + onward.cross(up) * 0.955 - onward * 0.13;
         let ground = up * (PLANET_RADIUS + planet.height(up, 0.0) + 2.0);
         let special = match name.as_str() {
             "moon" => Some(from_moon(ground, 12.0, morning)),
@@ -105,7 +108,7 @@ fn main() {
             },
         };
         settle(&gpu, &mut renderer, &view);
-        target.draw(&gpu, &mut renderer, &view, 8).save(out.join(format!("{name}.png"))).unwrap();
+        target.draw(&gpu, &mut renderer, &view, samples).save(out.join(format!("{name}.png"))).unwrap();
         println!("{name}");
     }
 }

@@ -9,7 +9,7 @@ fn ask(@builtin(global_invocation_id) id: vec3u) {
         answers[id.x][0] = vec4f(sun_transmittance(p.xyz), 0.0);
         return;
     }
-    let air = air_to(p.xyz);
+    let air = air_along(p.xyz, 0.0);
     let end = length(p.xyz) * 1e-3;
     let dir = normalize(p.xyz);
     let ray = Ray(eye_km(), dot(dir, frame.eye_up), dot(frame.eye_up, frame.sun_dir), dot(dir, frame.sun_dir));

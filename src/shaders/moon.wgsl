@@ -139,7 +139,7 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
     let north = cross(home, east);
     let q = vec3f(dot(n, east), dot(n, north), dot(n, home));
     let a = vec3f(0.914, 0.0, -0.406);
-    let c = normalize(vec3f(0.36, 0.30, 0.883));
+    let c = normalize(vec3f(-0.20, -0.26, 0.945));
     let b = normalize(cross(c, a));
     let turned = vec3f(dot(q, normalize(cross(b, c))), dot(q, b), dot(q, c));
     let skin = moon_skin(turned, size);
@@ -151,11 +151,12 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
     let sun = dot(relief, frame.sun_dir);
     let edge = dot(n, frame.sun_dir);
     let toward_eye = max(dot(n, -dir), 0.02);
-    // Dust sends light back the way it came, so the lit face stays bright to its rim.
-    let lit = max(sun, 0.0) * smoothstep(-0.04, 0.05, edge);
-    let light = 2.0 * lit / (lit + toward_eye);
+    // Dust sends light back the way it came, so the lit face stays bright to its rim, but
+    // enough plain shading is left to see that it is round.
+    let lit = max(sun, 0.0) * smoothstep(-0.05, 0.09, edge);
+    let light = mix(lit, 1.4 * lit / (lit + toward_eye), 0.4);
     // Light from the planet's day side on the dark part.
-    let planet = max(dot(n, home), 0.0) * (0.5 - 0.5 * dot(home, frame.sun_dir)) * 0.004;
+    let planet = max(dot(n, home), 0.0) * (0.5 - 0.5 * dot(home, frame.sun_dir)) * 0.0012;
     let color = skin.albedo * frame.sun_illuminance / 3.14159 * (light * vec3f(1.0, 0.97, 0.92) + planet * vec3f(0.55, 0.8, 1.2));
     return vec4f(color, cover);
 }
