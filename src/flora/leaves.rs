@@ -66,8 +66,8 @@ pub fn spray(seed: u32) -> Canvas {
     let mut rng = Rng::new(seed, 0);
     let p = Paper::full(1.0);
     let leaf = Leaf {
-        len: 0.185,
-        half: 0.040,
+        len: 0.165,
+        half: 0.034,
         veins: 9.0,
         gloss: 0.42,
         ..Leaf::default()
@@ -78,11 +78,11 @@ pub fn spray(seed: u32) -> Canvas {
         c.twig(p, stem(t), stem(t + 1.0 / 12.0), 0.009 * (1.1 - t), 0.009 * (1.0 - t), TWIG);
     }
     // Lower twigs first, so the tip lies on top.
-    for i in 0..11 {
-        let t = 0.06 + 0.88 * i as f32 / 10.0;
+    for i in 0..9 {
+        let t = 0.05 + 0.89 * i as f32 / 8.0;
         let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-        let len = mix(0.38, 0.22, t) * rng.range(0.85, 1.1);
-        let a = side * mix(1.2, 0.6, t) + rng.signed() * 0.12;
+        let len = mix(0.42, 0.24, t) * rng.range(0.85, 1.1);
+        let a = side * mix(1.25, 0.6, t) + rng.signed() * 0.12;
         sprig(&mut c, p, &mut rng, stem(t), a, len, if t < 0.6 { 5 } else { 4 }, leaf);
     }
     sprig(&mut c, p, &mut rng, stem(1.0), 0.05, 0.20, 3, leaf);
@@ -175,6 +175,40 @@ fn feather(
             c.leaf(p, &l);
         }
     }
+}
+
+/// Thicket: long narrow leaves along whippy twigs.
+pub fn spray_narrow(seed: u32) -> Canvas {
+    let mut c = Canvas::new();
+    let mut rng = Rng::new(seed, 0);
+    let p = Paper::full(1.0);
+    let stem = |t: f32| Vec2::new(0.5 + 0.06 * (t * 3.6).sin(), 0.01 + t * 0.74);
+    for i in 0..12 {
+        let t = i as f32 / 12.0;
+        c.twig(p, stem(t), stem(t + 1.0 / 12.0), 0.007 * (1.1 - t), 0.007 * (1.0 - t), TWIG);
+    }
+    for i in 0..34 {
+        let t = 0.05 + 0.95 * (i as f32 + rng.f() * 0.6) / 34.0;
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+        c.leaf(p, &Leaf {
+            base: stem(t),
+            angle: side * mix(1.25, 0.35, t) + rng.signed() * 0.3,
+            len: mix(0.36, 0.22, t) * rng.range(0.75, 1.1),
+            half: 0.0155 * rng.range(0.85, 1.15),
+            curve: side * rng.range(0.02, 0.24),
+            shape: Shape::Lance,
+            color: vary(Vec3::new(0.080, 0.130, 0.026), &mut rng, 0.24) * mix(0.8, 1.2, t),
+            veins: 0.0,
+            tilt: Vec2::new(rng.signed(), rng.signed()) * 0.45,
+            fold: 0.35,
+            gloss: 0.48,
+            thick: 0.32,
+            age: (rng.f() * 1.5 - 0.9).max(0.0),
+            seed: rng.u32() >> 8,
+            ..Leaf::default()
+        });
+    }
+    c
 }
 
 const LACE: Vec3 = Vec3::new(0.085, 0.145, 0.026);

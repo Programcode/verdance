@@ -89,6 +89,18 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
         ),
         (
             Species {
+                max_slope: 1.0,
+                moisture: [0.2, 1.0],
+                density: 260.0,
+                clumping: 0.6,
+                patch: 22.0,
+                ..base("thicket", Kind::Shrub)
+            },
+            thicket,
+            4,
+        ),
+        (
+            Species {
                 density: 0.0,
                 ..base("hanging vine", Kind::Vine)
             },
@@ -252,7 +264,7 @@ fn full_frond(
             let lean = mix(0.12, 0.85, t * t) + rng.signed() * 0.06;
             let dir = (across + d * lean + up * rng.range(-0.02, 0.22)).normalize();
             let col = rng.below(2) as f32 * 0.25 + if sword { 0.5 } else { 0.0 };
-            let wide = if sword { len * 0.021 } else { reach * 0.135 + 0.01 };
+            let wide = if sword { len * 0.0155 } else { reach * 0.135 + 0.01 };
             let segs = if sword { 1 } else { 2 };
             let q = arch(p, dir, reach, 0.55 + 0.3 * rng.f(), segs);
             let tone = tint * rng.range(0.88, 1.12) * mix(0.8, 1.15, t);
@@ -328,7 +340,7 @@ fn sword_fern(seed: u32) -> Built {
             match lod {
                 0 => {
                     let spine = arch(base, d, len, droop, 6);
-                    full_frond(&mut b, &mut rng, &spine, 17, len * 0.17, true, tint, 0.05, phase);
+                    full_frond(&mut b, &mut rng, &spine, 21, len * 0.165, true, tint, 0.05, phase);
                 }
                 1 => {
                     let spine = arch(base, d, len, droop, 5);
@@ -438,9 +450,9 @@ fn tree_fern(seed: u32) -> Built {
 fn elephant_leaf(seed: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let paddle = seed % 2 == 1;
-    let n = if paddle { 8 + rng.below(4) } else { 7 + rng.below(4) };
-    let size = if paddle { rng.range(1.0, 1.6) } else { rng.range(0.5, 0.95) };
-    let plan: Vec<_> = rosette(&mut rng, n, 1.4, if paddle { 0.75 } else { 0.5 })
+    let n = if paddle { 9 + rng.below(4) } else { 9 + rng.below(5) };
+    let size = if paddle { rng.range(1.2, 1.9) } else { rng.range(0.55, 0.95) };
+    let plan: Vec<_> = rosette(&mut rng, n, 1.45, if paddle { 0.95 } else { 0.80 })
         .into_iter()
         .map(|(d, t)| {
             let k = rng.range(0.65, 1.1) * mix(0.75, 1.0, t);
@@ -453,7 +465,7 @@ fn elephant_leaf(seed: u32) -> Built {
         let (rows, cols) = [(7, 4), (3, 2), (1, 1)][lod];
         for &(d, k, t, tone, phase, twist) in &plan {
             let tint = Vec3::splat(tone).lerp(Vec3::new(1.35, 1.25, 1.0), (1.0 - t) * 0.4);
-            let stalk = size * k * if paddle { 0.55 } else { 1.5 };
+            let stalk = size * k * if paddle { 0.55 } else { 1.7 };
             let path = arch(d.with_y(0.0) * 0.05 - Vec3::Y * 0.03, d, stalk, 0.45, [4, 2, 1][lod]);
             let end = *path.last().unwrap();
             let knots: Vec<Knot> = (path.iter().enumerate())
@@ -497,6 +509,64 @@ fn elephant_leaf(seed: u32) -> Built {
         b.occlude(0.22, 0.45, true);
         lods.push((b, [10.0, 30.0, 80.0][lod]));
     }
+    Built { lods, attach: Vec::new() }
+}
+
+/// Whippy stems from one root, leafy from the knee up.
+fn thicket(seed: u32) -> Built {
+    let mut rng = Rng::new(seed, 1);
+    let height = rng.range(1.6, 3.9);
+    let count = 6 + rng.below(4);
+    let stems: Vec<_> = rosette(&mut rng, count, 1.45, 0.85)
+        .into_iter()
+        .map(|(d, t)| {
+            let len = height * rng.range(0.8, 1.1) * mix(1.05, 0.75, t);
+            (arch(d.with_y(0.0) * 0.12 - Vec3::Y * 0.1, d, len, rng.range(0.3, 0.95), 7), len, rng.f())
+        })
+        .collect();
+    let lods = (0..3usize)
+        .map(|lod| {
+            let mut b = Builder::default();
+            let mut rng = Rng::new(seed, 2);
+            for (i, (path, len, phase)) in stems.iter().enumerate() {
+                let sway = |t: f32| 0.35 * t * t;
+                let knots: Vec<Knot> = (path.iter().enumerate().step_by([1, 2, 7][lod]))
+                    .map(|(k, &p)| {
+                        let t = k as f32 / 7.0;
+                        Knot { p, r: len * mix(0.0085, 0.002, t), sway: sway(t) }
+                    })
+                    .collect();
+                if lod < 2 || i % 2 == 0 {
+                    b.tube(&knots, [5, 3, 3][lod], layer::BARK_SMOOTH, 1.0, *phase, |v| {
+                        v.moss = 0.6 * smooth(0.8, 0.0, v.p.y);
+                    });
+                }
+                for _ in 0..[26, 9, 3][lod] {
+                    let t = mix(0.22, 1.0, rng.f().powf(0.7));
+                    let x = (t * 7.0).min(6.999);
+                    let k = x as usize;
+                    let at = path[k].lerp(path[k + 1], x - k as f32);
+                    let along = (path[k + 1] - path[k]).normalize();
+                    let d = (along * 0.55 + around(rng.angle()) * 0.9 + rng.dir() * 0.35).normalize();
+                    let s = height.sqrt() * rng.range(0.26, 0.42) * [1.0, 1.5, 2.4][lod];
+                    let across = turn(d.cross(Vec3::Y).normalize_or(Vec3::X), d, rng.signed() * 0.9);
+                    let spine = arch(at, d, s, 0.7, [2, 1, 1][lod]);
+                    let ph = rng.f();
+                    let tint = Vec3::splat(rng.range(0.8, 1.15)).lerp(Vec3::new(1.4, 1.35, 1.0), t * t * 0.5);
+                    b.ribbon(&spine, across, |_| s * 0.5, 0.0, FULL, 1, |v, k, _| {
+                        v.layer = layer::SPRAY_NARROW;
+                        v.n = (v.n * 0.6 + d * 0.4 + Vec3::Y * 0.5).normalize();
+                        v.tint = tint;
+                        v.sway = sway(t) + 0.15 * k;
+                        v.flutter = 0.3 + 0.6 * k;
+                        v.phase = ph;
+                    });
+                }
+            }
+            b.occlude(0.35, 0.35, true);
+            (b, [11.0, 34.0, 95.0][lod])
+        })
+        .collect();
     Built { lods, attach: Vec::new() }
 }
 
@@ -588,7 +658,6 @@ fn moss_clump(seed: u32) -> Built {
                         uv: glam::Vec2::new(p.x, p.z) / 0.8,
                         ao: mix(1.0, 0.45, t.powi(3)),
                         layer: layer::MOSS,
-                        moss: 1.0,
                         ..V::default()
                     });
                 }
@@ -922,8 +991,8 @@ fn ember_crown(seed: u32) -> Built {
                 let rows = [16, 7, 3][lod];
                 let at = |t: f32| {
                     let c = smooth(0.45, 1.0, t);
-                    out * (0.06 + 0.10 * t + 0.34 * (c * 2.6).sin().max(0.0) * c.sqrt()) * h
-                        + Vec3::Y * h * (t.min(0.72) + 0.12 * (c * 3.1).sin() - 0.16 * c * c)
+                    out * (0.05 + 0.12 * t + 0.30 * c * c.sqrt()) * h
+                        + Vec3::Y * h * (0.92 * t - 0.62 * c * c * c + 0.05 * (c * 3.1).sin())
                 };
                 let path: Vec<Knot> = (0..=rows)
                     .map(|i| {
@@ -934,7 +1003,7 @@ fn ember_crown(seed: u32) -> Built {
                 b.tube(&path, [6, 4, 3][lod], layer::BARK_SMOOTH, 0.5, 0.2, |v| v.tint = Vec3::new(0.55, 0.16, 0.10));
                 for i in 0..4 {
                     let t = [1.0, 0.86, 0.74, 0.62][i];
-                    let r = h * rng.range(0.040, 0.056) * (1.0 - 0.09 * i as f32);
+                    let r = h.min(1.7) * rng.range(0.028, 0.044) * (1.0 - 0.09 * i as f32);
                     let drop = h * rng.range(0.05, 0.10);
                     let phase = rng.f();
                     if lod == 2 && i % 2 == 1 {

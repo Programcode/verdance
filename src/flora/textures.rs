@@ -30,7 +30,8 @@ pub fn build(seed: u32) -> Textures {
                 layer::BROAD => leaves::broad(s),
                 layer::GRASS => leaves::grass(s),
                 layer::VINE => leaves::vine(s),
-                _ => leaves::accent(s),
+                layer::ACCENT => leaves::accent(s),
+                _ => leaves::spray_narrow(s),
             };
             pack(&canvas, solid)
         })

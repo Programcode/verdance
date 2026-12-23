@@ -179,7 +179,7 @@ impl Tree {
             let n = &self.nodes[i];
             let before = self.nodes[n.parent].p;
             let along = (n.p - before).normalize_or(Vec3::Y);
-            let at = before.lerp(n.p, rng.f());
+            let at = before.lerp(n.p, rng.f()) + rng.in_sphere() * Vec3::new(0.55, 0.3, 0.55) * size;
             let cloud = self.nearest(at);
             let out = (at - cloud.c) / Vec3::new(cloud.r, cloud.h, cloud.r);
             let away = (at - self.center).normalize_or(Vec3::Y);
@@ -378,8 +378,8 @@ pub fn finroot(seed: u32) -> Built {
         }
     }
     let start: Vec<Vec3> = (0..4).map(|i| trunk.axis(base - 3.0 + i as f32)).collect();
-    let mut nodes = grow(&start, &clouds, 0.95, 62, &mut rng);
-    thicken(&mut nodes, 0.022, 2.25);
+    let mut nodes = grow(&start, &clouds, 0.78, 105, &mut rng);
+    thicken(&mut nodes, 0.018, 2.3);
     let own = nodes[1].r;
     let fit = trunk.radius(base) * 0.99 / own;
     for n in &mut nodes {
@@ -396,9 +396,9 @@ pub fn finroot(seed: u32) -> Built {
         match lod {
             0 => {
                 trunk.mesh(&mut b, 6, 30, 1.0);
-                tree.wood(&mut b, 0.028, 1, 14, layer::BARK, 0.9);
+                tree.wood(&mut b, 0.030, 2, 14, layer::BARK, 0.9);
                 surface_roots(&mut b, &trunk, seed);
-                tree.leaves(&mut b, &mut rng, 9200, 1.12, layer::SPRAY, 1, 0.55);
+                tree.leaves(&mut b, &mut rng, 8800, 1.15, layer::SPRAY, 1, 0.55);
                 dress(&mut b, &trunk, &tree, seed, 1);
             }
             1 => {

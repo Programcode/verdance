@@ -32,7 +32,8 @@ pub struct Vertex {
     /// `Float32x3`
     pub pos: [f32; 3],
     /// `Snorm8x4`. xyz: shading normal, for tree leaves bent towards the outside of the crown.
-    /// w: 0..1 how much moss covers the surface (blend towards `layer::MOSS`).
+    /// w: 0..1 how much moss covers the surface (blend towards `layer::MOSS`,
+    /// sampled at `uv * layer::MOSS_SCALE`).
     pub normal: [i8; 4],
     /// `Float32x2`. Bark, moss and rock layers repeat; leaf layers stay inside 0..1.
     pub uv: [f32; 2],
@@ -99,6 +100,8 @@ pub enum Kind {
     TreeFern,
     Fern,
     Broadleaf,
+    /// Man-high thicket.
+    Shrub,
     /// Origin at the attach point, hanging down along -y.
     Vine,
     Moss,
@@ -161,7 +164,10 @@ pub mod layer {
     pub const GRASS: u32 = 13;
     pub const VINE: u32 = 14;
     pub const ACCENT: u32 = 15;
-    pub const COUNT: u32 = 16;
+    pub const SPRAY_NARROW: u32 = 16;
+    pub const COUNT: u32 = 17;
+    /// Where moss covers another surface, sample `MOSS` at uv times this.
+    pub const MOSS_SCALE: f32 = 2.6;
     /// Layers below this repeat and are opaque.
     pub const FIRST_LEAF: u32 = 6;
 }

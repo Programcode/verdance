@@ -302,8 +302,9 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
             let mut alb = sample(&f.textures.albedo, t.layer, uv, t.mip, true).truncate();
             let mut det = sample(&f.textures.detail, t.layer, uv, t.mip, false);
             if nm.w > 0.01 && t.layer < layer::FIRST_LEAF {
-                let m = sample(&f.textures.albedo, layer::MOSS, uv, t.mip, true).truncate();
-                let md = sample(&f.textures.detail, layer::MOSS, uv, t.mip, false);
+                let (uv, mip) = (uv * layer::MOSS_SCALE, t.mip + layer::MOSS_SCALE.log2());
+                let m = sample(&f.textures.albedo, layer::MOSS, uv, mip, true).truncate();
+                let md = sample(&f.textures.detail, layer::MOSS, uv, mip, false);
                 let k = ((nm.w * 1.6 - 0.3) + (md.z - 0.5) * 0.8).clamp(0.0, 1.0);
                 alb = alb.lerp(m, k);
                 det = det.lerp(md, k);
@@ -337,7 +338,7 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
             dist = (p - origin).length();
         }
         let fog = 1.0 - (-dist * view.haze).exp();
-        let warm = background(dir.with_y(dir.y.max(0.03)).normalize()) * 0.9;
+        let warm = Vec3::new(0.50, 0.50, 0.38) + Vec3::new(1.0, 0.8, 0.45) * dir.dot(sun).max(0.0).powi(3) * 0.7;
         color.lerp(warm, fog)
     };
     (0..w * h)
@@ -498,6 +499,26 @@ fn draw(f: &Flora, out: &str, args: &[String]) {
                 sp.variants.iter().map(|v| v.lods[0].mesh).collect()
             };
             let (w, h) = (1920 / list.len(), 800);
+            // Levels of detail should cover the same share of the picture in the same colour.
+            for &m in &list {
+                let it = [Item { mesh: m, at: Mat4::IDENTITY }];
+                let s = mesh_size(f, m);
+                let mut line = String::new();
+                for (eye, up) in [(Vec3::new(9.0, 0.5, 4.0), 0.5), (Vec3::new(1.0, 9.0, 0.0), 0.5), (Vec3::new(0.5, -9.0, 0.0), 0.5)] {
+                    let target = Vec3::Y * s * up;
+                    let view = View { eye: target + eye.normalize() * 100.0, target, fov: -s * 0.75, haze: 0.0 };
+                    let look = render(f, &it, &View { eye: view.eye, target, ..view }, 240, 240, false);
+                    let (mut n, mut c) = (0.0, Vec3::ZERO);
+                    for p in look {
+                        if p.y > p.z * 1.05 || p.x > p.z * 1.05 {
+                            n += 1.0;
+                            c += p;
+                        }
+                    }
+                    line += &format!("  {:.3} rgb {:.3}", n / 57600.0, c / n);
+                }
+                println!("   side, top, below:{line}");
+            }
             let mut s = Sheet::new(w * list.len(), h);
             for (i, &m) in list.iter().enumerate() {
                 s.put(i * w, 0, w, &frame(f, m, 0.6, 0.12, w, h));
@@ -524,9 +545,9 @@ fn draw(f: &Flora, out: &str, args: &[String]) {
             let tris: u32 = items.iter().map(|i| f.meshes[i.mesh].triangles()).sum();
             println!("{} plants, {} triangles", items.len(), tris);
             let view = if mode == "up" {
-                View { eye: Vec3::new(1.0, 1.7, 0.0), target: Vec3::new(8.0, 12.0, 4.0), fov: 75.0, haze: 0.006 }
+                View { eye: Vec3::new(1.0, 1.7, 0.0), target: Vec3::new(8.0, 12.0, 4.0), fov: 75.0, haze: 0.003 }
             } else {
-                View { eye: Vec3::new(0.0, 1.8, 0.0), target: Vec3::new(20.0, 4.2, 6.0), fov: 62.0, haze: 0.010 }
+                View { eye: Vec3::new(0.0, 1.8, 0.0), target: Vec3::new(20.0, 4.2, 6.0), fov: 62.0, haze: 0.0055 }
             };
             let (w, h) = (1600, 900);
             let mut s = Sheet::new(w, h);
@@ -551,6 +572,7 @@ fn grove(f: &Flora) -> Vec<Item> {
             Kind::Midstorey | Kind::TreeFern => 60.0,
             Kind::Grass | Kind::Moss => 14.0,
             Kind::Fern | Kind::Broadleaf => 26.0,
+            Kind::Shrub => 34.0,
             _ => 40.0,
         };
         let area = (2.0 * reach).powi(2) / 10_000.0;

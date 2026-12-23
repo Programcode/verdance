@@ -82,6 +82,12 @@ impl Paper {
     }
 }
 
+/// Quarter circle: 0 at 0, 1 at 1, starting steeply.
+fn round_off(x: f32) -> f32 {
+    let y = 1.0 - x.clamp(0.0, 1.0);
+    (1.0 - y * y).sqrt()
+}
+
 /// Where the stalk meets a heart-shaped leaf, as a share of its length.
 pub const HEART_STALK: f32 = 0.2;
 
@@ -110,10 +116,10 @@ impl Shape {
             Shape::Oval => (4.0 * t * (1.0 - t)).max(0.0).powf(0.55),
             Shape::Lance => smooth(-0.02, 0.22, t).powf(0.8) * (1.0 - t.powf(3.0)).max(0.0).powf(0.8),
             Shape::Heart => {
-                let a = (1.0 - ((t - 0.30) / 0.30).powi(2)).max(0.0).powf(0.42);
-                let x = (t - 0.30).max(0.0) / 0.70;
-                let b = (1.0 - x * x).max(0.0).powf(1.25) * (1.0 - 0.25 * x);
-                if t < 0.30 { a } else { b.max(0.05 * (1.0 - t).sqrt()) }
+                let lobe = 0.52 + 0.40 * round_off(t / HEART_STALK) + 0.08 * smooth(0.16, 0.36, t);
+                let x = (t - 0.34).max(0.0) / 0.66;
+                let body = (1.0 - x * x).max(0.0).powf(1.25) * (1.0 - 0.25 * x);
+                if t < 0.34 { lobe } else { body.max(0.05 * (1.0 - t).sqrt()) }
             }
         }
     }
@@ -222,7 +228,7 @@ impl Canvas {
             }
             if matches!(l.shape, Shape::Heart) && t < HEART_STALK {
                 // The stalk joins in the notch between two lobes.
-                gap = gap.min(y.abs() - l.half * 0.55 * (1.0 - t / HEART_STALK).max(0.0).powf(1.4));
+                gap = gap.min(y.abs() - l.half * 0.52 * (1.0 - round_off(t / HEART_STALK)));
             }
             // Contact shadow on whatever lies below.
             if gap < 0.0 && gap > -soft {
@@ -262,7 +268,7 @@ impl Canvas {
                 let spot = smooth(0.55, 0.75, n3(x * 34.0, y * 34.0, 11) + l.age * 0.3);
                 c = c.lerp(Vec3::new(0.10, 0.055, 0.02), spot * l.age.min(1.0) * 0.8);
             }
-            let h = l.half * (0.05 * puff * (1.0 - side * 0.5) - 0.05 * rib - 0.012 * vein);
+            let h = l.half * (0.032 * puff * (1.0 - side * 0.5) - 0.05 * rib - 0.012 * vein);
             let curl = l.fold * s.signum() * (0.35 + 0.65 * side);
             let slope = across * curl * (1.0 - rib) + l.tilt + across * 0.05 * cells;
             let rough = (l.gloss + 0.07 * cells + 0.12 * vein).clamp(0.2, 1.0);
