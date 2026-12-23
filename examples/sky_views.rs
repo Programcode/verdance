@@ -1,11 +1,13 @@
 //! Draws the air from set places and sun heights, to compare changes to the sky.
-//! cargo run --profile fast --example sky_views -- OUT [NAME...] [--sun DEGREES] [--haze DENSITY,DEPTH]
+//! cargo run --profile fast --example sky_views -- OUT [NAME...] [--sun HEIGHT] [--turn DEGREES] [--haze DENSITY,DEPTH]
 //!
-//! Names are the views below or shots of the trip. `--sun` moves the sun of the trip shots.
+//! Names are the views below or shots of the trip. `--sun` and `--turn` move the sun of the trip shots.
 
 use std::sync::Arc;
 
 use glam::DQuat;
+use verdance::capture::{Readback, settle};
+use verdance::clouds::Quality;
 use verdance::gpu::Gpu;
 use verdance::planet::{PLANET_RADIUS, Planet, east_north_up};
 use verdance::renderer::Renderer;
@@ -35,11 +37,12 @@ const VIEWS: [(&str, f64, f64, f64, f64, f64); 16] = [
 fn main() {
     let mut out = None;
     let mut names: Vec<String> = Vec::new();
-    let (mut sun_height, mut haze) = (None, None);
+    let (mut sun_height, mut turn, mut haze) = (None, 0.0, None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--sun" => sun_height = Some(args.next().unwrap().parse::<f64>().unwrap()),
+            "--turn" => turn = args.next().unwrap().parse::<f64>().unwrap(),
             "--haze" => {
                 let v: Vec<f32> = args.next().unwrap().split(',').map(|v| v.parse().unwrap()).collect();
                 haze = Some((v[0], v[1]));
@@ -58,6 +61,8 @@ fn main() {
     let planet = Arc::new(Planet::new(1));
     let size = (960, 540);
     let mut renderer = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.clouds.set_quality(&gpu, &renderer.targets, Quality::Still);
+    let target = Readback::new(&gpu, size);
     if let Some((density, depth)) = haze {
         renderer.globals.haze.density = density;
         renderer.globals.haze.depth = depth;
@@ -71,13 +76,14 @@ fn main() {
                     let up = planet.site().landing;
                     let sun = view.sun_dir.as_dvec3();
                     let (sin, cos) = f64::to_radians(height).sin_cos();
-                    view.sun_dir = (sun.reject_from(up).normalize() * cos + up * sin).as_vec3();
+                    let flat = DQuat::from_axis_angle(up, f64::to_radians(turn)) * sun.reject_from(up).normalize();
+                    view.sun_dir = (flat * cos + up * sin).as_vec3();
                 }
                 view
             }
         };
-        while !renderer.stream(&gpu, &view) {}
-        verdance::capture::render_image(&gpu, &mut renderer, &view, size).save(out.join(format!("{name}.png"))).unwrap();
+        settle(&gpu, &mut renderer, &view);
+        target.draw(&gpu, &mut renderer, &view).save(out.join(format!("{name}.png"))).unwrap();
         println!("{name}");
     }
 }

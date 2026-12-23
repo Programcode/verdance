@@ -238,7 +238,7 @@ pub fn run(args: &[String]) {
 }
 
 /// Wait until nothing is left to load.
-fn settle(gpu: &Gpu, renderer: &mut Renderer, view: &View) -> bool {
+pub fn settle(gpu: &Gpu, renderer: &mut Renderer, view: &View) -> bool {
     let start = Instant::now();
     while !renderer.stream(gpu, view) {
         gpu.device.poll(wgpu::PollType::Poll).ok();
@@ -284,7 +284,7 @@ fn watch_camera(trip: &Trip) -> CameraReport {
 }
 
 /// A texture to draw into and the buffer that brings it back.
-struct Readback {
+pub struct Readback {
     size: (u32, u32),
     stride: u32,
     texture: wgpu::Texture,
@@ -292,7 +292,7 @@ struct Readback {
 }
 
 impl Readback {
-    fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+    pub fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
         let stride = (size.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("capture"),
@@ -314,7 +314,7 @@ impl Readback {
         Self { size, stride, texture, buffer }
     }
 
-    fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View) -> RgbaImage {
+    pub fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View) -> RgbaImage {
         renderer.render(gpu, view, &self.texture.create_view(&Default::default()));
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(

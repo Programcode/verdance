@@ -43,7 +43,14 @@ fn star_layer(dir: vec3f, cells: f32, seed: f32, pixel: f32) -> vec3f {
     return tint * brightness * twinkle * spot * step(warm.z, 0.6);
 }
 
-fn stars(dir: vec3f) -> vec3f {
+// The ground stands still in world space, so stars turn over it along with the sun.
+fn star_frame(dir: vec3f) -> vec3f {
+    let turn = normalize(frame.sun_dir.xz + vec2f(1e-6, 0.0));
+    return vec3f(dot(dir.xz, turn), dir.y, dir.z * turn.x - dir.x * turn.y);
+}
+
+fn stars(world: vec3f) -> vec3f {
+    let dir = star_frame(world);
     let pixel = 2.0 / (frame.size.y * 2.0);
     var light = star_layer(dir, 48.0, 0.0, pixel) + star_layer(dir, 130.0, 7.0, pixel) * 0.35;
     // The galaxy edge-on.
