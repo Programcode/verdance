@@ -10,7 +10,7 @@ A rough planet draws from orbit to the ground. Expect stand-in art, missing piec
 
 ## Reporting problems
 
-For a bug, include the build or commit, what you did, and what you expected to happen. For terrain or rendering issues, include a location and screenshot if you can share them publicly.
+[Open an issue](https://github.com/Programcode/verdance/issues/new/choose) and fill in the short form. For terrain or rendering, add the location and a screenshot if you can share it publicly. A maintainer adds the `engine` label once a report is ready to be worked on.
 
 ## Running it
 
