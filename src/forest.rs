@@ -112,6 +112,8 @@ pub struct Stats {
     pub impostors_drawn: u32,
     pub triangles: u64,
     pub triangles_by_kind: Vec<(String, [u64; LODS])>,
+    /// Triangles in each shadow map the last time it was drawn.
+    pub shadow_triangles: Vec<u64>,
     pub megabytes: f64,
 }
 
@@ -415,9 +417,9 @@ impl Forest {
         }
     }
 
-    /// Read back what the last frame drew. Waits for the GPU.
-    pub fn stats(&self, gpu: &Gpu) -> Stats {
-        let size = self.bins as u64 * 8;
+    /// How many plants landed in each bin of a view. Waits for the GPU.
+    fn counts(&self, gpu: &Gpu, view: &Viewpoint) -> Vec<u32> {
+        let size = self.bins as u64 * 4;
         let copy = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("forest stats"),
             size,
@@ -425,23 +427,33 @@ impl Forest {
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.main.visible, 0, &copy, 0, size);
+        encoder.copy_buffer_to_buffer(&view.visible, size, &copy, 0, size);
         gpu.queue.submit([encoder.finish()]);
         copy.map_async(wgpu::MapMode::Read, .., |r| r.expect("could not read forest stats"));
         gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let data = copy.get_mapped_range(..).unwrap();
-        let values: &[u32] = bytemuck::cast_slice(&data);
-        let counts = &values[self.bins as usize..];
+        bytemuck::cast_slice(&data).to_vec()
+    }
+
+    /// Triangles in one plant of a bin.
+    fn bin_triangles(&self, bin: usize) -> u64 {
+        if bin == 0 { 2 } else { (self.args[bin * 2].index_count + self.args[bin * 2 + 1].index_count) as u64 / 3 }
+    }
+
+    /// Read back what the last frame drew. Waits for the GPU.
+    pub fn stats(&self, gpu: &Gpu) -> Stats {
+        let counts = self.counts(gpu, &self.main);
+        let total = |counts: Vec<u32>| counts.iter().enumerate().map(|(i, n)| *n as u64 * self.bin_triangles(i)).sum();
+        let shadow_triangles = self.shadows.iter().map(|v| total(self.counts(gpu, v))).collect();
         let (plants_loaded, cells_loaded) = self.stream.loaded();
-        let mut out = Stats { plants_loaded, cells_loaded, impostors_drawn: counts[0], ..Default::default() };
+        let mut out = Stats { plants_loaded, cells_loaded, impostors_drawn: counts[0], shadow_triangles, ..Default::default() };
         out.triangles = counts[0] as u64 * 2;
         let mut bin = 1;
         for s in &self.flora.species {
             let mut by_lod = [0; LODS];
             for _ in &s.variants {
                 for sum in &mut by_lod {
-                    let mesh = self.args[bin * 2].index_count + self.args[bin * 2 + 1].index_count;
-                    *sum += counts[bin] as u64 * mesh as u64 / 3;
+                    *sum += counts[bin] as u64 * self.bin_triangles(bin);
                     out.plants_drawn += counts[bin];
                     bin += 1;
                 }
@@ -449,8 +461,9 @@ impl Forest {
             out.triangles += by_lod.iter().sum::<u64>();
             out.triangles_by_kind.push((s.name.to_string(), by_lod));
         }
-        let buffers = [&self.stream.plants, &self.stream.cell_buffer, &self.vertices, &self.indices, &self.main.visible, &self.main.chunks];
-        let bytes = self.texture_bytes + buffers.iter().map(|b| b.size()).sum::<u64>();
+        let buffers = [&self.stream.plants, &self.stream.cell_buffer, &self.vertices, &self.indices, ];
+        let views = self.shadows.iter().chain([&self.main]).map(|v| v.visible.size() + v.chunks.size()).sum::<u64>();
+        let bytes = self.texture_bytes + views + buffers.iter().map(|b| b.size()).sum::<u64>();
         out.megabytes = bytes as f64 / 1e6;
         out
     }

@@ -101,12 +101,13 @@ fn main() {
         image.save(out.join(format!("{name}.png"))).unwrap();
         let stats = renderer.forest.stats(&gpu);
         println!(
-            "{name}: loaded in {loaded:.1?}, drawn in {:.1?}. {} plants loaded, {} drawn, {} impostors, {:.2} M triangles, {:.0} MB",
+            "{name}: loaded in {loaded:.1?}, drawn in {:.1?}. {} plants loaded, {} drawn, {} impostors, {:.2} M triangles, shadows {:.2?} M, {:.0} MB",
             start.elapsed() - loaded,
             stats.plants_loaded,
             stats.plants_drawn,
             stats.impostors_drawn,
             stats.triangles as f64 / 1e6,
+            stats.shadow_triangles.iter().map(|t| *t as f64 / 1e6).collect::<Vec<_>>(),
             stats.megabytes,
         );
         all.push((name, stats));

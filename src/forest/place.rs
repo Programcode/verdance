@@ -535,7 +535,15 @@ impl Placement {
         let emergent = rng.unit() < 0.07;
         let mix = (grove * 1.9 - 0.45 + rng.unit() * 0.6).clamp(0.0, 0.999);
         let copper = patches(dir, 170.0, 16) + rng.range(-0.1, 0.1) > 0.74;
-        let pick = if emergent { 2 } else if copper { 3 } else { [1, 0, 4][(mix * 3.0) as usize] };
+        // Split and half-dead crowns break up the roof.
+        let broken = rng.unit();
+        let pick = match () {
+            _ if broken < 0.05 => 6,
+            _ if broken < 0.2 => 5,
+            _ if emergent => 2,
+            _ if copper => 3,
+            _ => [1, 0, 4][(mix * 3.0) as usize],
+        };
         let shape = shapes[pick % shapes.len()];
         let p = &self.plants[shape];
         if slope > p.max_slope {
