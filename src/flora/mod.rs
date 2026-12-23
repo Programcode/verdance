@@ -1,0 +1,223 @@
+//! Procedural plants. Everything is built from a seed at startup, on the CPU, with no downloads.
+//!
+//! `Flora::build` returns one shared vertex and index buffer, two texture arrays and a species
+//! list. This module knows nothing about wgpu or about where plants stand.
+//!
+//! Conventions
+//! - Metres, y up, origin where the plant meets the ground (vines: where they are attached). Trunks and roots continue below y = 0
+//!   so plants can stand on slopes. Front faces are counter-clockwise.
+//! - A mesh has a `solid` index range (bark, rock: opaque, back faces may be culled) and a `cutout`
+//!   range (leaves: alpha test at 0.5, two-sided).
+//! - Texture layer = `Vertex::wind[3]`. Both arrays use the same layer numbers.
+//! - There is no tangent. Build the tangent frame from the screen derivatives of position and uv.
+
+mod ground;
+mod leaves;
+mod mesh;
+mod paint;
+mod plants;
+mod textures;
+mod tree;
+mod util;
+
+use bytemuck::{Pod, Zeroable};
+use plants::species;
+use rayon::prelude::*;
+use std::ops::Range;
+
+/// 32 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct Vertex {
+    /// `Float32x3`
+    pub pos: [f32; 3],
+    /// `Snorm8x4`. xyz: shading normal, for tree leaves bent towards the outside of the crown.
+    /// w: 0..1 how much moss covers the surface (blend towards `layer::MOSS`,
+    /// sampled at `uv * layer::MOSS_SCALE`).
+    pub normal: [i8; 4],
+    /// `Float32x2`. Bark, moss and rock layers repeat; leaf layers stay inside 0..1.
+    pub uv: [f32; 2],
+    /// `Unorm8x4`. rgb: linear tint, multiply albedo by `rgb * 2`. a: how much sky the point sees.
+    pub color: [u8; 4],
+    /// `Uint8x4`. x: branch sway 0..255, y: leaf flutter 0..255, z: phase, w: texture layer.
+    /// Trunk bend is not stored: it follows from `pos.y / Variant::height`.
+    pub wind: [u8; 4],
+}
+
+/// RGBA8 texture array with full mip chains: `layers[layer][mip]`, `size >> mip` pixels square.
+#[derive(Default)]
+pub struct TextureArray {
+    pub size: u32,
+    pub layers: Vec<Vec<Vec<u8>>>,
+}
+
+#[derive(Default)]
+pub struct Textures {
+    /// `Rgba8UnormSrgb`. rgb albedo, a coverage. Mips keep the coverage of the top level at 0.5.
+    pub albedo: TextureArray,
+    /// `Rgba8Unorm`. rg: tangent normal xy (0.5 = flat), b: roughness, a: thickness, where 0 lets
+    /// all light through the leaf and 1 none. Solid layers have a = 1.
+    pub detail: TextureArray,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub base_vertex: i32,
+    /// Ranges into `Flora::indices`. Either may be empty.
+    pub solid: Range<u32>,
+    pub cutout: Range<u32>,
+}
+
+impl Mesh {
+    pub fn triangles(&self) -> u32 {
+        (self.solid.len() + self.cutout.len()) as u32 / 3
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Lod {
+    /// Index into `Flora::meshes`.
+    pub mesh: usize,
+    /// Suggested distance in metres at which to switch to the next step, for scale 1.
+    pub until: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Variant {
+    /// Most detailed first, at least three.
+    pub lods: Vec<Lod>,
+    /// Under the big limbs, where vines and roots can hang. Empty for most plants.
+    pub attach: Vec<[f32; 3]>,
+    pub height: f32,
+    /// Horizontal extent from the origin.
+    pub radius: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Canopy,
+    Midstorey,
+    TreeFern,
+    Fern,
+    Broadleaf,
+    /// Man-high thicket.
+    Shrub,
+    /// Origin at the attach point, hanging down along -y.
+    Vine,
+    Moss,
+    Grass,
+    Log,
+    Boulder,
+    Accent,
+}
+
+#[derive(Clone, Debug)]
+pub struct Species {
+    pub name: &'static str,
+    pub kind: Kind,
+    pub variants: Vec<Variant>,
+    /// Largest variant at scale 1.
+    pub height: f32,
+    pub radius: f32,
+    /// Solid core for spacing and collision, 0 if you can walk through it.
+    pub trunk_radius: f32,
+    /// Random uniform scale range.
+    pub scale: [f32; 2],
+    /// Steepest ground it accepts, as rise over run.
+    pub max_slope: f32,
+    /// Preferred `Surface::moisture` range.
+    pub moisture: [f32; 2],
+    /// Plants per hectare where `Surface::forest` is 1.
+    pub density: f32,
+    /// 0: evenly spread, 1: only in patches of about `patch` metres.
+    pub clumping: f32,
+    pub patch: f32,
+    /// 0: grows straight up, 1: follows the ground normal.
+    pub align: f32,
+}
+
+#[derive(Default)]
+pub struct Flora {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub meshes: Vec<Mesh>,
+    pub textures: Textures,
+    pub species: Vec<Species>,
+}
+
+
+/// Texture layers. Solid ones repeat.
+pub mod layer {
+    pub const BARK: u32 = 0;
+    pub const BARK_SMOOTH: u32 = 1;
+    pub const BARK_FERN: u32 = 2;
+    pub const MOSS: u32 = 3;
+    pub const ROCK: u32 = 4;
+    pub const WOOD: u32 = 5;
+    pub const SPRAY: u32 = 6;
+    pub const CLUMP: u32 = 7;
+    pub const SPRAY_FINE: u32 = 8;
+    pub const CLUMP_FINE: u32 = 9;
+    pub const FROND: u32 = 10;
+    pub const PINNA: u32 = 11;
+    pub const BROAD: u32 = 12;
+    pub const GRASS: u32 = 13;
+    pub const VINE: u32 = 14;
+    pub const ACCENT: u32 = 15;
+    pub const SPRAY_NARROW: u32 = 16;
+    pub const COUNT: u32 = 17;
+    /// Where moss covers another surface, sample `MOSS` at uv times this.
+    pub const MOSS_SCALE: f32 = 2.6;
+    /// Layers below this repeat and are opaque.
+    pub const FIRST_LEAF: u32 = 6;
+}
+
+/// What a plant builder returns: one mesh per level of detail, most detailed first.
+struct Built {
+    lods: Vec<(mesh::Builder, f32)>,
+    attach: Vec<glam::Vec3>,
+}
+
+type Make = fn(seed: u32) -> Built;
+
+impl Flora {
+    /// Same seed, same plants.
+    pub fn build(seed: u32) -> Flora {
+        let mut flora = Flora::default();
+        let list = species();
+        let jobs: Vec<(usize, u32)> = (list.iter().enumerate())
+            .flat_map(|(i, s)| (0..s.2).map(move |v| (i, v)))
+            .collect();
+        let (textures, built) = rayon::join(
+            || textures::build(seed),
+            || -> Vec<Built> {
+                (jobs.par_iter())
+                    .map(|&(i, v)| list[i].1(seed.wrapping_add(v * 101 + i as u32 * 7919)))
+                    .collect()
+            },
+        );
+        flora.textures = textures;
+        flora.species = list.into_iter().map(|s| s.0).collect();
+        for ((i, _), b) in jobs.into_iter().zip(built) {
+            let (lo, hi) = b.lods[0].0.bounds().unwrap_or_default();
+            let radius = (b.lods[0].0.verts.iter())
+                .fold(0.0f32, |r, v| r.max(v.p.x.hypot(v.p.z)));
+            let mut lods = Vec::new();
+            for (mesh, until) in &b.lods {
+                flora.meshes.push(mesh.finish(&mut flora.vertices, &mut flora.indices));
+                lods.push(Lod { mesh: flora.meshes.len() - 1, until: *until });
+            }
+            let height = if hi.y > 0.5 * -lo.y { hi.y } else { -lo.y };
+            let s = &mut flora.species[i];
+            s.height = s.height.max(height);
+            s.radius = s.radius.max(radius);
+            s.variants.push(Variant {
+                lods,
+                attach: b.attach.iter().map(|p| p.to_array()).collect(),
+                height,
+                radius,
+            });
+        }
+        flora
+    }
+}
