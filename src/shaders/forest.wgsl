@@ -412,7 +412,8 @@ fn fs_far(in: FarOut) -> @location(0) vec4f {
     // Ask above the crown, or a low sun would put every tree in its neighbour's shade.
     let above = in.turn_y * (in.reach * 2.0 * (1.0 - saturate(in.up)) + 6.0) + frame.sun_dir * in.reach;
     let lit = shadow_fast(in.pos + above) * cloud_shadow(in.pos) * smoothstep(0.15, 0.95, deep);
-    return shade(Surface(albedo * in.tint.rgb, n, 0.75, detail.w, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit, in.clip.xy);
+    // A whole crown lets far less light through than one leaf, so it has a sunny and a dark side.
+    return shade(Surface(albedo * in.tint.rgb, n, 0.75, detail.w * 0.35, detail.z, in.tint.a * depth_in_forest(in.up)), in.pos, lit, in.clip.xy);
 }
 
 @fragment

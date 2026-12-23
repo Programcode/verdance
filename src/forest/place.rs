@@ -543,7 +543,8 @@ impl Placement {
         }
         // Trees at the thin edge of a forest and high on slopes stay smaller.
         let vigour = 0.6 + 0.4 * smooth(0.3, 0.9, s.forest) * smooth(p.max_slope, p.max_slope * 0.4, slope);
-        let age = 0.62 + 0.62 * smooth(0.32, 0.66, patches(dir, 240.0, 14));
+        // Old stands next to young ones, with an edge you can see from the air.
+        let age = 0.6 + 0.3 * smooth(0.42, 0.5, patches(dir, 340.0, 14)) + 0.36 * smooth(0.5, 0.57, patches(dir, 150.0, 17));
         let scale = if emergent { rng.range(1.12, 1.4) } else { age * rng.range(0.88, 1.14) } * vigour;
         let lean = Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * 0.035;
         // Sink the base by what the slope drops across the trunk.
@@ -711,9 +712,14 @@ impl Placement {
     fn giant_instance(&self, g: &Giant, open: f32, origin: DVec3) -> Instance {
         let mut rng = Rng(g.hash);
         // A rainforest canopy is a mosaic: neighbours differ a little, stands differ a lot.
-        let warm = (patches(g.dir, 330.0, 21) - 0.5) * 0.65 + (patches(g.dir, 1500.0, 22) - 0.5) * 0.45 + rng.range(-0.12, 0.12);
-        let light = 1.0 + (patches(g.dir, 270.0, 23) - 0.5) * 1.0 + rng.range(-0.14, 0.14);
-        let tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.25, 1.0 - warm * 0.7) * light;
+        let warm = (patches(g.dir, 330.0, 21) - 0.5) * 1.1 + (patches(g.dir, 1500.0, 22) - 0.5) * 0.7 + rng.range(-0.16, 0.16);
+        let light = 1.05 + (patches(g.dir, 270.0, 23) - 0.5) * 1.3 + rng.range(-0.22, 0.22);
+        let mut tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.3, 1.0 - warm * 0.7) * light.max(0.45);
+        // Here and there a crown is in bloom, more of them together in some stands.
+        if rng.unit() < 0.012 + 0.09 * smooth(0.6, 0.72, patches(g.dir, 520.0, 24)) {
+            let deep = rng.unit();
+            tint = Vec3::new(1.95, 1.15 - 0.75 * deep, 0.45 - 0.2 * deep);
+        }
         instance((g.base - origin).as_vec3(), g.up, g.yaw, g.scale, g.shape, open, tint, 1.0, &mut rng)
     }
 
