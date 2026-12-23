@@ -230,22 +230,27 @@ pub fn clump_fine(seed: u32) -> Canvas {
     c
 }
 
-/// Whole fern frond, twice divided. Drawn 0.36 wide for 1 long.
+/// Whole fronds, each 0.36 wide for 1 long. Left: tree fern, twice divided. Right: sword fern.
 pub fn frond(seed: u32) -> Canvas {
     let mut c = Canvas::new();
     let mut rng = Rng::new(seed, 0);
-    let p = Paper::full(0.36);
+    let half = |x| Paper {
+        at: Vec2::new(x, 0.0),
+        size: Vec2::new(0.5, 1.0),
+        aspect: 0.36,
+    };
     let mid = 0.18;
+    let p = half(0.0);
     let pairs = 25;
     for i in 0..pairs {
         let t = 0.07 + 0.92 * (i as f32 / pairs as f32).powf(0.94);
-        let reach = 0.174 * smooth(-0.12, 0.30, t) * (1.0 - t).max(0.0).powf(0.62) * 1.22 + 0.004;
+        let reach =
+            0.174 * smooth(-0.12, 0.30, t) * (1.0 - t).max(0.0).powf(0.62) * 1.22 + 0.004;
         for side in [-1.0f32, 1.0] {
-            let y = t + 0.006 * side;
             let a = side * mix(1.35, 0.7, t * t) + rng.signed() * 0.05;
-            let base = Vec2::new(mid, y);
-            let n = 13;
-            let tone = vary(Vec3::new(0.070, 0.135, 0.020), &mut rng, 0.14);
+            let base = Vec2::new(mid, t + 0.006 * side);
+            let n = 12;
+            let tone = vary(FERN, &mut rng, 0.14);
             let tilt = Vec2::new(side * rng.range(0.1, 0.45), rng.signed() * 0.35);
             for k in 0..n {
                 let s = (k as f32 + 0.6) / n as f32;
@@ -263,7 +268,6 @@ pub fn frond(seed: u32) -> Canvas {
                         tilt,
                         gloss: 0.6,
                         thick: 0.34,
-                        age: if rng.chance(0.08) { 0.8 } else { 0.0 },
                         seed: rng.u32() >> 8,
                         ..Leaf::default()
                     });
@@ -272,9 +276,42 @@ pub fn frond(seed: u32) -> Canvas {
             c.twig(p, base, base + up(a) * reach, 0.0012, 0.0005, STEM);
         }
     }
-    c.twig(p, Vec2::new(mid, 0.0), Vec2::new(mid, 0.5), 0.0055, 0.0035, Vec3::new(0.06, 0.05, 0.02));
-    c.twig(p, Vec2::new(mid, 0.5), Vec2::new(mid, 0.99), 0.0035, 0.001, STEM);
+    let p2 = half(0.5);
+    for i in 0..30 {
+        let t = 0.05 + 0.93 * i as f32 / 30.0;
+        let reach = sword_reach(t) * 0.17;
+        for side in [-1.0f32, 1.0] {
+            c.leaf(p2, &Leaf {
+                base: Vec2::new(mid, t + 0.008 * side),
+                angle: side * mix(1.45, 0.8, t * t) + rng.signed() * 0.06,
+                len: reach,
+                half: 0.0125 * mix(1.0, 0.6, t),
+                curve: -side * 0.08,
+                shape: Shape::Lance,
+                color: vary(FERN * 0.93, &mut rng, 0.14),
+                veins: 0.0,
+                fold: 0.3,
+                tilt: Vec2::new(side * 0.25, rng.signed() * 0.35),
+                gloss: 0.5,
+                thick: 0.4,
+                seed: rng.u32() >> 8,
+                ..Leaf::default()
+            });
+        }
+    }
+    for p in [p, p2] {
+        let brown = Vec3::new(0.06, 0.05, 0.02);
+        c.twig(p, Vec2::new(mid, 0.0), Vec2::new(mid, 0.5), 0.0055, 0.0035, brown);
+        c.twig(p, Vec2::new(mid, 0.5), Vec2::new(mid, 0.99), 0.0035, 0.001, STEM);
+    }
     c
+}
+
+const FERN: Vec3 = Vec3::new(0.070, 0.135, 0.020);
+
+/// Length of a sword fern blade along the frond, 0..1.
+pub fn sword_reach(t: f32) -> f32 {
+    smooth(-0.15, 0.25, t) * (1.0 - t).max(0.0).powf(0.55) * 1.12 + 0.03
 }
 
 /// Four single pinnae side by side, each 0.25 of the width and 0.2 wide for 1 long.

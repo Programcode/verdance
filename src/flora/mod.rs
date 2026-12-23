@@ -17,6 +17,7 @@ mod mesh;
 mod paint;
 mod plants;
 mod textures;
+mod tree;
 mod util;
 
 use bytemuck::{Pod, Zeroable};

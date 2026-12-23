@@ -1,12 +1,15 @@
 //! Looks at the plants without a GPU: a small software rasterizer with sun, shadow and sky.
 //!
-//!     cargo run --release --example flora_view -- OUT.png stats
-//!     cargo run --release --example flora_view -- OUT.png textures
-//!     cargo run --release --example flora_view -- OUT.png plant "finroot" [variant] [lod]
-//!     cargo run --release --example flora_view -- OUT.png variants "finroot"
-//!     cargo run --release --example flora_view -- OUT.png lods "finroot"
-//!     cargo run --release --example flora_view -- OUT.png grove
-//!     cargo run --release --example flora_view -- OUT.png up
+//!     cargo run --release --example flora_view -- OUT_DIR "PICTURE" "PICTURE" ...
+//!
+//! A picture is a file name, a mode and its arguments. Write plant names with dashes.
+//!
+//!     "a textures"                     every texture layer
+//!     "b plant tree-fern 0 1"          variant 0, detail level 1, from three sides
+//!     "c variants tree-fern"           all variants side by side
+//!     "d lods tree-fern 0"             all detail levels of variant 0
+//!     "e close finroot 0 X Y Z X Y Z"  from the first point, looking at the second
+//!     "f grove" / "g up"               a patch of forest, and the view up through it
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -257,8 +260,17 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
         let origin = if view.fov > 0.0 { view.eye } else { a };
         let (tri, u, v) = r.hit[k];
         let (color, dist);
-        if tri == u32::MAX {
-            let t = -origin.y / dir.y;
+        let floor = -origin.y / dir.y;
+        let ahead = if tri == u32::MAX {
+            f32::MAX
+        } else {
+            let t = &r.tris[tri as usize];
+            let at = &items[t.item as usize].at;
+            let q = t.idx.map(|i| at.transform_point3(Vec3::from(f.vertices[i as usize].pos)));
+            (q[0] * (1.0 - u - v) + q[1] * u + q[2] * v - origin).dot(dir)
+        };
+        if tri == u32::MAX || (ground && floor > 0.0 && floor < ahead) {
+            let t = floor;
             if ground && t > 0.0 && t < 400.0 {
                 let p = origin + dir * t;
                 let s = lit(p, Vec3::Y);
@@ -407,8 +419,7 @@ fn frame(f: &Flora, mesh: usize, az: f32, el: f32, w: usize, h: usize) -> Vec<Ve
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let out = args.first().map(String::as_str).unwrap_or("flora.png");
-    let mode = args.get(1).map(String::as_str).unwrap_or("stats");
+    let dir = args.first().map(String::as_str).unwrap_or(".");
     let t = std::time::Instant::now();
     let f = Flora::build(1);
     println!(
@@ -418,9 +429,30 @@ fn main() {
         f.indices.len() / 3,
         (f.vertices.len() * 32 + f.indices.len() * 4) as f32 / 1e6
     );
+    for s in &f.species {
+        let v: Vec<String> = (s.variants.iter())
+            .map(|v| {
+                let t: Vec<u32> = v.lods.iter().map(|l| f.meshes[l.mesh].triangles()).collect();
+                format!("{:.1}m r{:.1} {t:?}", v.height, v.radius)
+            })
+            .collect();
+        println!("{:14} {}", s.name, v.join("  "));
+    }
+    for picture in args.iter().skip(1) {
+        let t = std::time::Instant::now();
+        let mut words: Vec<String> = picture.split_whitespace().map(str::to_string).collect();
+        let out = format!("{dir}/{}.png", words[0]);
+        words[0].clear();
+        draw(&f, &out, &words);
+        println!("{picture}: {:.2?}", t.elapsed());
+    }
+}
+
+fn draw(f: &Flora, out: &str, args: &[String]) {
+    let mode = args[1].as_str();
     let find = |name: &str| {
         (f.species.iter())
-            .find(|s| s.name == name)
+            .find(|s| s.name == name.replace('-', " "))
             .unwrap_or_else(|| panic!("no plant called {name}"))
     };
     let num = |i: usize| args.get(i).and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
@@ -454,7 +486,7 @@ fn main() {
             let (w, h) = (640, 760);
             let mut s = Sheet::new(w * 3, h);
             for (i, (az, el)) in [(0.5, 0.05), (2.6, 0.3), (4.4, 0.9)].into_iter().enumerate() {
-                s.put(i * w, 0, w, &frame(&f, mesh, az, el, w, h));
+                s.put(i * w, 0, w, &frame(f, mesh, az, el, w, h));
             }
             s.save(out);
         }
@@ -468,7 +500,7 @@ fn main() {
             let (w, h) = (1920 / list.len(), 800);
             let mut s = Sheet::new(w * list.len(), h);
             for (i, &m) in list.iter().enumerate() {
-                s.put(i * w, 0, w, &frame(&f, m, 0.6, 0.12, w, h));
+                s.put(i * w, 0, w, &frame(f, m, 0.6, 0.12, w, h));
             }
             s.save(out);
         }
@@ -484,11 +516,11 @@ fn main() {
             };
             let mut s = Sheet::new(1280, 800);
             let it = [Item { mesh: v.lods[0].mesh, at: Mat4::IDENTITY }];
-            s.put(0, 0, 1280, &render(&f, &it, &view, 1280, 800, true));
+            s.put(0, 0, 1280, &render(f, &it, &view, 1280, 800, true));
             s.save(out);
         }
         "grove" | "up" => {
-            let items = grove(&f);
+            let items = grove(f);
             let tris: u32 = items.iter().map(|i| f.meshes[i.mesh].triangles()).sum();
             println!("{} plants, {} triangles", items.len(), tris);
             let view = if mode == "up" {
@@ -498,21 +530,11 @@ fn main() {
             };
             let (w, h) = (1600, 900);
             let mut s = Sheet::new(w, h);
-            s.put(0, 0, w, &render(&f, &items, &view, w, h, true));
+            s.put(0, 0, w, &render(f, &items, &view, w, h, true));
             s.save(out);
         }
-        _ => {}
+        _ => panic!("no mode called {mode}"),
     }
-    for s in &f.species {
-        let v: Vec<String> = (s.variants.iter())
-            .map(|v| {
-                let t: Vec<u32> = v.lods.iter().map(|l| f.meshes[l.mesh].triangles()).collect();
-                format!("{:.1}m r{:.1} {t:?}", v.height, v.radius)
-            })
-            .collect();
-        println!("{:14} {}", s.name, v.join("  "));
-    }
-    println!("total {:.2?}", t.elapsed());
 }
 
 /// A patch of forest, only to judge how the plants look together.
