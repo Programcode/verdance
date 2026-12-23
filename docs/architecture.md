@@ -58,7 +58,7 @@ cargo run --release -- tour                  watch the trip in a window, then pr
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --at SECONDS, --from S --to S          one moment, or part of the trip
-      --size 1280x720 --fps 2                frame size and rate
+      --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
       --played                               a stand-in player presses the real controls, hints included
 cargo run --release -- compare A B --out DIR what changed between two capture folders, worst first
 ```
