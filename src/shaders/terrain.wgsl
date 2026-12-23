@@ -1,5 +1,5 @@
 struct Tile { offset: vec3f, pad: f32 };
-@group(1) @binding(0) var<uniform> tile: Tile;
+@group(2) @binding(0) var<uniform> tile: Tile;
 
 struct Vertex {
     @location(0) pos: vec3f,
@@ -30,6 +30,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     albedo = mix(albedo, vec3f(0.85), in.cover.y);
     let h = length(in.pos - frame.planet_center) - frame.planet_radius;
     albedo = select(albedo, vec3f(0.01, 0.03, 0.05), h <= 0.5);
-    let sun = max(dot(n, frame.sun_dir), 0.0) * frame.sun_illuminance * sun_transmittance(in.pos);
-    return vec4f(albedo / 3.14159 * (sun + sky_irradiance(in.pos, n)), 1.0);
+    let sun = max(dot(n, frame.sun_dir), 0.0) * frame.sun_illuminance * sun_transmittance(in.pos)
+        * shadow_at(in.pos, n) * cloud_shadow(in.pos);
+    let sky = sky_irradiance(in.pos, n);
+    // Alpha: the ambient share of this pixel's light, which is all that occlusion darkens.
+    return vec4f(albedo / 3.14159 * (sun + sky), luminance(sky) / max(luminance(sun + sky), 1e-6));
 }

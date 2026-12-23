@@ -1,17 +1,254 @@
-//! Sun shafts and ground mist. Not built yet.
+//! Light that needs the finished depth image: ambient occlusion in crevices, and
+//! mist near the ground with sunbeams through it.
 
-use crate::gpu::Gpu;
-use crate::renderer::{Globals, Targets};
+use bytemuck::{Pod, Zeroable};
+use glam::{DVec3, Vec3, Vec4};
 
-pub struct Light;
+use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
+use crate::quality::Quality;
+use crate::renderer::{Globals, NEAR, Targets, color_pass};
+use crate::shadow::{self, Shadow};
+
+const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
+/// Matches `Lens` in shaders/lens.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Lens {
+    right: Vec4,
+    up: Vec4,
+    forward: Vec4,
+    mist: Vec4,
+    mist_slope: Vec4,
+    quality: Vec4,
+}
+
+/// Mist lies on a tilted plane that follows the broad shape of the ground nearby.
+#[derive(Clone, Copy, Debug)]
+pub struct Mist {
+    /// Height of the mist floor under the eye, metres above sea level.
+    pub floor: f64,
+    /// Metres of climb per metre along world axes.
+    pub slope: Vec3,
+    /// Height over which it thins to a third.
+    pub thickness: f32,
+    /// Share of light lost per metre at the floor.
+    pub density: f32,
+    pub reach: f32,
+}
+
+impl Default for Mist {
+    fn default() -> Self {
+        Self { floor: 0.0, slope: Vec3::ZERO, thickness: 45.0, density: 0.0035, reach: 12_000.0 }
+    }
+}
+
+struct Pass {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+pub struct Light {
+    pub mist: Mist,
+    quality: Quality,
+    lens: wgpu::Buffer,
+    occlude: Pass,
+    occlude_apply: Pass,
+    march: Pass,
+    march_apply: Pass,
+    screen: Screen,
+}
+
+/// Images and bindings that depend on the screen size.
+struct Screen {
+    copy: wgpu::TextureView,
+    occlusion: wgpu::TextureView,
+    mist: wgpu::TextureView,
+    occlude: wgpu::BindGroup,
+    occlude_apply: wgpu::BindGroup,
+    march: wgpu::BindGroup,
+    march_apply: wgpu::BindGroup,
+}
+
+fn lens_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
 
 impl Light {
-    pub fn new(_gpu: &Gpu, _globals: &Globals, _targets: &Targets) -> Self {
-        Self
+    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shadow: &Shadow, quality: Quality) -> Self {
+        let lens = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lens"),
+            size: size_of::<Lens>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        const LENS: &str = include_str!("shaders/lens.wgsl");
+        let depth = wgpu::TextureSampleType::Depth;
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let pass = |label: &str, parts: &[&str], entries: &[_], shadowed: bool, format, blend| {
+            let layout = gpu
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
+            let module = gpu.shader_parts(label, parts);
+            let layouts: &[_] =
+                if shadowed { &[&globals.layout, &shadow.layout, &layout] } else { &[&globals.layout, &layout] };
+            Pass { pipeline: gpu.fullscreen_pipeline(label, &module, layouts, format, blend), layout }
+        };
+        let occlude = pass(
+            "occlusion",
+            &[LENS, include_str!("shaders/occlusion.wgsl")],
+            &[lens_entry(), texture_entry(1, depth)],
+            false,
+            OCCLUSION_FORMAT,
+            None,
+        );
+        let occlude_apply = pass(
+            "occlusion apply",
+            &[LENS, include_str!("shaders/occlusion_apply.wgsl")],
+            &[lens_entry(), texture_entry(1, depth), texture_entry(2, float), texture_entry(3, float)],
+            false,
+            HDR_FORMAT,
+            None,
+        );
+        let march = pass(
+            "mist",
+            &[LENS, shadow::WGSL, include_str!("shaders/mist.wgsl")],
+            &[lens_entry(), texture_entry(1, depth)],
+            true,
+            HDR_FORMAT,
+            None,
+        );
+        let march_apply = pass(
+            "mist apply",
+            &[include_str!("shaders/mist_apply.wgsl")],
+            &[texture_entry(0, depth), texture_entry(1, float)],
+            false,
+            HDR_FORMAT,
+            Some(OVER_BACKGROUND),
+        );
+        let screen = Screen::new(gpu, targets, &lens, [&occlude, &occlude_apply, &march, &march_apply]);
+        Self { mist: Mist::default(), quality, lens, occlude, occlude_apply, march, march_apply, screen }
     }
 
     /// Recreate whatever depends on the screen size.
-    pub fn resize(&mut self, _gpu: &Gpu, _targets: &Targets) {}
+    pub fn resize(&mut self, gpu: &Gpu, targets: &Targets) {
+        self.screen = Screen::new(
+            gpu,
+            targets,
+            &self.lens,
+            [&self.occlude, &self.occlude_apply, &self.march, &self.march_apply],
+        );
+    }
 
-    pub fn draw(&mut self, _gpu: &Gpu, _globals: &Globals, _targets: &Targets, _encoder: &mut wgpu::CommandEncoder) {}
+    /// Call once per frame before the passes below.
+    pub fn update(&mut self, gpu: &Gpu, globals: &Globals) {
+        let view = &globals.view;
+        let [w, h] = globals.frame.size;
+        let tan = (view.fov_y as f64 * 0.5).tan();
+        let axis = |v: DVec3, w: f32| (view.rotation * v).as_vec3().extend(w);
+        let mut lens = Lens {
+            right: axis(DVec3::X * tan * (w / h) as f64, NEAR),
+            up: axis(DVec3::Y * tan, 0.0),
+            forward: axis(DVec3::NEG_Z, 0.0),
+            mist: Vec4::new(self.mist.floor as f32, self.mist.thickness, self.mist.density, self.mist.reach),
+            mist_slope: self.mist.slope.extend(self.quality.mist_steps as f32),
+            quality: Vec4::new(self.quality.occlusion_slices as f32, self.quality.occlusion_steps as f32, 1.0, 0.0),
+        };
+        lens.up.w = 0.0;
+        gpu.queue.write_buffer(&self.lens, 0, bytemuck::bytes_of(&lens));
+    }
+
+    /// Darken crevices. Runs on the opaque image, before water, haze and clouds.
+    pub fn draw_occlusion(&self, globals: &Globals, targets: &Targets, encoder: &mut wgpu::CommandEncoder) {
+        fill(encoder, "occlusion", &self.screen.occlusion, &self.occlude, &[&globals.bind_group, &self.screen.occlude]);
+        encoder.copy_texture_to_texture(
+            targets.hdr.texture().as_image_copy(),
+            self.screen.copy.texture().as_image_copy(),
+            targets.hdr.texture().size(),
+        );
+        fill(
+            encoder,
+            "occlusion apply",
+            &targets.hdr,
+            &self.occlude_apply,
+            &[&globals.bind_group, &self.screen.occlude_apply],
+        );
+    }
+
+    /// Lay sunlit mist over everything else.
+    pub fn draw(&self, globals: &Globals, targets: &Targets, shadow: &Shadow, encoder: &mut wgpu::CommandEncoder) {
+        // High above the mist there is nothing to see.
+        if globals.frame.eye_height as f64 - self.mist.floor > self.mist.reach as f64 {
+            return;
+        }
+        fill(
+            encoder,
+            "mist",
+            &self.screen.mist,
+            &self.march,
+            &[&globals.bind_group, &shadow.bind_group, &self.screen.march],
+        );
+        let mut pass = color_pass(encoder, "mist apply", &targets.hdr, wgpu::LoadOp::Load);
+        pass.set_pipeline(&self.march_apply.pipeline);
+        pass.set_bind_group(0, &globals.bind_group, &[]);
+        pass.set_bind_group(1, &self.screen.march_apply, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+fn fill(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    pass: &Pass,
+    groups: &[&wgpu::BindGroup],
+) {
+    let mut rp = color_pass(encoder, label, target, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+    rp.set_pipeline(&pass.pipeline);
+    for (i, g) in groups.iter().enumerate() {
+        rp.set_bind_group(i as u32, *g, &[]);
+    }
+    rp.draw(0..3, 0..1);
+}
+
+impl Screen {
+    fn new(gpu: &Gpu, targets: &Targets, lens: &wgpu::Buffer, passes: [&Pass; 4]) -> Self {
+        let half = (targets.size.0.div_ceil(2), targets.size.1.div_ceil(2));
+        let copy = gpu.target("hdr copy", targets.size, HDR_FORMAT);
+        let occlusion = gpu.target("occlusion", half, OCCLUSION_FORMAT);
+        let mist = gpu.target("mist", half, HDR_FORMAT);
+        let bind = |pass: &Pass, resources: &[wgpu::BindingResource<'_>]| {
+            let entries: Vec<_> = resources
+                .iter()
+                .enumerate()
+                .map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() })
+                .collect();
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("light"),
+                layout: &pass.layout,
+                entries: &entries,
+            })
+        };
+        let tex = |view| wgpu::BindingResource::TextureView(view);
+        let l = lens.as_entire_binding();
+        let d = tex(&targets.depth);
+        Self {
+            occlude: bind(passes[0], &[l.clone(), d.clone()]),
+            occlude_apply: bind(passes[1], &[l.clone(), d.clone(), tex(&occlusion), tex(&copy)]),
+            march: bind(passes[2], &[l, d.clone()]),
+            march_apply: bind(passes[3], &[d, tex(&mist)]),
+            copy,
+            occlusion,
+            mist,
+        }
+    }
 }

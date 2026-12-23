@@ -11,6 +11,7 @@ use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
 use crate::light::Light;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::post::Post;
+use crate::quality::Quality;
 use crate::shadow::Shadow;
 use crate::sky::{Haze, Sky, Tables};
 use crate::terrain::Terrain;
@@ -18,7 +19,7 @@ use crate::view::View;
 use crate::water::Water;
 
 pub const SUN_ILLUMINANCE: f32 = 20.0;
-const NEAR: f32 = 0.1;
+pub const NEAR: f32 = 0.1;
 
 /// Matches `Frame` in shaders/globals.wgsl.
 #[repr(C)]
@@ -55,6 +56,7 @@ pub struct Globals {
 }
 
 pub struct Targets {
+    /// The size the scene is drawn at, which may be smaller than the output.
     pub size: (u32, u32),
     pub hdr: wgpu::TextureView,
     pub depth: wgpu::TextureView,
@@ -77,41 +79,62 @@ pub struct Renderer {
     pub clouds: Clouds,
     pub light: Light,
     pub post: Post,
+    planet: Arc<Planet>,
+    quality: Quality,
+    output_size: (u32, u32),
     previous: Option<(View, Mat4)>,
 }
 
 impl Renderer {
+    /// `size` and `output` describe the picture handed to `render`.
     pub fn new(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
+        let quality = Quality::chosen();
         let globals = Globals::new(gpu, Haze::for_planet(&planet));
-        let targets = Targets::new(gpu, size);
+        let targets = Targets::new(gpu, quality.drawn_size(size));
+        let clouds = Clouds::new(gpu, &globals, &targets, planet.site());
+        let shadow = Shadow::new(gpu, &quality, &clouds.shade);
         Self {
-            clouds: Clouds::new(gpu, &globals, &targets, planet.site()),
-            terrain: Terrain::new(gpu, &globals, planet),
-            shadow: Shadow::new(gpu, &globals, &targets),
+            terrain: Terrain::new(gpu, &globals, &shadow, planet.clone()),
             forest: Forest::new(gpu, &globals, &targets),
             water: Water::new(gpu, &globals, &targets),
             sky: Sky::new(gpu, &globals, &targets),
-            light: Light::new(gpu, &globals, &targets),
-            post: Post::new(gpu, &globals, &targets, output),
+            clouds,
+            light: Light::new(gpu, &globals, &targets, &shadow, quality),
+            post: Post::new(gpu, &globals, &targets, size, output),
+            shadow,
             globals,
             targets,
+            planet,
+            quality,
+            output_size: size,
             previous: None,
         }
     }
 
     pub fn resize(&mut self, gpu: &Gpu, size: (u32, u32)) {
-        if size == self.targets.size || size.0 == 0 || size.1 == 0 {
+        if size == self.output_size || size.0 == 0 || size.1 == 0 {
             return;
         }
-        self.targets = Targets::new(gpu, size);
+        self.output_size = size;
+        self.targets = Targets::new(gpu, self.quality.drawn_size(size));
         let t = &self.targets;
-        self.shadow.resize(gpu, t);
         self.forest.resize(gpu, t);
         self.water.resize(gpu, t);
         self.sky.resize(gpu, t);
         self.clouds.resize(gpu, t);
         self.light.resize(gpu, t);
-        self.post.resize(gpu, t);
+        self.post.resize(gpu, t, size);
+    }
+
+    /// Average `samples` frames of a frozen moment into one clean picture.
+    pub fn render_still(&mut self, gpu: &Gpu, view: &View, samples: u32, output: &wgpu::TextureView) {
+        self.shadow.redraw_all = true;
+        for i in 1..=samples {
+            self.post.still = i;
+            self.render(gpu, view, output);
+        }
+        self.post.still = 0;
+        self.shadow.redraw_all = false;
     }
 
     /// Ask for everything this view needs. Returns true once nothing is left to load.
@@ -122,11 +145,18 @@ impl Renderer {
     pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) {
         self.stream(gpu, view);
         self.update_globals(gpu, view);
+        let up = view.eye.normalize();
+        let ground = view.eye.length() - PLANET_RADIUS - self.planet.height(up, 0.0).max(0.0);
+        let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0));
+        self.light.update(gpu, &self.globals, &self.planet);
         let (g, t) = (&self.globals, &self.targets);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.sky.prepare(g, &mut encoder);
         self.clouds.prepare(gpu, g, &mut encoder);
-        self.shadow.draw(gpu, g, t, &mut encoder);
+        for cascade in &cascades {
+            let mut pass = self.shadow.begin(g, &mut encoder, cascade);
+            self.terrain.draw_shadow(&mut pass, cascade);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("opaque"),
@@ -146,14 +176,15 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            self.terrain.draw(g, &mut pass);
+            self.terrain.draw(g, &self.shadow, &mut pass);
         }
         self.forest.draw(gpu, g, t, &mut encoder);
+        self.light.draw_occlusion(g, t, &mut encoder);
         self.water.draw(gpu, g, t, &mut encoder);
         self.sky.draw(gpu, g, t, &mut encoder);
         self.clouds.draw(gpu, g, t, &mut encoder);
-        self.light.draw(gpu, g, t, &mut encoder);
-        self.post.draw(gpu, g, t, &mut encoder, output);
+        self.light.draw(g, t, &self.shadow, &mut encoder);
+        self.post.draw(gpu, g, &mut encoder, output);
         gpu.queue.submit([encoder.finish()]);
     }
 
@@ -166,9 +197,14 @@ impl Renderer {
             view.rotation.w as f32,
         ));
         let proj = projection(view.fov_y, w as f32 / h as f32);
-        let view_proj = proj * rotation.transpose();
-        let (prev_eye, prev_view_proj) = self.previous.map_or((view.eye, view_proj), |(v, m)| (v.eye, m));
-        self.previous = Some((*view, view_proj));
+        // Every frame looks through a slightly different point of each pixel; `post` gathers them.
+        let still = proj * rotation.transpose();
+        let index = self.globals.frame.frame_index.wrapping_add(1);
+        let sample = if self.post.still > 0 { self.post.still } else { index % 16 + 1 };
+        let jitter = [(halton(sample, 2) * 2.0 - 1.0) / w as f32, (halton(sample, 3) * 2.0 - 1.0) / h as f32];
+        let view_proj = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0)) * still;
+        let (prev_eye, prev_view_proj) = self.previous.map_or((view.eye, still), |(v, m)| (v.eye, m));
+        self.previous = Some((*view, still));
         let wrap = |v: f64| v.rem_euclid(4096.0);
         let e = view.eye;
         self.globals.view = *view;
@@ -183,11 +219,11 @@ impl Renderer {
             eye_up: e.normalize().as_vec3(),
             eye_height: (e.length() - PLANET_RADIUS) as f32,
             eye_delta: (e - prev_eye).as_vec3(),
-            frame_index: self.globals.frame.frame_index.wrapping_add(1),
+            frame_index: index,
             eye_wrapped: DVec3::new(wrap(e.x), wrap(e.y), wrap(e.z)).as_vec3(),
             time: view.time as f32,
             size: [w as f32, h as f32],
-            jitter: [0.0; 2],
+            jitter,
             haze: self.globals.haze.uniform(),
         };
         gpu.queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&self.globals.frame));
@@ -241,6 +277,17 @@ impl Globals {
 fn projection(fov_y: f32, aspect: f32) -> Mat4 {
     let f = 1.0 / (fov_y * 0.5).tan();
     Mat4::from_cols(Vec4::X * f / aspect, Vec4::Y * f, -Vec4::W, Vec4::Z * NEAR)
+}
+
+/// Evenly spread points in 0..1.
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0, 0.0);
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
 }
 
 /// A pass that writes one colour target and no depth.

@@ -2,7 +2,7 @@
 struct Frame {
     view_proj: mat4x4f,
     inv_view_proj: mat4x4f,
-    // Last frame, relative to last frame's eye. Add eye_delta to a position first.
+    // Last frame, relative to last frame's eye and without jitter. Add eye_delta to a position first.
     prev_view_proj: mat4x4f,
     planet_center: vec3f,
     planet_radius: f32,
@@ -58,4 +58,8 @@ fn hash12(p: vec2f) -> f32 {
     var q = fract(vec3f(p.xyx) * 0.1031);
     q += dot(q, q.yzx + 33.33);
     return fract((q.x + q.y) * q.z);
+}
+
+fn luminance(c: vec3f) -> f32 {
+    return dot(c, vec3f(0.2126, 0.7152, 0.0722));
 }

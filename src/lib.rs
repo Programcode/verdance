@@ -12,6 +12,7 @@ pub mod input;
 pub mod light;
 pub mod planet;
 pub mod post;
+pub mod quality;
 pub mod renderer;
 pub mod shadow;
 pub mod sky;

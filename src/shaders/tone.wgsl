@@ -1,0 +1,56 @@
+// Light to picture: bloom, exposure, a filmic curve and a gentle grade.
+@group(1) @binding(0) var hdr_tex: texture_2d<f32>;
+@group(1) @binding(1) var bloom_tex: texture_2d<f32>;
+@group(1) @binding(2) var linear_clamp: sampler;
+@group(1) @binding(3) var<storage, read> exposure: array<f32, 4>;
+
+// AgX after Troy Sobotka, with Benjamin Wrensch's fit of the curve (MIT).
+fn filmic(color: vec3f) -> vec3f {
+    let inset = mat3x3f(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+    let outset = mat3x3f(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+    let x = saturate((log2(max(inset * color, vec3f(1e-10))) + 12.47393) / 16.5);
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    var v = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+    // Grade in display space: deeper shadows leaning green-blue, warm highlights.
+    let l = dot(v, vec3f(0.2126, 0.7152, 0.0722));
+    v = mix(vec3f(0.965, 1.0, 1.0), vec3f(1.025, 1.0, 0.95), smoothstep(0.1, 0.8, l)) * v;
+    v = pow(max(v, vec3f(0.0)), vec3f(1.22));
+    let g = dot(v, vec3f(0.2126, 0.7152, 0.0722));
+    v = g + (v - g) * 1.28;
+    return pow(saturate(outset * v), vec3f(2.2));
+}
+
+fn load(p: vec2i) -> vec3f {
+    return textureLoad(hdr_tex, clamp(p, vec2i(0), vec2i(textureDimensions(hdr_tex)) - 1), 0).rgb;
+}
+
+@fragment
+fn fs(in: Screen) -> @location(0) vec4f {
+    let p = vec2i(in.pos.xy);
+    let gain = exposure[0];
+    // Bring back the bite that gathering frames softens.
+    let c = load(p) * gain;
+    let around = array(load(p + vec2i(1, 0)) * gain, load(p - vec2i(1, 0)) * gain,
+        load(p + vec2i(0, 1)) * gain, load(p - vec2i(0, 1)) * gain);
+    let low = min(c, min(min(around[0], around[1]), min(around[2], around[3])));
+    let high = max(c, max(max(around[0], around[1]), max(around[2], around[3])));
+    let mean = (around[0] + around[1] + around[2] + around[3]) * 0.25;
+    var color = clamp(c + (c - mean) * 0.45, low, high);
+
+    let bloom = textureSampleLevel(bloom_tex, linear_clamp, in.uv, 0.0).rgb * gain;
+    color = mix(color, bloom, 0.055);
+
+    let q = in.uv * 2.0 - 1.0;
+    color *= 1.0 - 0.16 * smoothstep(0.3, 2.0, dot(q, q));
+    var shown = filmic(color);
+    // Fine grain hides banding in the sky.
+    shown += (hash12(in.pos.xy + f32(frame.frame_index % 512u) * 1.618) - 0.5) / 255.0 * (0.4 + shown);
+    return vec4f(shown, 1.0);
+}

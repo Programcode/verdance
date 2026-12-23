@@ -28,6 +28,7 @@ capture --out DIR
   --from S --to S        part of the trip
   --size 1280x720        picture size
   --fps 2                pictures per second of trip
+  --samples 8            frames averaged into each picture
   --live-streaming       load on the clock instead of waiting, to show stalls and popping
 compare A B --out DIR    differences between two capture folders";
 
@@ -39,6 +40,7 @@ struct Options {
     from: f64,
     to: f64,
     live: bool,
+    samples: u32,
 }
 
 #[derive(Serialize)]
@@ -108,6 +110,7 @@ fn parse(args: &[String]) -> Options {
         from: 0.0,
         to: trip::DURATION,
         live: false,
+        samples: 8,
     };
     let mut args = args.iter();
     while let Some(a) = args.next() {
@@ -138,6 +141,7 @@ fn parse(args: &[String]) -> Options {
                     .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
                     .unwrap_or_else(|| fail("--size looks like 1280x720"));
             }
+            "--samples" => o.samples = number(value()).max(1.0) as u32,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
         }
@@ -182,7 +186,7 @@ pub fn run(args: &[String]) {
         previous = Some(seconds);
         let load = start.elapsed();
         let start = Instant::now();
-        let picture = target.draw(&gpu, &mut renderer, &view);
+        let picture = target.draw(&gpu, &mut renderer, &view, o.samples);
         let drawn = start.elapsed();
         let file = format!("{name}.png");
         picture.save(o.out.join(&file)).expect("could not write the picture");
@@ -314,8 +318,9 @@ impl Readback {
         Self { size, stride, texture, buffer }
     }
 
-    pub fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View) -> RgbaImage {
-        renderer.render(gpu, view, &self.texture.create_view(&Default::default()));
+    /// `samples` frames of the same instant are averaged into one clean picture.
+    pub fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View, samples: u32) -> RgbaImage {
+        renderer.render_still(gpu, view, samples, &self.texture.create_view(&Default::default()));
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             self.texture.as_image_copy(),

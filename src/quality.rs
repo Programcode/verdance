@@ -1,0 +1,48 @@
+//! How much to spend on light. Everything else about the picture stays the same.
+
+#[derive(Clone, Copy, Debug)]
+pub struct Quality {
+    /// Share of the output resolution the scene is drawn at. The temporal filter makes up the rest.
+    pub render_scale: f32,
+    pub shadow_resolution: u32,
+    pub shadow_levels: usize,
+    pub shadow_taps: u32,
+    pub occlusion_slices: u32,
+    pub occlusion_steps: u32,
+    pub mist_steps: u32,
+}
+
+impl Quality {
+    /// A fanless laptop.
+    pub const LAPTOP: Self = Self {
+        render_scale: 0.75,
+        shadow_resolution: 1536,
+        shadow_levels: 5,
+        shadow_taps: 8,
+        occlusion_slices: 1,
+        occlusion_steps: 4,
+        mist_steps: 16,
+    };
+    pub const HIGH: Self = Self {
+        render_scale: 1.0,
+        shadow_resolution: 2048,
+        shadow_levels: 5,
+        shadow_taps: 14,
+        occlusion_slices: 2,
+        occlusion_steps: 5,
+        mist_steps: 28,
+    };
+
+    pub fn drawn_size(&self, output: (u32, u32)) -> (u32, u32) {
+        let scale = |v: u32| ((v as f32 * self.render_scale).round() as u32).max(1);
+        (scale(output.0), scale(output.1))
+    }
+
+    /// `VERDANCE_QUALITY=laptop` or `high`.
+    pub fn chosen() -> Self {
+        match std::env::var("VERDANCE_QUALITY").as_deref() {
+            Ok("laptop") => Self::LAPTOP,
+            _ => Self::HIGH,
+        }
+    }
+}

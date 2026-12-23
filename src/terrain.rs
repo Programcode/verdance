@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::Globals;
+use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
 
 const N: usize = 32;
@@ -52,6 +53,7 @@ pub struct Terrain {
     pub stats: TerrainStats,
     planet: Arc<Planet>,
     pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -83,7 +85,7 @@ impl Key {
 }
 
 impl Terrain {
-    pub fn new(gpu: &Gpu, globals: &Globals, planet: Arc<Planet>) -> Self {
+    pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
         let layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tile"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -97,12 +99,17 @@ impl Terrain {
                 count: None,
             }],
         });
-        let module = gpu.shader("terrain", include_str!("shaders/terrain.wgsl"));
+        let module = gpu.shader_parts("terrain", &[shadow::WGSL, include_str!("shaders/terrain.wgsl")]);
         let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain"),
-            bind_group_layouts: &[Some(&globals.layout), Some(&layout)],
+            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
             ..Default::default()
         });
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
+        })];
         let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("terrain"),
             layout: Some(&pipeline_layout),
@@ -110,11 +117,7 @@ impl Terrain {
                 module: &module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
-                })],
+                buffers: &buffers,
             },
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -131,6 +134,28 @@ impl Terrain {
                 compilation_options: Default::default(),
                 targets: &[Some(HDR_FORMAT.into())],
             }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let caster = gpu.shader_parts("terrain shadow", &[shadow::CASTER_WGSL, include_str!("shaders/terrain_shadow.wgsl")]);
+        let caster_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain shadow"),
+            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.caster_layout), Some(&layout)],
+            ..Default::default()
+        });
+        let shadow_pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terrain shadow"),
+            layout: Some(&caster_layout),
+            vertex: wgpu::VertexState {
+                module: &caster,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(shadow::caster_depth()),
+            multisample: Default::default(),
+            fragment: None,
             multiview_mask: None,
             cache: None,
         });
@@ -154,6 +179,7 @@ impl Terrain {
             stats: TerrainStats::default(),
             planet,
             pipeline,
+            shadow_pipeline,
             layout,
             indices,
             index_count: index.len() as u32,
@@ -233,13 +259,24 @@ impl Terrain {
         None
     }
 
-    pub fn draw(&self, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
+    pub fn draw(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
+        pass.set_bind_group(1, &shadow.bind_group, &[]);
+        self.draw_tiles(pass, |_| true);
+    }
+
+    /// Groups 0 and 1 are already bound by `Shadow::begin`.
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
+        pass.set_pipeline(&self.shadow_pipeline);
+        self.draw_tiles(pass, |k| cascade.touches(self.tiles[k].origin, k.width() * 0.8));
+    }
+
+    fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, wanted: impl Fn(&Key) -> bool) {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for k in &self.visible {
+        for k in self.visible.iter().filter(|k| wanted(k)) {
             let t = &self.tiles[k];
-            pass.set_bind_group(1, &t.bind_group, &[]);
+            pass.set_bind_group(2, &t.bind_group, &[]);
             pass.set_vertex_buffer(0, t.vertices.slice(..));
             pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
