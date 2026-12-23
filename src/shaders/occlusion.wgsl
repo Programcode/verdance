@@ -4,8 +4,6 @@
 @group(1) @binding(0) var<uniform> lens: Lens;
 @group(1) @binding(1) var depth_map: texture_depth_2d;
 
-const PI: f32 = 3.14159265;
-
 fn depth_at(uv: vec2f) -> f32 {
     let size = vec2f(textureDimensions(depth_map));
     return textureLoad(depth_map, vec2i(clamp(uv * size, vec2f(0.0), size - 1.0)), 0);
