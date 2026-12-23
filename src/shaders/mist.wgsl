@@ -82,10 +82,13 @@ fn fs(in: Screen) -> @location(0) vec4f {
         let far = start * exp(growth * (i + 1.0) / steps);
         let t = mix(last, far, noise);
         let p = dir * t;
-        let density = mist_density(p, t);
+        // Air under trees is damp and its beams stand out. In the open it stays clear,
+        // so far things keep their contrast.
+        let open = sky_open_fast(p, fract(noise + i * 0.618));
+        let density = mist_density(p, t) * mix(1.0, 0.3, open);
         let pass_through = exp(-density * (far - last));
         if density > 1e-7 {
-            let lit = sunlight * lens.quality.z * shadow_fast(p) * clouds + skylight * sky_open_fast(p, fract(noise + i * 0.618));
+            let lit = sunlight * mix(lens.quality.z, 1.0, open) * shadow_fast(p) * clouds + skylight * open;
             light += through * (1.0 - pass_through) * lit;
         }
         through *= pass_through;
