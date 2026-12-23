@@ -138,7 +138,7 @@ impl Shadow {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
-        let all = wgpu::ShaderStages::all();
+        let all = wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE;
         let caster_layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow caster"),
             entries: &[entry(0, wgpu::ShaderStages::VERTEX, uniform_type)],

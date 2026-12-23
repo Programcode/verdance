@@ -5,6 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3, Vec4};
 
 use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
+use crate::planet::{PLANET_RADIUS, Planet, east_north_up};
 use crate::quality::Quality;
 use crate::renderer::{Globals, NEAR, Targets, color_pass};
 use crate::shadow::{self, Shadow};
@@ -40,6 +41,23 @@ pub struct Mist {
 impl Default for Mist {
     fn default() -> Self {
         Self { floor: 0.0, slope: Vec3::ZERO, thickness: 45.0, density: 0.0035, reach: 12_000.0 }
+    }
+}
+
+impl Mist {
+    /// Lay the mist along the broad shape of the ground below `eye`, so it fills
+    /// valleys and leaves ridges clear.
+    fn follow(&mut self, planet: &Planet, eye: DVec3) {
+        const SPAN: f64 = 500.0;
+        let (east, north, up) = east_north_up(eye.normalize());
+        let height = |e: f64, n: f64| {
+            let dir = (up * PLANET_RADIUS + east * e + north * n).normalize();
+            planet.height(dir, 1200.0).max(0.0)
+        };
+        let (e0, e1, n0, n1) = (height(-SPAN, 0.0), height(SPAN, 0.0), height(0.0, -SPAN), height(0.0, SPAN));
+        self.floor = (e0 + e1 + n0 + n1) * 0.25;
+        let climb = |a: f64, b: f64| ((b - a) / (2.0 * SPAN)).clamp(-0.5, 0.5);
+        self.slope = (east * climb(e0, e1) + north * climb(n0, n1)).as_vec3();
     }
 }
 
@@ -150,8 +168,9 @@ impl Light {
     }
 
     /// Call once per frame before the passes below.
-    pub fn update(&mut self, gpu: &Gpu, globals: &Globals) {
+    pub fn update(&mut self, gpu: &Gpu, globals: &Globals, planet: &Planet) {
         let view = &globals.view;
+        self.mist.follow(planet, view.eye);
         let [w, h] = globals.frame.size;
         let tan = (view.fov_y as f64 * 0.5).tan();
         let axis = |v: DVec3, w: f32| (view.rotation * v).as_vec3().extend(w);

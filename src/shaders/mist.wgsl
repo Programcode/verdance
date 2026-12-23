@@ -5,21 +5,23 @@
 @group(2) @binding(0) var<uniform> lens: Lens;
 @group(2) @binding(1) var depth_map: texture_depth_2d;
 
-fn hash3(p: vec3f) -> f32 {
-    var q = fract(p * 0.1031);
+fn lattice(p: vec3f, period: f32) -> f32 {
+    var q = fract((p - period * floor(p / period)) * 0.1031);
     q += dot(q, q.zyx + 31.32);
     return fract((q.x + q.y) * q.z);
 }
 
-fn value_noise(p: vec3f) -> f32 {
+// Smooth noise that repeats every `period` cells, so it survives the eye position wrapping.
+fn value_noise(p: vec3f, period: f32) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
+    let e = vec2f(0.0, 1.0);
     return mix(
-        mix(mix(hash3(i), hash3(i + vec3f(1.0, 0.0, 0.0)), u.x),
-            mix(hash3(i + vec3f(0.0, 1.0, 0.0)), hash3(i + vec3f(1.0, 1.0, 0.0)), u.x), u.y),
-        mix(mix(hash3(i + vec3f(0.0, 0.0, 1.0)), hash3(i + vec3f(1.0, 0.0, 1.0)), u.x),
-            mix(hash3(i + vec3f(0.0, 1.0, 1.0)), hash3(i + vec3f(1.0, 1.0, 1.0)), u.x), u.y), u.z);
+        mix(mix(lattice(i, period), lattice(i + e.yxx, period), u.x),
+            mix(lattice(i + e.xyx, period), lattice(i + e.yyx, period), u.x), u.y),
+        mix(mix(lattice(i + e.xxy, period), lattice(i + e.yxy, period), u.x),
+            mix(lattice(i + e.xyy, period), lattice(i + e.yyy, period), u.x), u.y), u.z);
 }
 
 fn phase(cosine: f32, g: f32) -> f32 {
@@ -34,9 +36,17 @@ fn height_of(p: vec3f) -> f32 {
     return frame.eye_height + along + across / (2.0 * frame.planet_radius);
 }
 
-fn mist_density(p: vec3f) -> f32 {
+fn mist_density(p: vec3f, dist: f32) -> f32 {
     let above = height_of(p) - lens.mist.x - dot(p, lens.mist_slope.xyz);
-    return lens.mist.z * exp(-max(above, 0.0) / lens.mist.y);
+    var density = lens.mist.z * exp(-max(above, 0.0) / lens.mist.y);
+    // Slow drifting banks, close enough to see their shape.
+    if dist < 900.0 && density > 1e-5 {
+        let drift = vec3f(0.35, 0.05, 0.22) * frame.time;
+        let q = p + frame.eye_wrapped + drift;
+        let banks = value_noise(q / 32.0, 128.0) * 0.65 + value_noise(q / 8.0, 512.0) * 0.35;
+        density *= mix(0.35 + 1.3 * smoothstep(0.2, 0.8, banks), 1.0, smoothstep(300.0, 900.0, dist));
+    }
+    return density;
 }
 
 @fragment
@@ -71,7 +81,7 @@ fn fs(in: Screen) -> @location(0) vec4f {
         let far = start * exp(growth * (i + 1.0) / steps);
         let t = mix(last, far, noise);
         let p = dir * t;
-        let density = mist_density(p);
+        let density = mist_density(p, t);
         let pass_through = exp(-density * (far - last));
         if density > 1e-7 {
             let lit = sunlight * shadow_fast(p) * clouds + skylight;

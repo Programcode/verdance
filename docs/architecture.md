@@ -32,16 +32,21 @@ The GPU never sees world coordinates. Every object is uploaded as f32 relative t
 `renderer::Renderer` owns the passes and calls them in this order:
 
 1. `shadow`: sun cascades, drawn by terrain and forest
-2. opaque HDR (`Rgba16Float` + depth): terrain, forest
-3. `water`
-4. `sky`: atmosphere and haze over the opaque image, using depth
-5. `clouds`
-6. `light`: sun shafts and mist near the ground
-7. `post`: bloom, exposure, tone map, to the surface or a capture texture
+2. opaque HDR (`Rgba16Float` + depth): terrain, forest. Alpha is the ambient share of a pixel's light
+3. `light.draw_occlusion`: darkens the ambient share in crevices
+4. `water`
+5. `sky`: atmosphere and haze over the opaque image, using depth
+6. `clouds`
+7. `light.draw`: mist near the ground, lit through the shadow maps
+8. `post`: temporal antialiasing, bloom, exposure, tone map, to the surface or a capture texture
 
 Every pass is a plain struct with `new(&Gpu, &Globals, ...)`, an optional `update(...)`, and `draw(...)`. No render graph, no trait hierarchy.
 
 Bind group 0 is the same for every pass and defined in `shaders/globals.wgsl`, prepended to each shader by `gpu::shader()`. It holds the frame uniform: matrices, sun direction and colour, planet centre relative to the eye, camera height, time, screen size.
+
+Shadow maps are squares of fixed world size around the eye: 14 m, 70 m, 350 m and so on, moving up the ladder with altitude. Receivers bind `shadow.bind_group` as group 1, put `shadow::WGSL` in front of their shader and call `shadow_at(pos, normal)`, or `shadow_fast(pos)` for a single tap. Casters add `draw_shadow(pass, cascade)` with `shadow::CASTER_WGSL` and `caster.view_proj`. Both keep their own resources in group 2 and up.
+
+Every frame is drawn with a subpixel shift, already part of `view_proj`, and gathered in `post`. The scene may be drawn smaller than the output (`src/quality.rs`, `VERDANCE_QUALITY=laptop|high`). `Renderer::render_still` averages several frames of one instant for clean pictures.
 
 All light uses one scale: linear HDR where the sun at the top of the atmosphere has illuminance `SUN_ILLUMINANCE = 20.0` and exposure is applied only in `post`. Atmosphere functions used by other passes (`sun_transmittance`, `sky_irradiance`, `apply_haze`) live in `shaders/atmosphere.wgsl`.
 
