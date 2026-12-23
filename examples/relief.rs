@@ -172,6 +172,43 @@ fn speed(planet: &Planet) {
     time("clearing, all detail", site.landing, 100.0, 0.0);
 }
 
+/// What stands above the horizon around the clearing, and the ground between it and the summit.
+fn profile(planet: &Planet) {
+    let site = planet.site();
+    let up = site.landing;
+    let ground = planet.height(up, 0.0);
+    let eye = up * (R + ground + 1.7);
+    let to = site.landmark - up * site.landmark.dot(up);
+    let (ahead, far) = (to.normalize(), to.length() * R);
+    let right = ahead.cross(up);
+    let rise = |dir: DVec3| {
+        let q = dir * (R + planet.height(dir, 2.0)) - eye;
+        q.dot(up).atan2((q - up * q.dot(up)).length()).to_degrees()
+    };
+    println!("summit {far:.0} m away, {:.0} m above the clearing, {:.1} degrees up", planet.height(site.landmark, 0.0) - ground, rise(site.landmark));
+    println!("towards the summit: metres away, height above the clearing, degrees up");
+    for i in 1..=20 {
+        let d = far * i as f64 / 20.0;
+        let dir = (up + ahead * (d / R)).normalize();
+        println!("  {d:6.0} {:6.0} {:6.1}", planet.height(dir, 2.0) - ground, rise(dir));
+    }
+    println!("skyline: degrees right of the summit, degrees up, metres away");
+    for a in (-180..180).step_by(15) {
+        let (s, c) = (a as f64).to_radians().sin_cos();
+        let side = ahead * c + right * s;
+        let mut best = (-90.0, 0.0);
+        let mut d = 5.0f64;
+        while d < 300_000.0 {
+            let e = rise((up + side * (d / R)).normalize());
+            if e > best.0 {
+                best = (e, d);
+            }
+            d *= 1.01;
+        }
+        println!("  {a:5} {:6.1} {:8.0}", best.0, best.1);
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().expect("give an output folder");
@@ -184,6 +221,9 @@ fn main() {
     let site = *planet.site();
     if wanted("speed") {
         speed(&planet);
+    }
+    if wanted("profile") {
+        profile(&planet);
     }
     let n = 900;
     let maps = [

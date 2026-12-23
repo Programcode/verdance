@@ -1,8 +1,6 @@
 //! Rivers cutting land. Water runs from every cell to its lowest neighbour, gathers, and lowers the ground it crosses.
 
 use rayon::prelude::*;
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 /// Marks a missing neighbour at the edge of a square.
 pub const NONE: u32 = u32::MAX;
@@ -42,6 +40,38 @@ impl Mesh for SquareMesh {
     }
 }
 
+/// A queue that hands out the smallest key first, for keys never smaller than the last one taken.
+/// Water only ever climbs while filling, so this holds, and it is several times faster than a heap.
+struct Rising {
+    buckets: Vec<Vec<u64>>,
+    last: u64,
+}
+
+impl Rising {
+    fn new() -> Self {
+        Self { buckets: vec![Vec::new(); 65], last: 0 }
+    }
+
+    fn push(&mut self, key: u64) {
+        debug_assert!(key >= self.last);
+        self.buckets[64 - (key ^ self.last).leading_zeros() as usize].push(key);
+    }
+
+    fn pop(&mut self) -> Option<u64> {
+        if self.buckets[0].is_empty() {
+            let i = self.buckets.iter().position(|b| !b.is_empty())?;
+            let mut moved = std::mem::take(&mut self.buckets[i]);
+            self.last = *moved.iter().min().unwrap();
+            for key in moved.drain(..) {
+                self.push(key);
+            }
+            // Keep the memory for the next round.
+            self.buckets[i] = moved;
+        }
+        self.buckets[0].pop()
+    }
+}
+
 /// Where water goes: cells ordered from outlets upstream, each with the neighbour it drains to.
 pub struct Flow {
     pub order: Vec<u32>,
@@ -60,22 +90,21 @@ pub fn flow(mesh: &impl Mesh, height: &[f32], fixed: &[bool], rain: impl Fn(usiz
     let key = |h: f32, i: u32| {
         let b = h.to_bits();
         let b = if b >> 31 == 1 { !b } else { b | 0x8000_0000 };
-        Reverse(((b as u64) << 32) | i as u64)
+        ((b as u64) << 32) | i as u64
     };
-    let start: Vec<_> = (0..len).filter(|&i| fixed[i]).map(|i| key(height[i], i as u32)).collect();
-    for Reverse(k) in &start {
-        let i = (*k & 0xffff_ffff) as usize;
+    let mut queue = Rising::new();
+    for i in (0..len).filter(|&i| fixed[i]) {
         filled[i] = height[i];
+        queue.push(key(height[i], i as u32));
     }
-    let mut heap = BinaryHeap::from(start);
-    while let Some(Reverse(k)) = heap.pop() {
+    while let Some(k) = queue.pop() {
         let i = (k & 0xffff_ffff) as usize;
         order.push(i as u32);
         for j in mesh.neighbours(i) {
             if j != NONE && filled[j as usize] == f32::INFINITY {
                 let lift = filled[i] + (filled[i].abs() * 3e-7).max(1e-4);
                 filled[j as usize] = height[j as usize].max(lift);
-                heap.push(key(filled[j as usize], j));
+                queue.push(key(filled[j as usize], j));
             }
         }
     }
