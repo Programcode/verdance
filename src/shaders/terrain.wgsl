@@ -319,10 +319,10 @@ fn fs(in: Out) -> @location(0) vec4f {
     let plain = vec3f(1.0);
     let mossy = mix(vec3f(0.34, 0.27, 0.42), vec3f(0.62, 0.48, 0.50), saturate(broad + tuft));
     // Seen along the light, leaves hide their own shadows.
-    let leafy = mix(vec3f(0.95, 1.10, 1.05), vec3f(2.05, 1.75, 1.15), broad)
+    let leafy = mix(vec3f(0.95, 1.10, 1.05), vec3f(2.05, 1.75, 1.15), saturate(broad + (0.74 - moisture) * 1.9))
         * (0.75 + 0.5 * pow(saturate(dot(v, frame.sun_dir) * 0.5 + 0.5), 3.0))
         // From high up only the sunlit tops are left to see.
-        * mix(1.0, 2.4, smoothstep(12000.0, 90000.0, dist));
+        * mix(1.0, 1.6, smoothstep(12000.0, 45000.0, dist));
     var layers = array<Layer, 12>(
         Layer(SOIL, 2.0, 1.0, false, plain),
         Layer(LITTER, 2.0, litter, false, plain),
@@ -364,7 +364,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         b.color *= layer.tint;
         if i <= 3 {
             // Dry country bleaches to straw and dust.
-            b.color = mix(b.color, vec3f(0.27, 0.205, 0.12) * (0.55 + 0.9 * b.height), dry * 0.85) * (0.75 + 0.5 * broad);
+            b.color = mix(b.color, vec3f(0.26, 0.235, 0.09) * (0.55 + 0.9 * b.height), dry * 0.85) * (0.75 + 0.5 * broad);
         }
         if i == first {
             g = b;
@@ -425,7 +425,7 @@ fn fs(in: Out) -> @location(0) vec4f {
 
     // Rivers from afar. Closer in, the real water surface lies over this.
     let level = tile_level(in.ids);
-    let channel = saturate(0.5 - edge / soft) * step(e, 0.98) * clamp(70.0 / soft, 0.12, 1.0);
+    let channel = saturate(0.5 - edge / soft) * step(e, 0.98) * clamp(150.0 / soft, 0.12, 1.0);
     let river = channel * select(select(0.0, m, level == RIVER_LEVEL), 1.0, level < RIVER_LEVEL);
     g.color = mix(g.color, vec3f(0.012, 0.020, 0.014), river);
     g.n = normalize(mix(g.n, vec3f(0.0, 0.0, 1.0), river));

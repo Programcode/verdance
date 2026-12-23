@@ -84,6 +84,26 @@ struct View {
     fov: f64,
 }
 
+/// How far the land rises and falls within five kilometres, at growing distances from the landmark.
+fn hilly(planet: &Planet) {
+    let (e, n, up) = east_north_up(planet.site().landmark);
+    for ring in [15e3, 25e3, 40e3, 60e3, 90e3, 130e3, 200e3, 300e3] {
+        let mut rises: Vec<(f64, f64, f64)> = (0..48)
+            .map(|i| {
+                let (s, c) = (i as f64 * std::f64::consts::TAU / 48.0).sin_cos();
+                let at = |x: f64, y: f64| planet.surface((up + (e * (c * ring + x) + n * (s * ring + y)) / R).normalize(), 200.0);
+                let around: Vec<Surface> = (0..121).map(|k| at((k % 11) as f64 * 500.0 - 2500.0, (k / 11) as f64 * 500.0 - 2500.0)).collect();
+                let (low, high) = around.iter().fold((f64::MAX, f64::MIN), |(a, b), s| (a.min(s.height), b.max(s.height)));
+                (high - low, around.iter().map(|s| s.forest as f64).sum::<f64>() / 121.0, low)
+            })
+            .filter(|r| r.2 > 0.0)
+            .collect();
+        rises.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (n, q) = (rises.len(), |k: usize| rises[(rises.len() - 1) * k / 4].0);
+        println!("{:>4} km out: rise in 5 km {:>5.0} {:>5.0} {:>5.0} m (quarters), forest {:.2}", ring / 1e3, q(1), q(2), q(3), rises.iter().map(|r| r.1).sum::<f64>() / n.max(1) as f64);
+    }
+}
+
 /// Walks outward along each picture column and paints whatever rises above what is already painted.
 fn view(planet: &dyn Ground, light_from: Option<DVec3>, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3> {
     let (radius, dust) = (planet.radius(), !planet.has_air());
@@ -287,6 +307,9 @@ fn main() {
     if wanted("speed") {
         speed(&planet);
     }
+    if wanted("hilly") {
+        hilly(&planet);
+    }
     if wanted("profile") {
         profile(&planet);
     }
@@ -315,6 +338,7 @@ fn main() {
         ("1000km", site.landmark, 1e6),
         ("460km", site.landmark, 4.6e5),
         ("100km", site.landmark, 1e5),
+        ("200km", site.landmark, 2e5),
         ("40km", site.valley, 4e4),
         ("10km", site.landing, 1e4),
         ("summit", site.landmark, 2.6e3),
