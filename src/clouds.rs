@@ -19,9 +19,9 @@ pub const SHADOW_WGSL: &str = include_str!("shaders/clouds_shadow_map.wgsl");
 const BIG_NOISE: u32 = 128;
 const FINE_NOISE: u32 = 64;
 const GLOBE: u32 = 1024;
-const SITE_MAP: u32 = 1024;
+const SITE_MAP: u32 = 2048;
 /// Half width of the fine weather map around the landmark.
-const SITE_REACH: f64 = 260_000.0;
+const SITE_REACH: f64 = 560_000.0;
 const SHADE: u32 = 384;
 const LEVELS: usize = 3;
 const BLUE: u32 = 64;
@@ -52,10 +52,10 @@ struct Budget {
 impl Quality {
     fn budget(self) -> Budget {
         let (steps, light_steps, scale, pattern) = match self {
-            Quality::Low => (32, 4, 3, 2),
-            Quality::Medium => (48, 5, 2, 2),
-            Quality::High => (72, 5, 2, 1),
-            Quality::Still => (128, 6, 2, 1),
+            Quality::Low => (32, 2, 3, 2),
+            Quality::Medium => (48, 3, 2, 2),
+            Quality::High => (72, 4, 2, 1),
+            Quality::Still => (128, 4, 2, 1),
         };
         Budget { steps, light_steps, scale, pattern }
     }
@@ -122,6 +122,7 @@ pub struct Clouds {
     site: Site,
     field: wgpu::Buffer,
     field_group: wgpu::BindGroup,
+    seen_group: wgpu::BindGroup,
     levels: wgpu::Buffer,
     shade_group: wgpu::BindGroup,
     shade_pipeline: wgpu::ComputePipeline,
@@ -133,6 +134,9 @@ pub struct Clouds {
     over_layout: wgpu::BindGroupLayout,
     blue: wgpu::TextureView,
     sized: Sized,
+    /// Where each level of the shadow map was last drawn: across the sun, then half width.
+    shade_at: [DVec3; LEVELS],
+    shade_sun: DVec3,
     /// Counts drawn frames since the picture last had to start over.
     age: u32,
 }
@@ -162,33 +166,32 @@ impl Clouds {
         let clamped = sampler(wgpu::AddressMode::ClampToEdge, "cloud maps");
 
         let field = uniform(gpu, "cloud field", size_of::<Field>());
-        let field_layout = layout(
-            gpu,
-            "cloud field",
-            &[
-                entry(0, both, uniform_type()),
-                entry(1, compute, texture_type(wgpu::TextureViewDimension::Cube)),
-                entry(2, compute, texture_type(wgpu::TextureViewDimension::D2)),
-                entry(3, compute, texture_type(wgpu::TextureViewDimension::D3)),
-                entry(4, compute, texture_type(wgpu::TextureViewDimension::D3)),
-                entry(5, compute, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-                entry(6, compute, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            ],
-        );
+        let field_entries = [
+            entry(0, both, uniform_type()),
+            entry(1, compute, texture_type(wgpu::TextureViewDimension::Cube)),
+            entry(2, compute, texture_type(wgpu::TextureViewDimension::D2)),
+            entry(3, compute, texture_type(wgpu::TextureViewDimension::D3)),
+            entry(7, compute, texture_type(wgpu::TextureViewDimension::D3)),
+            entry(8, compute, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(9, compute, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+        ];
         use wgpu::BindingResource::{Sampler, TextureView};
-        let field_group = group(
-            gpu,
-            &field_layout,
-            &[
-                field.as_entire_binding(),
-                TextureView(&globe),
-                TextureView(&near),
-                TextureView(&big),
-                TextureView(&fine),
-                Sampler(&tiled),
-                Sampler(&clamped),
-            ],
-        );
+        let bound = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let field_bound = [
+            bound(0, field.as_entire_binding()),
+            bound(1, TextureView(&globe)),
+            bound(2, TextureView(&near)),
+            bound(3, TextureView(&big)),
+            bound(7, TextureView(&fine)),
+            bound(8, Sampler(&tiled)),
+            bound(9, Sampler(&clamped)),
+        ];
+        let make_group = |layout, entries: &[_]| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("cloud field"), layout, entries })
+        };
+        // Drawing the shadow map can't also read it, so that pass gets the field alone.
+        let field_layout = layout(gpu, "cloud field", &field_entries);
+        let field_group = make_group(&field_layout, &field_bound);
 
         let levels = uniform(gpu, "cloud shade levels", size_of::<[ShadeLevel; LEVELS]>());
         let map = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -225,6 +228,9 @@ impl Clouds {
             sampler: sampler(wgpu::AddressMode::ClampToEdge, "cloud shade"),
         };
 
+        let seen_layout = layout(gpu, "clouds seen", &[&field_entries[..], &CloudShade::layout_entries()].concat());
+        let seen_group = make_group(&seen_layout, &[&field_bound[..], &shade.entries()].concat());
+
         let d2 = wgpu::TextureViewDimension::D2;
         let loaded = wgpu::TextureSampleType::Float { filterable: false };
         let trace_layout = layout(
@@ -253,19 +259,19 @@ impl Clouds {
             &[texture_entry(0, wgpu::TextureSampleType::Depth), texture_entry(1, loaded)],
         );
 
-        let pipeline = |label: &str, source: &str, entry: &str, last: &wgpu::BindGroupLayout| {
-            let module = gpu.shader_parts(label, &[FIELD, source]);
-            compute_pipeline(gpu, label, &module, entry, &[&globals.layout, &field_layout, last])
+        let pipeline = |label: &str, source: &str, entry: &str, field, last: &wgpu::BindGroupLayout| {
+            let module = gpu.shader_parts(label, &[FIELD, SHADOW_WGSL, source]);
+            compute_pipeline(gpu, label, &module, entry, &[&globals.layout, field, last])
         };
-        let shade_pipeline = pipeline("cloud shade", include_str!("shaders/clouds_shade.wgsl"), "draw_shade", &shade_layout);
-        let trace_pipeline = pipeline("cloud trace", include_str!("shaders/clouds_trace.wgsl"), "trace", &trace_layout);
+        let shade_pipeline = pipeline("cloud shade", include_str!("shaders/clouds_shade.wgsl"), "draw_shade", &field_layout, &shade_layout);
+        let trace_pipeline = pipeline("cloud trace", include_str!("shaders/clouds_trace.wgsl"), "trace", &seen_layout, &trace_layout);
         let blend_pipeline =
-            pipeline("cloud blend", include_str!("shaders/clouds_blend.wgsl"), "blend_frames", &blend_layout);
+            pipeline("cloud blend", include_str!("shaders/clouds_blend.wgsl"), "blend_frames", &seen_layout, &blend_layout);
         let over = gpu.shader_parts("cloud over", &[FIELD, include_str!("shaders/clouds_over.wgsl")]);
         let over_pipeline = gpu.fullscreen_pipeline(
             "cloud over",
             &over,
-            &[&globals.layout, &field_layout, &over_layout],
+            &[&globals.layout, &seen_layout, &over_layout],
             HDR_FORMAT,
             Some(OVER_BACKGROUND),
         );
@@ -278,6 +284,7 @@ impl Clouds {
             site: *site,
             field,
             field_group,
+            seen_group,
             levels,
             shade_group,
             shade_pipeline,
@@ -289,6 +296,8 @@ impl Clouds {
             over_layout,
             blue,
             sized,
+            shade_at: [DVec3::ZERO; LEVELS],
+            shade_sun: DVec3::ZERO,
             age: 0,
         }
     }
@@ -349,15 +358,24 @@ impl Clouds {
         let b = forward.dot(view.eye);
         let disc = b * b - (view.eye.length_squared() - PLANET_RADIUS * PLANET_RADIUS);
         let ahead = if b < 0.0 && disc > 0.0 { -b - disc.sqrt() } else { (2.0 * PLANET_RADIUS * height.max(1.0)).sqrt() };
+        // Clouds drift slowly, so in play each frame redraws one level and the others stay where they were.
+        let all = !reuse || self.shade_sun.dot(sun) < 1.0 - 1e-9;
+        self.shade_sun = sun;
         let levels: [ShadeLevel; LEVELS] = std::array::from_fn(|i| {
-            let half = finest * 4f64.powi(i as i32);
-            let focus = view.eye + forward * ahead.min(half * 0.6 + height * 1.5);
-            let texel = half * 2.0 / SHADE as f64;
-            let snap = |axis: DVec3| ((focus.dot(axis) / texel).round() * texel - view.eye.dot(axis)) as f32;
+            let draw = all || self.age as usize % LEVELS == i;
+            if draw {
+                let half = finest * 4f64.powi(i as i32);
+                let focus = view.eye + forward * ahead.min(half * 0.6 + height * 1.5);
+                let texel = half * 2.0 / SHADE as f64;
+                let snap = |axis: DVec3| (focus.dot(axis) / texel).round() * texel;
+                self.shade_at[i] = DVec3::new(snap(x), snap(y), half);
+            }
+            let at = self.shade_at[i];
+            let center = DVec2::new(at.x - view.eye.dot(x), at.y - view.eye.dot(y)).as_vec2();
             ShadeLevel {
                 x: x.as_vec3().extend(0.0),
                 y: y.as_vec3().extend(0.0),
-                center: Vec4::new(snap(x), snap(y), half as f32, 0.0),
+                center: Vec4::new(center.x, center.y, at.z as f32, draw as u32 as f32),
             }
         });
         gpu.queue.write_buffer(&self.levels, 0, bytemuck::cast_slice(&levels));
@@ -379,7 +397,7 @@ impl Clouds {
         {
             let mut pass = begin(encoder, "clouds");
             pass.set_bind_group(0, &globals.bind_group, &[]);
-            pass.set_bind_group(1, &self.field_group, &[]);
+            pass.set_bind_group(1, &self.seen_group, &[]);
             pass.set_pipeline(&self.trace_pipeline);
             pass.set_bind_group(2, &s.trace, &[]);
             pass.dispatch_workgroups(s.traced.0.div_ceil(8), s.traced.1.div_ceil(8), 1);
@@ -390,7 +408,7 @@ impl Clouds {
         let mut pass = color_pass(encoder, "cloud over", &targets.hdr, wgpu::LoadOp::Load);
         pass.set_pipeline(&self.over_pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
-        pass.set_bind_group(1, &self.field_group, &[]);
+        pass.set_bind_group(1, &self.seen_group, &[]);
         pass.set_bind_group(2, &s.over[turn], &[]);
         pass.draw(0..3, 0..1);
         drop(pass);

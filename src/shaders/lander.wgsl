@@ -44,7 +44,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
     let up = up_at(in.pos);
     // Dust and mud climb from the feet, paint is rubbed thin in patches.
     let rough_spots = grain(in.own * 5.0) * 0.6 + grain(in.own * 19.0) * 0.4;
-    let mud = smoothstep(1.5, 0.1, in.own.y + (rough_spots - 0.5) * 0.9) * in.finish.y;
+    let mud = (1.0 - smoothstep(0.1, 1.5, in.own.y + (rough_spots - 0.5) * 0.9)) * in.finish.y;
     let worn = smoothstep(0.62, 0.74, rough_spots) * in.finish.y * (1.0 - in.finish.x);
     var color = mix(in.paint.rgb, in.paint.rgb * 0.45 + 0.05, worn * 0.7);
     color = mix(color, vec3f(0.13, 0.095, 0.055), mud * 0.85);
@@ -72,7 +72,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
     let around = open * (color * (1.0 - metal) * sky_irradiance(in.pos, n) + rim * sky_irradiance(in.pos, mirror)) / 3.14159;
     // Glass and clean paint mirror the sky itself.
     let above = smoothstep(-0.05, 0.1, dot(mirror, up));
-    let shine = rim * (sky_radiance(mirror) - sky_irradiance(in.pos, mirror) / 3.14159) * above * smoothstep(0.35, 0.05, rough);
+    let shine = rim * (sky_radiance(mirror) - sky_irradiance(in.pos, mirror) / 3.14159) * above * (1.0 - smoothstep(0.05, 0.35, rough));
     let total = direct + around + shine + in.paint.rgb * in.finish.z;
     let luma = vec3f(0.3, 0.6, 0.1);
     return vec4f(total, dot(around, luma) / max(dot(total, luma), 1e-6));
