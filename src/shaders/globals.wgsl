@@ -20,6 +20,8 @@ struct Frame {
     size: vec2f,
     // Subpixel shift in clip space, already part of view_proj.
     jitter: vec2f,
+    // Valley haze: floor in km, 1 / depth in km, extinction per km at the floor. See sky.rs.
+    haze: vec4f,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 

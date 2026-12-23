@@ -12,7 +12,7 @@ use crate::light::Light;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::post::Post;
 use crate::shadow::Shadow;
-use crate::sky::Sky;
+use crate::sky::{Haze, Sky, Tables};
 use crate::terrain::Terrain;
 use crate::view::View;
 use crate::water::Water;
@@ -39,13 +39,16 @@ pub struct Frame {
     pub time: f32,
     pub size: [f32; 2],
     pub jitter: [f32; 2],
+    pub haze: [f32; 4],
 }
 
-/// The frame uniform, bound as group 0 by every pipeline.
+/// The frame uniform and air tables, bound as group 0 by every pipeline.
 pub struct Globals {
     pub frame: Frame,
     /// The view this frame was built from, for work that needs f64.
     pub view: View,
+    pub haze: Haze,
+    pub air: Tables,
     pub buffer: wgpu::Buffer,
     pub layout: wgpu::BindGroupLayout,
     pub bind_group: wgpu::BindGroup,
@@ -79,7 +82,7 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
-        let globals = Globals::new(gpu);
+        let globals = Globals::new(gpu, Haze::for_planet(&planet));
         let targets = Targets::new(gpu, size);
         Self {
             terrain: Terrain::new(gpu, &globals, planet),
@@ -121,6 +124,7 @@ impl Renderer {
         self.update_globals(gpu, view);
         let (g, t) = (&self.globals, &self.targets);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.sky.prepare(g, &mut encoder);
         self.shadow.draw(gpu, g, t, &mut encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -183,36 +187,43 @@ impl Renderer {
             time: view.time as f32,
             size: [w as f32, h as f32],
             jitter: [0.0; 2],
+            haze: self.globals.haze.uniform(),
         };
         gpu.queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&self.globals.frame));
     }
 }
 
 impl Globals {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, haze: Haze) -> Self {
+        let air = Tables::new(gpu);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<Frame>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let frame = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
+            entries: &[&[frame], &Tables::layout_entries()[..]].concat(),
         });
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame"),
             layout: &layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+            entries: &[
+                &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }],
+                &air.entries()[..],
+            ]
+            .concat(),
         });
         let view = View {
             eye: DVec3::Y * PLANET_RADIUS * 2.0,
@@ -221,7 +232,7 @@ impl Globals {
             sun_dir: Vec3::Y,
             time: 0.0,
         };
-        Self { frame: Zeroable::zeroed(), view, buffer, layout, bind_group }
+        Self { frame: Zeroable::zeroed(), view, haze, air, buffer, layout, bind_group }
     }
 }
 

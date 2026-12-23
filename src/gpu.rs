@@ -3,8 +3,8 @@
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-const GLOBALS: &str = include_str!("shaders/globals.wgsl");
-const ATMOSPHERE: &str = include_str!("shaders/atmosphere.wgsl");
+pub const GLOBALS: &str = include_str!("shaders/globals.wgsl");
+pub const ATMOSPHERE: &str = include_str!("shaders/atmosphere.wgsl");
 
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
@@ -25,7 +25,7 @@ impl Gpu {
         let info = adapter.get_info();
         eprintln!("Drawing with {} ({:?})", info.name, info.backend);
         // Block compression and timestamps help where present. Nothing may depend on them.
-        let wanted = wgpu::Features::TIMESTAMP_QUERY;
+        let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::DUAL_SOURCE_BLENDING;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("verdance"),
             required_features: adapter.features() & wanted,

@@ -1,45 +1,240 @@
-// Rough stand-in, owned by the sky work. Other passes call these three functions.
+// Air, owned by the sky work. Other passes call `sun_transmittance`, `sky_irradiance`,
+// `air_between` and `apply_haze`. Positions going in are metres relative to the eye.
+// Everything inside works in kilometres and in heights above sea level, never in
+// distances from the planet's centre, because f32 cannot resolve a person at 6371 km.
+//
+// Scattering follows Hillaire 2020. Tables are filled by sky_lut.wgsl.
 
-const HAZE_HEIGHT: f32 = 8000.0;
-const RAYLEIGH: vec3f = vec3f(5.8e-6, 13.5e-6, 33.1e-6);
+@group(0) @binding(1) var air_sampler: sampler;
+// Sunlight left at (sun height, altitude).
+@group(0) @binding(2) var transmittance_lut: texture_2d<f32>;
+// Light from the whole sky: average, upward and sunward parts.
+@group(0) @binding(3) var irradiance_lut: texture_2d_array<f32>;
+// The sky around the eye: (azimuth from the sun, angle above the horizon).
+// Layer 0 is air plus bounced light, layer 1 is haze lit by the sun, before its phase function.
+@group(0) @binding(4) var sky_lut: texture_2d_array<f32>;
+// The same split between the eye and a distance. The two halves are stacked in z.
+@group(0) @binding(5) var air_lut: texture_3d<f32>;
+
+const PLANET_KM: f32 = 6371.0;
+const AIR_KM: f32 = 100.0;
+// sqrt((R + AIR)^2 - R^2)
+const AIR_CHORD_KM: f32 = 1133.2696;
+const PI: f32 = 3.14159265;
+
+const RAYLEIGH: vec3f = vec3f(5.802e-3, 13.558e-3, 33.1e-3);
+const OZONE: vec3f = vec3f(0.650e-3, 1.881e-3, 0.085e-3);
+const HAZE_ALBEDO: vec3f = vec3f(0.97, 0.96, 0.945);
+// Fine dust everywhere, thinning over 1.2 km. Valley haze comes on top, from frame.haze.
+const DUST: f32 = 4.4e-3;
+
+// Air, haze and ozone at an altitude. x and z scale the constants above, y is extinction per km.
+fn air_density(h: f32) -> vec3f {
+    let low = frame.haze.z * exp(-max(h - frame.haze.x, 0.0) * frame.haze.y);
+    return vec3f(exp(-h / 8.0), DUST * exp(-h / 1.2) + low, max(0.0, 1.0 - abs(h - 25.0) / 15.0));
+}
+
+fn air_extinction(d: vec3f) -> vec3f {
+    return RAYLEIGH * d.x + vec3f(d.y) + OZONE * d.z;
+}
+
+// sqrt(r^2 - R^2): how far the horizon is.
+fn horizon_km(h: f32) -> f32 {
+    return sqrt(max(h, 0.0) * (2.0 * PLANET_KM + max(h, 0.0)));
+}
+
+// Altitude after going `t` km from altitude h along a ray whose zenith cosine is mu.
+fn height_along(h: f32, mu: f32, t: f32) -> f32 {
+    let n = h * (2.0 * PLANET_KM + h) + 2.0 * (PLANET_KM + h) * mu * t + t * t;
+    return n / (sqrt(max(PLANET_KM * PLANET_KM + n, 0.0)) + PLANET_KM);
+}
+
+fn eye_km() -> f32 {
+    return max(frame.eye_height * 1e-3, 0.001);
+}
+
+// Altitude in km and the sun's zenith cosine at a position.
+fn air_place(pos: vec3f) -> vec2f {
+    let p = pos * 1e-3;
+    let t = length(p);
+    let mu = dot(p, frame.eye_up) / max(t, 1e-6);
+    let h0 = frame.eye_height * 1e-3;
+    let h = height_along(h0, mu, t);
+    let sun = ((PLANET_KM + h0) * dot(frame.eye_up, frame.sun_dir) + dot(p, frame.sun_dir)) / (PLANET_KM + h);
+    return vec2f(clamp(h, 0.0, AIR_KM), clamp(sun, -1.0, 1.0));
+}
+
+fn transmittance_uv(h: f32, mu: f32) -> vec2f {
+    let size = vec2f(256.0, 128.0);
+    let r = PLANET_KM + h;
+    let rho = horizon_km(h);
+    let to_top = max((AIR_KM - h) * (2.0 * PLANET_KM + AIR_KM + h), 0.0);
+    let d = max(-r * mu + sqrt(max(r * r * mu * mu + to_top, 0.0)), 0.0);
+    let near = AIR_KM - h;
+    let x = vec2f((d - near) / (rho + AIR_CHORD_KM - near), rho / AIR_CHORD_KM);
+    return (clamp(x, vec2f(0.0), vec2f(1.0)) * (size - 1.0) + 0.5) / size;
+}
+
+// How much of the sun's disc is above the horizon seen from altitude h.
+fn sun_above_horizon(h: f32, mu: f32) -> f32 {
+    let r = PLANET_KM + h;
+    return smoothstep(-0.0047, 0.0047, (mu + horizon_km(h) / r) * r / PLANET_KM);
+}
+
+fn sunlight_at(h: f32, mu: f32) -> vec3f {
+    return textureSampleLevel(transmittance_lut, air_sampler, transmittance_uv(h, mu), 0.0).rgb * sun_above_horizon(h, mu);
+}
 
 // Sunlight colour reaching an eye-relative position, 0..1, before shadows.
 fn sun_transmittance(pos: vec3f) -> vec3f {
-    let up = up_at(pos);
-    let h = max(length(pos - frame.planet_center) - frame.planet_radius, 0.0);
-    let mu = dot(up, frame.sun_dir);
-    let air = exp(-h / HAZE_HEIGHT) * HAZE_HEIGHT / (max(mu, 0.0) + 0.05);
-    return exp(-(RAYLEIGH + 4e-6) * air) * smoothstep(-0.08, 0.02, mu);
+    let at = air_place(pos);
+    return sunlight_at(at.x, at.y);
 }
 
-// Light from the whole sky on a surface facing `normal`.
+// Tables over (sun height, altitude) spend their texels around sunset and near the ground.
+fn sun_table_uv(h: f32, mu: f32, size: vec2f) -> vec2f {
+    let x = vec2f(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), sqrt(clamp(h / AIR_KM, 0.0, 1.0)));
+    return (x * (size - 1.0) + 0.5) / size;
+}
+
+// Starlight and airglow, so night is dark but not black.
+const NIGHT: vec3f = vec3f(0.9e-4, 1.3e-4, 2.2e-4);
+
+// Light from the whole sky on a surface facing `normal`, including light bounced off the ground.
 fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let up = up_at(pos);
-    let day = smoothstep(-0.15, 0.3, dot(up, frame.sun_dir));
-    return frame.sun_illuminance * day * vec3f(0.07, 0.11, 0.18) * (0.6 + 0.4 * dot(normal, up));
+    let at = air_place(pos);
+    let uv = sun_table_uv(at.x, at.y, vec2f(64.0, 16.0));
+    let even = textureSampleLevel(irradiance_lut, air_sampler, uv, 0, 0.0).rgb;
+    let upward = textureSampleLevel(irradiance_lut, air_sampler, uv, 1, 0.0).rgb;
+    let sunward = textureSampleLevel(irradiance_lut, air_sampler, uv, 2, 0.0).rgb;
+    let side = frame.sun_dir - up * at.y;
+    let toward = dot(normal, side) / max(length(side), 1e-3);
+    let light = max(even + upward * dot(normal, up) + sunward * toward, even * 0.1);
+    return frame.sun_illuminance * (light + NIGHT);
+}
+
+fn rayleigh_phase(mu: f32) -> f32 {
+    return 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+}
+
+fn lobe(mu: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * mu, 1e-4), 1.5));
+}
+
+// Haze throws light forward: a tight glow around the sun and a wide one that fills the air.
+fn haze_phase(mu: f32) -> f32 {
+    return 0.55 * lobe(mu, 0.82) + 0.45 * lobe(mu, 0.35);
+}
+
+// Where a ray from the eye runs through the air, km. `ground` is true for rays that end on it.
+struct AirSpan { start: f32, end: f32 };
+fn air_span(h: f32, mu: f32, ground: bool) -> AirSpan {
+    let r = PLANET_KM + h;
+    let b = r * mu;
+    let over = (h - AIR_KM) * (2.0 * PLANET_KM + h + AIR_KM);
+    let root = sqrt(max(b * b - over, 0.0));
+    let start = select(0.0, max(-b - root, 0.0), h > AIR_KM);
+    if ground {
+        let rho = horizon_km(h);
+        return AirSpan(start, max(rho * rho / max(-b + sqrt(max(b * b - rho * rho, 0.0)), 1e-6), start));
+    }
+    return AirSpan(start, max(-b + root, start));
+}
+
+const SKY_SIZE: vec2f = vec2f(64.0, 96.0);
+const AIR_SIZE: vec3f = vec3f(48.0, 32.0, 32.0); // y and z are each stored twice
+
+// The horizon's zenith angle, and the zenith angle where air ends above it.
+fn sky_angles(h: f32) -> vec2f {
+    let horizon = 0.5 * PI + atan2(horizon_km(h), PLANET_KM);
+    if h <= AIR_KM { return vec2f(horizon, 0.0); }
+    let over = sqrt((h - AIR_KM) * (2.0 * PLANET_KM + h + AIR_KM));
+    return vec2f(horizon, 0.5 * PI + atan2(over, PLANET_KM + AIR_KM));
+}
+
+// A direction as (azimuth from the sun 0..1, 0..1 away from the horizon, 1 if it meets the ground).
+// y passes 1 where a ray misses the air.
+fn sky_coord(dir: vec3f) -> vec3f {
+    let mu = clamp(dot(dir, frame.eye_up), -1.0, 1.0);
+    let flat_dir = dir - frame.eye_up * mu;
+    let flat_sun = frame.sun_dir - frame.eye_up * dot(frame.eye_up, frame.sun_dir);
+    let azimuth = acos(clamp(dot(flat_dir, flat_sun) / max(length(flat_dir) * length(flat_sun), 1e-6), -1.0, 1.0)) / PI;
+    let angles = sky_angles(eye_km());
+    let above = angles.x - acos(mu);
+    if above < 0.0 {
+        return vec3f(azimuth, sqrt(-above / (PI - angles.x)), 1.0);
+    }
+    return vec3f(azimuth, sqrt(above / (angles.x - angles.y)), 0.0);
+}
+
+// Distances near the eye get the most slices near the ground. Higher up, both ends do.
+fn slice_of(x: f32) -> f32 {
+    let t = clamp(x, 0.0, 1.0);
+    return select(acos(1.0 - 2.0 * t) / PI, pow(t, 1.0 / 3.0), frame.eye_height < 12000.0);
+}
+fn slice_distance(w: f32) -> f32 {
+    return select(0.5 - 0.5 * cos(w * PI), w * w * w, frame.eye_height < 12000.0);
+}
+
+// Slices stop well past anything solid instead of running out to space.
+fn air_volume_span(h: f32, mu: f32, ground: bool) -> AirSpan {
+    let span = air_span(h, mu, ground);
+    return AirSpan(span.start, min(span.end, span.start + 1.5 * horizon_km(min(h, AIR_KM)) + 250.0 + 2.0 * max(h - AIR_KM, 0.0)));
+}
+
+struct Air {
+    // Light the air adds in front.
+    light: vec3f,
+    // How much of the background survives, per colour.
+    through: vec3f,
+};
+
+fn air_from(main: vec4f, haze: vec4f, mu_sun: f32) -> Air {
+    return Air(
+        (main.rgb + haze.rgb * haze_phase(mu_sun)) * frame.sun_illuminance,
+        exp(-RAYLEIGH * main.a - vec3f(haze.a)),
+    );
+}
+
+// Air between the eye and a position.
+fn air_to(pos: vec3f) -> Air {
+    let t = length(pos);
+    let dir = pos / max(t, 1e-3);
+    let at = sky_coord(dir);
+    if at.y > 1.0 { return Air(vec3f(0.0), vec3f(1.0)); }
+    let span = air_volume_span(eye_km(), dot(dir, frame.eye_up), at.z > 0.5);
+    let w = slice_of((t * 1e-3 - span.start) / max(span.end - span.start, 1e-6));
+    let texel = vec3f(at.x, at.y, w) * (AIR_SIZE - 1.0) + 0.5 + vec3f(0.0, at.z * AIR_SIZE.y, 0.0);
+    let size = AIR_SIZE * vec3f(1.0, 2.0, 2.0);
+    let main = textureSampleLevel(air_lut, air_sampler, texel / size, 0.0);
+    let haze = textureSampleLevel(air_lut, air_sampler, (texel + vec3f(0.0, 0.0, AIR_SIZE.z)) / size, 0.0);
+    return air_from(main, haze, dot(dir, frame.sun_dir));
+}
+
+// The open sky in a direction, without sun disc or stars. Good for reflections.
+// Below the horizon it returns the horizon.
+fn sky_air(dir: vec3f) -> Air {
+    let at = sky_coord(dir);
+    if at.z < 0.5 && at.y > 1.0 { return Air(vec3f(0.0), vec3f(1.0)); }
+    let uv = (vec2f(at.x, at.y * (1.0 - at.z)) * (SKY_SIZE - 1.0) + 0.5) / SKY_SIZE;
+    let main = textureSampleLevel(sky_lut, air_sampler, uv, 0, 0.0);
+    let haze = textureSampleLevel(sky_lut, air_sampler, uv, 1, 0.0);
+    return air_from(main, haze, dot(dir, frame.sun_dir));
+}
+
+fn sky_radiance(dir: vec3f) -> vec3f {
+    return sky_air(dir).light;
 }
 
 // Air between the eye and `pos`: rgb is light added, a is how much of the background is left.
 fn air_between(pos: vec3f) -> vec4f {
-    let dist = length(pos);
-    let ray = pos / max(dist, 1e-3);
-    var light = vec3f(0.0);
-    var depth = 0.0;
-    let steps = 12;
-    let dt = dist / f32(steps);
-    for (var i = 0; i < steps; i++) {
-        let p = ray * dt * (f32(i) + 0.5);
-        let h = max(length(p - frame.planet_center) - frame.planet_radius, 0.0);
-        let d = exp(-h / HAZE_HEIGHT) * dt;
-        depth += d;
-        light += exp(-RAYLEIGH * depth) * d * sun_transmittance(p) * RAYLEIGH;
-    }
-    let mu = dot(ray, frame.sun_dir);
-    let phase = 0.0597 * (1.0 + mu * mu) + 0.02 * pow(max(mu, 0.0), 8.0);
-    return vec4f(light * phase * frame.sun_illuminance * 1.6, exp(-dot(RAYLEIGH, vec3f(0.333)) * depth));
+    let air = air_to(pos);
+    return vec4f(air.light, dot(air.through, vec3f(0.3, 0.5, 0.2)));
 }
 
 fn apply_haze(color: vec3f, pos: vec3f) -> vec3f {
-    let air = air_between(pos);
-    return color * air.a + air.rgb;
+    let air = air_to(pos);
+    return color * air.through + air.light;
 }
