@@ -191,7 +191,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         let at = in.place + w.slope * 0.05;
         let leaf = textureSampleGrad(ground_color, ripple_sampler, (at + slide) * k, AFLOAT, dx * k, dy * k);
         let drift = textureSampleGrad(ground_color, ripple_sampler, (in.place + slide) / 32.0, SNOW, dx / 32.0, dy / 32.0).a;
-        let gather = smoothstep(0.62, 0.40, drift + smoothstep(0.1, 2.2, thick) * 0.16);
+        let gather = 1.0 - smoothstep(0.40, 0.62, drift + smoothstep(0.1, 2.2, thick) * 0.16);
         let lies = smoothstep(0.35, 0.65, leaf.a) * gather * near;
         let lit = leaf.rgb / PI * (sunlight * (down + 0.15) + sky);
         color = mix(color, lit + sky_radiance(reflect(-v, up)) * 0.04, lies);

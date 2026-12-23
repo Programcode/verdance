@@ -322,7 +322,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     if bare > 0.0 {
         var rock = rock_matter(s, dist);
         // The cliff is laid down in beds. Hard ones stand out as ledges, soft ones are cut back.
-        let bed = s.p.z + (broad - 0.5) * 50.0 + patchy * 2.0;
+        // They tilt and sag from one end of a wall to the other.
+        let bed = s.p.z + (wide_noise(whole, 6100.0) - 0.5) * 420.0 + (wide_noise(whole, 1300.0) - 0.5) * 60.0 + (broad - 0.5) * 12.0;
         let grain = fwidth(bed);
         let low = strata(bed, grain);
         let high = strata(bed + max(grain, 0.05), grain);
@@ -335,11 +336,22 @@ fn fs(in: Out) -> @location(0) vec4f {
         let split = joints(s, bed, grain) * wall;
         rock.color *= 1.0 - 0.6 * split;
         rock.open *= 1.0 - 0.5 * split;
-        // Water stains run down steep faces.
-        let stain = blotches(Spot(vec3f(s.p.xy + s.p.z * 0.03, 0.0), s.dx, s.dy, s.n, s.eye, s.sun, 0.0), 32.0);
-        let run = (1.0 - smoothstep(0.35, 0.55, stain)) * smoothstep(0.2, 0.5, steep) * saturate(moisture * 1.6);
-        rock.color *= mix(1.0, 0.42, run);
-        rock.rough = mix(rock.rough, 0.26, run);
+        // Seen face on: along the wall, and up it.
+        let side = select(vec2f(s.p.x, s.p.z), vec2f(s.p.y, s.p.z), abs(s.n.x) > abs(s.n.y));
+        let side_dx = select(vec2f(s.dx.x, s.dx.z), vec2f(s.dx.y, s.dx.z), abs(s.n.x) > abs(s.n.y));
+        let side_dy = select(vec2f(s.dy.x, s.dy.z), vec2f(s.dy.y, s.dy.z), abs(s.n.x) > abs(s.n.y));
+        // Pale scars where rock has fallen away, still sharp and clean.
+        let scar_at = vec2f(1.0 / 512.0, 1.0 / 900.0);
+        let scar = smoothstep(0.60, 0.70, textureSampleGrad(ground_color, ground_sampler, side * scar_at, SNOW, side_dx * scar_at, side_dy * scar_at).a + (patchy - 0.5) * 0.12) * wall;
+        rock.color = mix(rock.color, vec3f(0.50, 0.40, 0.28) * (0.55 + 0.75 * rock.height), 0.6 * scar);
+        // Water and minerals run down the rest in long dark streaks of every width.
+        let thin = vec2f(1.0 / 32.0, 1.0 / 700.0);
+        let wide = vec2f(1.0 / 256.0, 1.0 / 2300.0);
+        let stain = textureSampleGrad(ground_color, ground_sampler, side * thin, SNOW, side_dx * thin, side_dy * thin).a * 0.45
+            + textureSampleGrad(ground_color, ground_sampler, side * wide + 0.37, SNOW, side_dx * wide, side_dy * wide).a * 0.55;
+        let run = (1.0 - smoothstep(0.38, 0.52, stain)) * wall * saturate(0.35 + moisture) * (1.0 - scar);
+        rock.color *= mix(vec3f(1.0), vec3f(0.40, 0.38, 0.40), run);
+        rock.rough = mix(rock.rough, 0.28, run * moisture);
         rock.rough *= 1.0 - 0.25 * moisture;
         // Moss settles on damp ledges.
         let ledge = saturate(smoothstep(0.55, 0.9, rock.n.z) * moisture * 1.5 + hollow * 0.4 + uneven - 0.35) * (1.0 - cover.y);
