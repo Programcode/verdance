@@ -244,6 +244,37 @@ fn runner(b: &mut Builder, rng: &mut Rng, seed: u32, from: Vec3, angle: f32, r: 
     b.append(&part);
 }
 
+/// A torn root: it wanders, forks twice and ends in threads. The shape is the same at every detail level.
+#[allow(clippy::too_many_arguments)]
+fn torn_root(b: &mut Builder, rng: &mut Rng, mut p: Vec3, mut d: Vec3, r: f32, len: f32, depth: u32, lod: usize) {
+    const STEPS: usize = 12;
+    let snapped = depth == 0 && rng.chance(0.35);
+    let (end, bend) = (if snapped { 0.5 } else { 0.06 }, rng.dir());
+    let mut path = Vec::new();
+    let mut forks = Vec::new();
+    for k in 0..=STEPS {
+        let t = k as f32 / STEPS as f32;
+        path.push(Knot { p, r: r * mix(1.0, end, t.powf(0.7)), sway: 0.0 });
+        if depth < 2 && (k == 4 || k == 9 || (k == 7 && depth == 0)) {
+            let away = (d + rng.dir() * 0.95).normalize_or(d);
+            forks.push((p, away, r * mix(1.0, end, t) * rng.range(0.4, 0.65), len * rng.range(0.35, 0.7)));
+        }
+        // Weight pulls the free ends down.
+        d = (d + rng.dir() * 0.30 + bend * 0.07 - Vec3::Y * 0.10 * t).normalize();
+        p += d * len / STEPS as f32;
+    }
+    let step = [[1, 1, 2], [2, 3, 4], [4, 4, 6]][lod][depth as usize];
+    let path: Vec<Knot> = path.into_iter().step_by(step).collect();
+    let sides = [[8, 5, 3], [5, 3, 3], [3, 3, 3]][lod][depth as usize];
+    b.tube(&path, sides, layer::BARK, 2.0, rng.f(), |v| v.ao = 0.8);
+    for (p, d, r, len) in forks {
+        let mut rng = Rng::new(rng.u32(), 5);
+        if (depth as usize) < 2 - lod.min(2) || (lod == 2 && depth == 0) {
+            torn_root(b, &mut rng, p, d, r, len, depth + 1 + (lod == 2) as u32, lod);
+        }
+    }
+}
+
 fn fallen_giant(seed: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let len = rng.range(24.0, 32.0);
@@ -251,31 +282,40 @@ fn fallen_giant(seed: u32) -> Built {
     let bow = rng.signed() * 1.6;
     let (sink, tip) = (rng.range(0.25, 0.45), rng.range(0.5, 1.4));
     let fins: Vec<(f32, f32, f32)> = (0..8)
-        .map(|i| ((i as f32 + rng.signed() * 0.3) / 8.0 * TAU, rng.range(1.3, 3.6), rng.range(3.0, 7.5)))
+        .map(|i| ((i as f32 + rng.signed() * 0.3) / 8.0 * TAU, rng.range(0.2, 1.3), rng.range(2.5, 6.0)))
         .collect();
     let taper = |t: f32| r0 * (1.0 - 0.42 * t);
     let mid = |t: f32| {
         let y = taper(t) * (1.0 - sink) + tip * (1.0 - t).powi(2);
         Vec3::new((t - 0.5) * len, y, bow * (1.0 - (2.0 * t - 1.0).powi(2)))
     };
-    // Board roots still stand out from the foot of the trunk.
+    // Board roots still swell the foot of the trunk, which spreads into a ragged plate of earth and roots.
     let skin = |t: f32, a: f32| {
         let along = t * len;
         let mut r = taper(t);
         for &(fa, out, reach) in &fins {
             let near = (1.0 - along.max(0.0) / reach).max(0.0).powf(1.8);
             let d = (a - fa + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
-            r += out * near * (-(d / 0.20).powi(2)).exp();
+            r += out * near * (-(d / 0.34).powi(2)).exp();
         }
+        let rim = Vec3::new(a.cos(), a.sin(), 0.5);
+        let ragged = 0.75 + 0.9 * fbm3(rim * 1.3, 2, seed + 21) + 0.42 * fbm3(rim * 4.5, 2, seed + 22);
+        r += r0 * 1.2 * (ragged / 1.2).tanh() * (1.0 - along.max(0.0) / 2.2).max(0.0).powi(3);
         let q = Vec3::new(along * 0.35, a.cos() * 1.8, a.sin() * 1.8);
         r *= 1.0 + 0.10 * fbm3(q, 4, seed) + 0.05 * (a * 9.0 + along * 0.5 + 2.0 * noise3(q, seed + 2)).sin();
         mid(t) + Vec3::new(0.0, a.sin(), a.cos()) * r
+    };
+    // How far the packed earth stands out from the foot, `k` from its edge inwards.
+    let bulge = |p: Vec3, k: f32| {
+        let q = p.with_x(0.0);
+        let clods = 1.0 - (noise3(q * 1.7, seed + 12) * 3.0).abs().min(1.0);
+        smooth(0.0, 0.35, k) * (0.45 + 0.8 * fbm3(q * 1.1, 4, seed + 11) + 0.35 * clods)
     };
     let mut lods = Vec::new();
     let mut lamps = Vec::new();
     for lod in 0..3usize {
         let mut b = Builder::default();
-        let (cols, rows) = [(56u32, 60u32), (28, 22), (12, 8)][lod];
+        let (cols, rows) = [(80u32, 52u32), (28, 22), (12, 8)][lod];
         let torn = |a: f32| 0.05 * noise3(Vec3::new(a.cos() * 3.0, a.sin() * 3.0, 4.0), seed + 7)
             + 0.02 * noise3(Vec3::new(a.cos() * 11.0, a.sin() * 11.0, 4.0), seed + 8);
         for i in 0..=rows {
@@ -302,12 +342,11 @@ fn fallen_giant(seed: u32) -> Built {
                 let rim = b.verts[c as usize].p;
                 let m = mid(0.0);
                 let p = rim.lerp(m, k);
-                let lump = fbm3(p * 1.1, 4, seed + 11) + 0.4 * (1.0 - (noise3(p * 1.7, seed + 12) * 3.0).abs().min(1.0));
                 wall.push(V {
-                    p: p - Vec3::X * smooth(0.0, 0.35, k) * (0.7 + 0.9 * lump),
+                    p: p - Vec3::X * bulge(p, k),
                     uv: Vec2::new(p.z, p.y) / 2.0,
-                    layer: layer::WOOD,
-                    tint: Vec3::new(0.62, 0.55, 0.50),
+                    layer: layer::ROCK,
+                    tint: Vec3::new(0.86, 0.55, 0.34),
                     ao: 0.8,
                     ..V::default()
                 });
@@ -341,26 +380,20 @@ fn fallen_giant(seed: u32) -> Built {
         hollow.grid(0, cols, rings, false);
         orient(&mut hollow);
         b.append(&hollow);
-        // The torn-up root plate: arms in every direction, most of them broken short.
-        let mut rng = Rng::new(seed, 3);
-        for i in 0..[34, 18, 8][lod] {
-            let a = i as f32 * 2.3999 + rng.signed() * 0.3;
-            let ring = rng.range(0.25, 1.0);
+        // The torn-up root plate: roots crawl over the earth and reach past its edge.
+        for i in (0..30).step_by([1, 1, 2][lod]) {
+            let mut rng = Rng::new(seed, 100 + i);
+            let a = i as f32 * 2.3999 + rng.signed() * 0.4;
+            let ring = ((i as f32 + 0.5) / 30.0).sqrt();
             let ray = Vec3::new(0.0, a.sin(), a.cos());
-            let mut p = mid(0.0) + ray * r0 * ring * 1.1 + Vec3::X * 0.8;
-            let mut d = (ray * rng.range(0.5, 1.2) - Vec3::X * rng.range(0.25, 0.9)).normalize();
-            let reach = rng.range(1.4, 4.4);
-            let r = rng.range(0.12, 0.42);
-            let n = [9, 5, 3][lod];
-            let mut path = Vec::new();
-            for k in 0..=n {
-                let t = k as f32 / n as f32;
-                path.push(Knot { p, r: r * (1.0 - 0.85 * t), sway: 0.0 });
-                d = (d + rng.dir() * 0.33 - Vec3::Y * 0.09).normalize();
-                p += d * reach / n as f32;
-            }
-            b.tube(&path, [7, 5, 3][lod], layer::BARK, 2.0, rng.f(), |v| v.ao = 0.75);
+            let edge = skin(0.0, a) - mid(0.0);
+            let p = mid(0.0) + edge.with_x(0.0) * ring * 0.85;
+            let p = p - Vec3::X * (bulge(p, 1.0 - ring * 0.85) - 0.05);
+            let d = (ray * rng.range(0.7, 1.3) + rng.dir() * 0.35 - Vec3::X * rng.range(0.0, 0.5)).normalize();
+            let (r, len) = (rng.range(0.09, 0.30), rng.range(1.6, 4.6));
+            torn_root(&mut b, &mut rng, p, d, r, len, 0, lod);
         }
+        let mut rng = Rng::new(seed, 3);
         for v in &mut b.verts {
             if v.layer == layer::BARK {
                 v.moss = moss_on(v, seed, 0.10);
