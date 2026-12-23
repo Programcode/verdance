@@ -33,18 +33,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --release
+      # The planet is shaped here once and goes in the download, so nobody waits for it. Each download then has to
+      # find its own, with nothing kept from before.
       - name: Bundle for Mac
         if: runner.os == 'macOS'
         run: |
           app=dist/Verdance.app/Contents
-          mkdir -p $app/MacOS
+          mkdir -p $app/MacOS $app/Resources
           cp target/release/verdance $app/MacOS/
           cp packaging/Info.plist $app/
+          VERDANCE_CACHE=$app/Resources target/release/verdance planet
           codesign --force --sign - dist/Verdance.app
+          VERDANCE_CACHE=$(mktemp -d) $app/MacOS/verdance planet --brought
+          codesign --verify --strict dist/Verdance.app
+          ls -l $app/Resources
           cd dist && ditto -c -k --keepParent Verdance.app Verdance.zip && rm -r Verdance.app
       - name: Collect for Windows
         if: runner.os == 'Windows'
-        run: mkdir dist; copy target/release/verdance.exe dist/
+        run: |
+          mkdir dist; copy target/release/verdance.exe dist/
+          $env:VERDANCE_CACHE = 'dist'; target/release/verdance.exe planet
+          dir dist
+          $env:VERDANCE_CACHE = "$env:RUNNER_TEMP/empty"; dist/verdance.exe planet --brought
       - uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: dist }
 
