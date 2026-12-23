@@ -220,8 +220,8 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     var p = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
     let w = dir * r / 1000.0;
     p += vec2f(fbm(w / 26.0, 5), fbm(w / 26.0 + 9.0, 5)) * 15.0;
-    p.x += 9.0;
-    let d = length(p / vec2f(34.0, 37.0));
+    p.x += 4.0;
+    let d = length(p / vec2f(44.0, 43.0));
     let bank = smoothstep(0.86, 1.14, d);
     let bands = fbm(vec3f(w.x + w.y, w.y * 2.2, w.z) / 34.0 - 7.0, 5);
     let far = smoothstep(1.3, 2.9, d + bands * 1.2);
@@ -243,7 +243,7 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     // through its shoulder and out into the open with the ridge ahead.
     let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 14.5, -1.0);
     let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(5.2, 6.5)));
-    near = vec4f(max(near.r, lobe * 0.9), mix(near.g, 0.86, lobe), near.b, mix(near.a, 0.4, lobe));
+    near = vec4f(max(near.r, lobe * 0.8), mix(near.g, 0.86, lobe), near.b, mix(near.a, 0.4, lobe));
     // Towers behind the summit, for the ridge to stand against from the clearing.
     let stage = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
     let bent = stage + vec2f(rolls * 1.5 + fbm(w / 5.0, 4), fbm(w / 6.0 + 2.0, 5)) * 4.5;
@@ -256,10 +256,11 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     var foot = 0.0;
     for (var i = 0; i < 8; i++) {
         let r = length(bent - spots[i].xy) / spots[i].z;
-        tower = max(tower, spots[i].w * (1.0 - smoothstep(0.1, 1.15, r) * 0.75));
+        tower = max(tower, spots[i].w * (1.0 - smoothstep(0.15, 1.1, r) * 0.6));
         foot = max(foot, 1.0 - smoothstep(0.7, 1.05, r));
     }
-    tower *= foot;
+    // Turrets, so that no peak is a plain cone.
+    tower = clamp(tower * (0.93 + fbm(w / 4.6 + 4.0, 2) * 0.5), 0.0, 1.0) * foot;
     near = vec4f(max(near.r, foot * (0.7 + tower * 0.25)), max(near.g, tower), near.b, mix(near.a, 0.3, foot));
     return clamp(mix(near, base, far), vec4f(0.0), vec4f(1.0));
 }
