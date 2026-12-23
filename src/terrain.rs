@@ -24,7 +24,7 @@ use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
 use build::{Builders, COVER, PATCHES_PER_QUARTER, QUADS, RELIEF, SIDE, TileData, VERTS, Vertex, Want, WaterVertex, grid_index};
 pub use ground::save_previews;
-use tree::{Focus, MAX_LEVEL, TileId, MORPH_START, below_horizon, morph, tile_size};
+use tree::{Focus, GROWTH, MAX_LEVEL, TileId, MORPH_START, below_horizon, morph, tile_size};
 
 /// Tiles held at once. With their textures this is about 230 MB.
 const SLOTS: usize = COLUMNS * 46;
@@ -94,6 +94,8 @@ pub struct TerrainStats {
     /// Quarters that changed level since the last frame, and the furthest any vertex jumped doing it.
     pub switches: u32,
     pub switch_pixels: f32,
+    /// Level of the tile that jumped furthest.
+    pub switch_level: u8,
     pub switch_pixels_worst: f32,
 }
 
@@ -343,6 +345,7 @@ impl Terrain {
             let begins = self.ranges[level as usize - 1] * MORPH_START * 0.99;
             let mut limit = full.min(begins);
             let mut next = Vec::new();
+            let mut nearest_child = f64::MAX;
             for id in &inside {
                 let tile = self.tiles.get_mut(id).expect("parents stay loaded");
                 tile.wanted = self.tick;
@@ -365,6 +368,7 @@ impl Terrain {
                         limit = limit.min(distance + room * full);
                     }
                     nearest[q] = distance;
+                    nearest_child = nearest_child.min(distance);
                     if distance > full * ahead || below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
                         continue;
                     }
@@ -381,7 +385,9 @@ impl Terrain {
                 self.tiles.get_mut(id).expect("still loaded").near = nearest;
             }
             let old = self.ranges[level as usize];
-            let range = limit.min(old + step * 1.5 * full).max(0.0);
+            // Growing up to the nearest tile shows nothing, so that part can happen at once.
+            let hidden = nearest_child.min(full).max(0.3);
+            let range = limit.min(old.max(hidden) * (3.0 * step).exp().min(GROWTH)).max(0.0);
             settled &= range >= limit;
             self.ranges[level as usize] = range;
             in_use += next.len();
@@ -584,6 +590,11 @@ impl Terrain {
         widest
     }
 
+    /// Range of every level, metres. For tests.
+    pub fn ranges(&self) -> &[f64] {
+        &self.ranges
+    }
+
     fn measure_switches(&mut self, before: &[Drawn], pixels: f32) {
         let old: HashMap<TileId, u8> = before.iter().map(|d| (d.id, d.quarters)).collect();
         let (mut count, mut worst) = (0, 0.0f32);
@@ -609,7 +620,10 @@ impl Terrain {
                     let distance = (tile.data.origin + coarse.as_dvec3()).distance(self.eye);
                     let judged = self.focus.judge((tile.data.origin - self.eye).as_vec3() + coarse) as f64;
                     let left = 1.0 - morph(judged, range) as f32;
-                    worst = worst.max(left * pos.distance(coarse) / distance.max(0.1) as f32 * pixels);
+                    let jump = left * pos.distance(coarse) / distance.max(0.1) as f32 * pixels;
+                    if jump > worst {
+                        (worst, self.stats.switch_level) = (jump, id.level);
+                    }
                 }
             }
         }

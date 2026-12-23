@@ -87,7 +87,10 @@ pub fn locate(dir: DVec3) -> (u8, f64, f64) {
 
 /// Where within its range a tile starts and finishes turning into its parent's shape.
 pub const MORPH_START: f64 = 0.76;
-pub const MORPH_END: f64 = 0.97;
+pub const MORPH_END: f64 = 0.95;
+/// Most a range may grow in one frame. A tile it newly reaches is still past `MORPH_END`, so it
+/// appears in its parent's shape.
+pub const GROWTH: f64 = 1.05;
 
 /// 0 is the tile's own shape, 1 its parent's. Matches `morph_at` in terrain.wgsl.
 pub fn morph(distance: f64, range: f64) -> f64 {

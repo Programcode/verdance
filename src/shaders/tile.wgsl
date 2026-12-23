@@ -15,7 +15,7 @@ const QUADS: f32 = 32.0;
 
 // 0 is the tile's own shape, 1 its parent's.
 fn morph_at(dist: f32, range: f32) -> f32 {
-    return smoothstep(0.76, 0.97, dist / range);
+    return smoothstep(0.76, 0.95, dist / range);
 }
 
 // Distance for choosing detail. The landmark counts as closer, so it stays sharp from high up.
