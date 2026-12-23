@@ -31,11 +31,11 @@ fn scattered(depth: f32, mu: f32) -> f32 {
 
 fn depth_to_sun(p: vec3f, h: f32, w: vec4f, d: f32, blur: f32, jitter: f32) -> f32 {
     var sum = 0.0;
-    var from = 0.0;
+    var start = 0.0;
     var width = 45.0 + blur * 0.3;
     let count = i32(field.steps.y);
     for (var i = 0; i < count; i++) {
-        let at = from + width * (0.3 + 0.4 * jitter);
+        let at = start + width * (0.3 + 0.4 * jitter);
         let q = p + frame.sun_dir * at;
         let hq = height_at(q);
         if hq > CLOUD_TOP { break; }
@@ -52,7 +52,7 @@ fn depth_to_sun(p: vec3f, h: f32, w: vec4f, d: f32, blur: f32, jitter: f32) -> f
             }
             sum += e * width;
         }
-        from += width;
+        start += width;
         width *= 2.1;
     }
     return sum * THICKNESS;
@@ -104,19 +104,19 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     // The part of the ray inside the cloud shell.
     let top = cross_height(ray, CLOUD_TOP);
     let base = cross_height(ray, CLOUD_BASE);
-    var from = max(top.x, 0.0);
+    var start = max(top.x, 0.0);
     var to = min(top.y, limit);
     if top.x > top.y { to = -1.0; }
     let under = base.x < base.y;
-    if under && base.x <= 0.0 && base.y > 0.0 { from = base.y; }
+    if under && base.x <= 0.0 && base.y > 0.0 { start = base.y; }
     if under && base.x > 0.0 && ground.x < ground.y { to = min(to, base.x); }
 
     var sunlit = 0.0;
     var above = 0.0;
     var below = 0.0;
-    if from < to {
+    if start < to {
         let count = f32(field.steps.x);
-        var t = max(from, 4.0);
+        var t = max(start, 4.0);
         var i = 0.0;
         var skipping = false;
         t += jitter * min(t * (pow(max(to / t, 1.0), 1.0 / count) - 1.0), (to - t) / count);
