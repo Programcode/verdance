@@ -19,8 +19,8 @@ struct Vertex {
     normal: Vec3,
     /// Red, green, blue, roughness.
     paint: [f32; 4],
-    /// Metal, then wear.
-    finish: [f32; 2],
+    /// Metal, wear, and light given off.
+    finish: [f32; 3],
 }
 
 #[repr(C)]
@@ -36,13 +36,19 @@ struct Paint {
     rough: f32,
     metal: f32,
     wear: f32,
+    glow: f32,
 }
 
-const SHELL: Paint = Paint { color: [0.66, 0.62, 0.53], rough: 0.42, metal: 0.0, wear: 1.0 };
-const BAND: Paint = Paint { color: [0.60, 0.16, 0.05], rough: 0.45, metal: 0.0, wear: 1.0 };
-const GLASS: Paint = Paint { color: [0.012, 0.018, 0.022], rough: 0.06, metal: 0.0, wear: 0.0 };
-const STEEL: Paint = Paint { color: [0.32, 0.30, 0.28], rough: 0.38, metal: 1.0, wear: 0.5 };
-const DARK: Paint = Paint { color: [0.05, 0.05, 0.052], rough: 0.6, metal: 0.0, wear: 0.3 };
+const SHELL: Paint = Paint { color: [0.66, 0.62, 0.53], rough: 0.42, metal: 0.0, wear: 1.0, glow: 0.0 };
+const BAND: Paint = Paint { color: [0.60, 0.16, 0.05], rough: 0.45, metal: 0.0, wear: 1.0, glow: 0.0 };
+const GLASS: Paint = Paint { color: [0.012, 0.018, 0.022], rough: 0.06, metal: 0.0, wear: 0.0, glow: 0.0 };
+const STEEL: Paint = Paint { color: [0.32, 0.30, 0.28], rough: 0.38, metal: 1.0, wear: 0.5, glow: 0.0 };
+const DARK: Paint = Paint { color: [0.05, 0.05, 0.052], rough: 0.6, metal: 0.0, wear: 0.3, glow: 0.0 };
+
+/// Light from inside the cabin, and the lamps under the hull.
+const CABIN: Paint = Paint { color: [1.0, 0.52, 0.18], rough: 0.3, metal: 0.0, wear: 0.0, glow: 2.2 };
+const LAMP: Paint = Paint { color: [1.0, 0.74, 0.42], rough: 0.3, metal: 0.0, wear: 0.0, glow: 26.0 };
+const BEACON: Paint = Paint { color: [1.0, 0.10, 0.03], rough: 0.3, metal: 0.0, wear: 0.0, glow: 12.0 };
 
 #[derive(Default)]
 struct Mesh {
@@ -64,7 +70,7 @@ impl Mesh {
                     pos: at(u, v),
                     normal: du.cross(dv).normalize_or(Vec3::Y),
                     paint: [paint.color[0], paint.color[1], paint.color[2], paint.rough],
-                    finish: [paint.metal, paint.wear],
+                    finish: [paint.metal, paint.wear, paint.glow],
                 });
             }
         }
@@ -127,6 +133,18 @@ fn build() -> Mesh {
         let (r, y) = along(&hull, sill + v * (0.80 - sill));
         vec3(a.cos() * (r + 0.03) * egg.x, y, a.sin() * (r + 0.03) * egg.y)
     });
+    // Instruments light the lower edge of the window.
+    m.sheet(24, 3, CABIN, |u, v| {
+        let a = -std::f32::consts::FRAC_PI_2 + (0.5 - u) * 1.7;
+        let (r, y) = along(&hull, 0.525 + 0.05 * (u * 2.0 - 1.0).powi(2) + v * 0.022);
+        vec3(a.cos() * (r + 0.036) * egg.x, y, a.sin() * (r + 0.036) * egg.y)
+    });
+    // Two landing lamps low on the front.
+    for x in [-0.42f32, 0.42] {
+        let at = vec3(x, 1.16, -1.36);
+        m.turned(at, Vec2::ONE, &[(0.0, -0.085), (0.10, -0.07), (0.115, 0.0), (0.08, 0.07), (0.0, 0.08)], DARK);
+        m.turned(at + vec3(0.0, -0.035, -0.06), Vec2::ONE, &[(0.0, -0.05), (0.065, -0.03), (0.065, 0.02), (0.0, 0.05)], LAMP);
+    }
     // Hatch on each side, framed.
     for side in [-1.0f32, 1.0] {
         m.sheet(10, 10, DARK, |u, v| {
@@ -152,7 +170,7 @@ fn build() -> Mesh {
     }
     // Mast and a coiled cable, so it reads as lived with.
     m.tube(vec3(0.35, 3.0, 0.5), vec3(0.42, 3.95, 0.62), 0.022, 0.012, STEEL);
-    m.turned(vec3(0.42, 3.95, 0.62), Vec2::ONE, &[(0.0, -0.05), (0.05, 0.0), (0.0, 0.05)], BAND);
+    m.turned(vec3(0.42, 3.95, 0.62), Vec2::ONE, &[(0.0, -0.05), (0.05, 0.0), (0.0, 0.05)], BEACON);
     m
 }
 
@@ -248,7 +266,7 @@ impl Lander {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[stride(
-                    &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2],
+                    &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3],
                 )],
             },
             primitive: Default::default(),

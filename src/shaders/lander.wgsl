@@ -8,7 +8,7 @@ struct Hull {
     @location(0) pos: vec3f,
     @location(1) normal: vec3f,
     @location(2) paint: vec4f,
-    @location(3) finish: vec2f,
+    @location(3) finish: vec3f,
     @location(4) own: vec3f,
 };
 
@@ -17,7 +17,7 @@ fn turn(v: vec3f) -> vec3f {
 }
 
 @vertex
-fn vs(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) paint: vec4f, @location(3) finish: vec2f) -> Hull {
+fn vs(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) paint: vec4f, @location(3) finish: vec3f) -> Hull {
     let world = turn(pos) + vec3f(pose.rows[0].w, pose.rows[1].w, pose.rows[2].w);
     return Hull(frame.view_proj * vec4f(world, 1.0), world, turn(normal), paint, finish, pos);
 }
@@ -73,7 +73,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
     // Glass and clean paint mirror the sky itself.
     let above = smoothstep(-0.05, 0.1, dot(mirror, up));
     let shine = rim * (sky_radiance(mirror) - sky_irradiance(in.pos, mirror) / 3.14159) * above * smoothstep(0.35, 0.05, rough);
-    let total = direct + around + shine;
+    let total = direct + around + shine + in.paint.rgb * in.finish.z;
     let luma = vec3f(0.3, 0.6, 0.1);
     return vec4f(total, dot(around, luma) / max(dot(total, luma), 1e-6));
 }
