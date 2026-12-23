@@ -427,6 +427,22 @@ fn fallen_giant(seed: u32) -> Built {
                 lamps.push((p + Vec3::Z * a.cos() * 0.3 - Vec3::Y * 0.2).extend(1.8));
             }
         }
+        // A few glowing shelves in the shade of the root plate.
+        for i in 0..[15, 15, 5][lod] {
+            let mut rng = Rng::new(seed, 200 + i);
+            let nest = (i % 5) as f32;
+            let a = [2.45, 0.35, 3.6, 1.3, 5.6][i as usize % 5] + rng.signed() * 0.16;
+            let k = (0.30 + 0.11 * nest + rng.signed() * 0.13).clamp(0.1, 0.8);
+            let p = mid(0.0) + (skin(0.0, a) - mid(0.0)).with_x(0.0) * k;
+            let p = p - Vec3::X * (bulge(p, 1.0 - k) - 0.06);
+            if p.y > 0.2 {
+                let r = rng.range(0.16, 0.44);
+                bracket(&mut b, rng.u32() >> 16, p, -Vec3::X + Vec3::Z * rng.signed() * 0.5, r, [12, 6, 4][lod]);
+                if lod == 0 && i < 4 {
+                    lamps.push((p - Vec3::X * 0.5 - Vec3::Y * 0.25).extend(2.7));
+                }
+            }
+        }
         // Trumpets glow inside the hollow.
         if lod < 2 {
             for k in 0..4 {
@@ -440,7 +456,7 @@ fn fallen_giant(seed: u32) -> Built {
             }
         }
         b.occlude(0.7, 0.5, true);
-        lods.push((b, [34.0, 100.0, 280.0][lod]));
+        lods.push((b, [46.0, 110.0, 280.0][lod]));
     }
     lamps.sort_by(|a: &Vec4, b| b.w.total_cmp(&a.w));
     lamps.truncate(10);
