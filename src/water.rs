@@ -4,7 +4,7 @@
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, texture_entry};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Shadow};
-use crate::terrain::{TILE_ATTRIBUTES, TILE_SHADER, Terrain, WATER_STRIDE};
+use crate::terrain::{TILE_ATTRIBUTES, TILE_SHADER, TILE_STRIDE, Terrain, WATER_STRIDE};
 
 pub struct Water {
     pipeline: wgpu::RenderPipeline,
@@ -71,7 +71,7 @@ impl Water {
                         attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Uint16x2],
                     }),
                     Some(wgpu::VertexBufferLayout {
-                        array_stride: 48,
+                        array_stride: TILE_STRIDE,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &TILE_ATTRIBUTES,
                     }),

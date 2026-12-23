@@ -7,6 +7,8 @@ struct Tile {
     @location(5) corner_range: vec4f,
     // Atlas slot, parent's slot | quadrant << 16 | face << 20 | level << 24, tile x and y.
     @location(6) ids: vec4u,
+    // The landmark relative to the eye, and what distances near it are multiplied by.
+    @location(7) focus: vec4f,
 };
 
 const QUADS: f32 = 32.0;
@@ -16,6 +18,12 @@ fn morph_at(dist: f32, range: f32) -> f32 {
     return smoothstep(0.76, 0.97, dist / range);
 }
 
+// Distance for choosing detail. The landmark counts as closer, so it stays sharp from high up.
+// Matches `Focus::judge` in tree.rs.
+fn judged_distance(p: vec3f, focus: vec4f) -> f32 {
+    return length(p) * mix(focus.w, 1.0, smoothstep(24000.0, 120000.0, distance(p, focus.xyz)));
+}
+
 struct Placed {
     pos: vec3f,
     morph: f32,
@@ -23,7 +31,7 @@ struct Placed {
 
 fn place(tile: Tile, pos: vec3f, coarse: vec3f) -> Placed {
     let far = coarse + tile.offset_size.xyz;
-    let m = morph_at(length(far), tile.corner_range.z);
+    let m = morph_at(judged_distance(far, tile.focus), tile.corner_range.z);
     return Placed(mix(pos + tile.offset_size.xyz, far, m), m);
 }
 

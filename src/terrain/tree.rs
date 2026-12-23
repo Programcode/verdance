@@ -1,7 +1,7 @@
 //! Tile addresses on the cube sphere, and the ranges that decide which level is drawn where.
 
 use crate::planet::PLANET_RADIUS;
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use std::f64::consts::FRAC_PI_4;
 
 /// The finest tiles are about 9.5 m across, so mesh vertices sit 0.3 m apart.
@@ -105,4 +105,40 @@ pub fn below_horizon(eye: DVec3, center: DVec3, radius: f64, top: f64) -> bool {
     }
     let reach = (SOLID / e).acos() + (SOLID / top.max(SOLID)).acos();
     eye.angle_between(center) - (radius / c).asin() > reach
+}
+
+/// Extra detail around the landmark when seen from high up.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Focus {
+    /// The landmark relative to the eye.
+    pub at: Vec3,
+    /// Distances right beside it are multiplied by this, 1 or less.
+    pub closer: f32,
+}
+
+impl Focus {
+    const NEAR: f32 = 24_000.0;
+    const FAR: f32 = 120_000.0;
+
+    pub fn new(landmark: DVec3, eye: DVec3) -> Self {
+        // From 150 km down to 25 km the landmark keeps the same tiles, then ordinary distance takes over.
+        let height = eye.length() - PLANET_RADIUS;
+        Self { at: (landmark * PLANET_RADIUS - eye).as_vec3(), closer: (25_000.0 / height).clamp(1.0 / 6.0, 1.0) as f32 }
+    }
+
+    fn factor(&self, from_landmark: f32) -> f32 {
+        let t = ((from_landmark - Self::NEAR) / (Self::FAR - Self::NEAR)).clamp(0.0, 1.0);
+        self.closer + (1.0 - self.closer) * t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Distance of a point relative to the eye, for choosing detail.
+    pub fn judge(&self, p: Vec3) -> f32 {
+        p.length() * self.factor(p.distance(self.at))
+    }
+
+    /// Least and greatest judged distance inside a sphere.
+    pub fn judge_sphere(&self, center: Vec3, radius: f32) -> (f32, f32) {
+        let (d, away) = (center.length(), center.distance(self.at));
+        ((d - radius).max(0.0) * self.factor(away - radius), (d + radius) * self.factor(away + radius))
+    }
 }
