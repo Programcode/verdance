@@ -24,7 +24,9 @@ const PI: f32 = 3.14159265;
 
 const RAYLEIGH: vec3f = vec3f(5.802e-3, 13.558e-3, 33.1e-3);
 const OZONE: vec3f = vec3f(0.650e-3, 1.881e-3, 0.085e-3);
-const HAZE_ALBEDO: vec3f = vec3f(0.97, 0.96, 0.945);
+const HAZE_ALBEDO: vec3f = vec3f(0.95, 0.95, 0.95);
+// Haze in the shade takes its colour from the sky above it.
+const HAZE_SHADE: vec3f = vec3f(0.62, 0.92, 1.2);
 // Fine dust everywhere, thinning over 1.2 km. Valley haze comes on top, from frame.haze.
 const DUST: f32 = 4.4e-3;
 
@@ -123,9 +125,10 @@ fn lobe(mu: f32, g: f32) -> f32 {
     return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * mu, 1e-4), 1.5));
 }
 
-// Haze throws light forward: a tight glow around the sun and a wide one that fills the air.
-fn haze_phase(mu: f32) -> f32 {
-    return 0.55 * lobe(mu, 0.82) + 0.45 * lobe(mu, 0.35);
+// Haze throws light forward: a tight gold glow around the sun and a wide, cooler one, so
+// air is warm towards the sun and blue away from it.
+fn haze_phase(mu: f32) -> vec3f {
+    return 0.6 * lobe(mu, 0.8) * vec3f(1.08, 0.94, 0.72) + 0.4 * lobe(mu, 0.45) * vec3f(0.78, 0.96, 1.12);
 }
 
 // Where a ray from the eye runs through the air, km. `ground` is true for rays that end on it.
@@ -186,6 +189,9 @@ fn air_volume_span(h: f32, mu: f32, ground: bool) -> AirSpan {
     return AirSpan(span.start, min(span.end, span.start + 1.5 * horizon_km(min(h, AIR_KM)) + 250.0 + 2.0 * max(h - AIR_KM, 0.0)));
 }
 
+// How much blue air to leave out looking down from high up. 0 is what physics says.
+const CLEAR_AIR: f32 = 0.25;
+
 struct Air {
     // Light the air adds in front.
     light: vec3f,
@@ -202,6 +208,10 @@ fn air_from(main: vec4f, haze: vec4f, mu_sun: f32) -> Air {
 
 // Air between the eye and a position.
 fn air_to(pos: vec3f) -> Air {
+    return air_along(pos, CLEAR_AIR);
+}
+
+fn air_along(pos: vec3f, clear_air: f32) -> Air {
     let t = length(pos);
     let dir = pos / max(t, 1e-3);
     let at = sky_coord(dir);
@@ -212,7 +222,10 @@ fn air_to(pos: vec3f) -> Air {
     let size = AIR_SIZE * vec3f(1.0, 2.0, 2.0);
     let main = textureSampleLevel(air_lut, air_sampler, texel / size, 0.0);
     let haze = textureSampleLevel(air_lut, air_sampler, (texel + vec3f(0.0, 0.0, AIR_SIZE.z)) / size, 0.0);
-    return air_from(main, haze, dot(dir, frame.sun_dir));
+    // From high up, real air veils the ground in blue. Let more of the ground through
+    // straight down, and leave the horizon and its glow as they are.
+    let clear = 1.0 - clear_air * at.z * smoothstep(0.1, 0.6, at.y) * smoothstep(4000.0, 25000.0, frame.eye_height);
+    return air_from(main * clear, haze, dot(dir, frame.sun_dir));
 }
 
 // The open sky in a direction, without sun disc or stars. Good for reflections.

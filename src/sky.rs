@@ -6,6 +6,7 @@
 use crate::gpu::{ATMOSPHERE, GLOBALS, Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
 use crate::planet::Planet;
 use crate::renderer::{Globals, Targets, color_pass};
+use crate::shadow::{self, Shadow};
 
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const TRANSMITTANCE: [u32; 3] = [256, 128, 1];
@@ -29,7 +30,7 @@ pub struct Haze {
 impl Haze {
     pub fn for_planet(planet: &Planet) -> Self {
         let floor = planet.height(planet.site().valley, 1_000.0).max(0.0) as f32;
-        Self { floor, depth: 650.0, density: 0.16 }
+        Self { floor, depth: 650.0, density: 0.1 }
     }
 
     /// As `Frame::haze`, in kilometres.
@@ -148,7 +149,7 @@ pub struct Sky {
 }
 
 impl Sky {
-    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets) -> Self {
+    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shadow: &Shadow) -> Self {
         let bounce = table(gpu, "bounce", BOUNCE, wgpu::TextureViewDimension::D2);
         let module = gpu.shader("sky tables", include_str!("shaders/sky_lut.wgsl"));
         let t = &globals.air;
@@ -196,7 +197,7 @@ impl Sky {
         let tinted = gpu.device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING);
         let output = if tinted { include_str!("shaders/sky_tinted.wgsl") } else { include_str!("shaders/sky_plain.wgsl") };
         let enable = if tinted { "enable dual_source_blending;" } else { "" };
-        let source = [enable, GLOBALS, ATMOSPHERE, include_str!("shaders/sky.wgsl"), output].join("\n");
+        let source = [enable, GLOBALS, ATMOSPHERE, shadow::WGSL, include_str!("shaders/moon.wgsl"), include_str!("shaders/sky.wgsl"), output].join("\n");
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -208,7 +209,7 @@ impl Sky {
         // The image's alpha belongs to ambient occlusion.
         blend.alpha.src_factor = wgpu::BlendFactor::Zero;
         blend.alpha.dst_factor = wgpu::BlendFactor::One;
-        let pipeline = gpu.fullscreen_pipeline("sky", &module, &[&globals.layout, &layout], HDR_FORMAT, Some(blend));
+        let pipeline = gpu.fullscreen_pipeline("sky", &module, &[&globals.layout, &shadow.layout, &layout], HDR_FORMAT, Some(blend));
         let bind_group = Self::bind(gpu, &layout, targets);
         Self { fixed, moving, filled_for: None, #[cfg(test)] bounce, pipeline, layout, bind_group }
     }
@@ -238,11 +239,12 @@ impl Sky {
         self.moving.iter().for_each(|f| f.run(&mut pass));
     }
 
-    pub fn draw(&mut self, _gpu: &Gpu, globals: &Globals, targets: &Targets, encoder: &mut wgpu::CommandEncoder) {
+    pub fn draw(&self, globals: &Globals, targets: &Targets, shadow: &Shadow, encoder: &mut wgpu::CommandEncoder) {
         let mut pass = color_pass(encoder, "sky", &targets.hdr, wgpu::LoadOp::Load);
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
-        pass.set_bind_group(1, &self.bind_group, &[]);
+        pass.set_bind_group(1, &shadow.bind_group, &[]);
+        pass.set_bind_group(2, &self.bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

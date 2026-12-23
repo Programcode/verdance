@@ -28,6 +28,9 @@ const BLUE: u32 = 64;
 
 /// Metres covered by one repeat of each noise.
 const TILES: [f64; 4] = [13_000.0, 47_000.0, 2_300.0, 310.0];
+/// High cloud: metres per repeat across the wind, and how much of the length along it is taken out.
+const HIGH_TILE: f64 = 16_000.0;
+const STRETCH: f64 = 0.86;
 /// Metres per second, east and north at the landmark.
 const WIND: DVec2 = DVec2::new(9.0, 3.0);
 
@@ -70,6 +73,9 @@ struct Field {
     noise: [Vec4; 4],
     steps: [u32; 4],
     pick: Vec4,
+    shift: Vec4,
+    wind: Vec4,
+    high: Vec4,
 }
 
 #[repr(C)]
@@ -334,10 +340,15 @@ impl Clouds {
             let at = [at, DVec3::new(at.y, at.z, at.x), at, DVec3::new(at.z, at.x, at.y)][i];
             (at - at.floor()).as_vec3().extend((1.0 / TILES[i]) as f32)
         });
+        let wind = (east * 0.8 + north * 0.6).normalize();
+        let at = view.eye - drift * 2.0;
+        let high = (at - wind * at.dot(wind) * STRETCH) / HIGH_TILE;
         // Revisit every pixel of the pattern in turn, corners first.
         let n = if budget.pattern == 2 { [(0, 0), (1, 1), (1, 0), (0, 1)][self.age as usize % 4] } else { (0, 0) };
         let reuse = self.quality != Quality::Still && self.age > 0;
         let pixel = 2.0 * (view.fov_y * 0.5).tan() / globals.frame.size[1] * budget.scale as f32;
+        let still = self.quality == Quality::Still;
+        let shift = |step: f32| if still { (self.age as f32 * step + 0.5).fract() - 0.5 } else { 0.0 };
         let field = Field {
             site: up.as_vec3().extend(SITE_REACH as f32),
             east: east.as_vec3().extend(0.0),
@@ -345,6 +356,9 @@ impl Clouds {
             noise,
             steps: [budget.steps, budget.light_steps, budget.scale, budget.pattern],
             pick: Vec4::new(n.0 as f32, n.1 as f32, reuse as u32 as f32, pixel),
+            shift: Vec4::new(shift(0.754_877_67), shift(0.569_840_3), 0.0, 0.0),
+            wind: wind.as_vec3().extend(STRETCH as f32),
+            high: (high - high.floor()).as_vec3().extend((1.0 / HIGH_TILE) as f32),
         };
         gpu.queue.write_buffer(&self.field, 0, bytemuck::bytes_of(&field));
 

@@ -155,6 +155,8 @@ pub struct Player {
     glance: DVec2,
     glance_idle: f64,
     bank: f64,
+    /// 0 to 1: leaning in to look at a far place while choosing it.
+    zoom: f64,
     course: Option<Course>,
     aim: Option<Aim>,
     held: f64,
@@ -191,6 +193,7 @@ impl Player {
             glance: DVec2::ZERO,
             glance_idle: 0.0,
             bank: 0.0,
+            zoom: 0.0,
             course: None,
             aim: None,
             held: 0.0,
@@ -228,9 +231,18 @@ impl Player {
         }
         self.clock += dt;
         self.blocked = None;
+        // Choosing a place far below draws the eye in. Setting off lets it back out.
+        let far = self.lander.position.length() - PLANET_RADIUS > 60_000.0;
+        let choosing = match self.course {
+            Some(c) => matches!(c.goal, Goal::Land { .. }) && c.time < 3.5,
+            None => self.held > 0.0 && matches!(self.aim, Some(Aim::Place(_))),
+        };
+        let (wanted, ease) = if choosing && far { (1.0, 1.0) } else { (0.0, 2.6) };
+        self.zoom += (wanted - self.zoom) * (1.0 - (-dt / ease).exp());
         // Even substeps keep fast flight and footsteps stable at low frame rates.
         let n = (dt * 90.0).ceil().max(1.0);
-        let part = Controls { look: controls.look / n, ..*controls };
+        // Turning slows with the narrower view, so aim stays steady.
+        let part = Controls { look: controls.look / n * (1.0 - 0.6 * self.zoom), ..*controls };
         for i in 0..n as usize {
             let first = i == 0;
             self.substep(ground, &part, pressed && first, jump && first, dt / n);
@@ -585,7 +597,7 @@ impl Player {
         };
         let up = position.normalize();
         let level = View::look_at(DVec3::ZERO, self.look, up);
-        Eye { position, rotation: level * DQuat::from_rotation_z(-roll), fov_y: FOV }
+        Eye { position, rotation: level * DQuat::from_rotation_z(-roll), fov_y: FOV * 0.36_f64.powf(smooth(self.zoom)) }
     }
 
     pub fn look(&self) -> DVec3 {

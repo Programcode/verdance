@@ -20,11 +20,18 @@ fn filmic(color: vec3f) -> vec3f {
     var v = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
     // Grade in display space: shade leans blue-green, light leans gold.
     let l = dot(v, vec3f(0.2126, 0.7152, 0.0722));
-    let warm = mix(vec3f(1.05, 1.0, 0.93), vec3f(1.0), smoothstep(0.68, 0.86, l));
-    v *= mix(vec3f(0.86, 1.0, 1.07), warm, smoothstep(0.12, 0.6, l));
-    v = pow(max(v, vec3f(0.0)), vec3f(1.38)) * 1.16;
+    v *= mix(vec3f(0.84, 1.0, 1.1), vec3f(1.05, 1.0, 0.92), smoothstep(0.1, 0.55, l));
+    // More contrast than AgX has by itself, rolling off to a clean white.
+    v = pow(max(v, vec3f(0.0)), vec3f(1.42)) * 1.38;
+    let v2 = v * v;
+    v = v / sqrt(sqrt(1.0 + v2 * v2));
     let g = dot(v, vec3f(0.2126, 0.7152, 0.0722));
-    v = g + (v - g) * 1.32;
+    // Colours that are already strong get stronger: rock in the sun goes to ember while
+    // cloud and mist stay clean.
+    let most = max(v.r, max(v.g, v.b));
+    let chroma = (most - min(v.r, min(v.g, v.b))) / max(most, 1e-4);
+    let ember = saturate((v.r - v.b) / max(most, 1e-4)) * smoothstep(0.0, 0.15, v.r - v.g);
+    v = max(g + (v - g) * (1.1 + 0.35 * smoothstep(0.08, 0.35, chroma) + 0.35 * ember), vec3f(0.0));
     return pow(saturate(outset * v), vec3f(2.2));
 }
 

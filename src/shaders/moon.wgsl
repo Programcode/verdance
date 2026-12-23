@@ -1,0 +1,162 @@
+// The moon's face: old bright highlands, slate lowlands, one vast ringed basin and
+// craters down to the size of a pixel. Everything is a function of the point on the
+// sphere, so it is the same moon from any distance.
+//
+//   moon_in_sky(dir, pixel)  rgb light before the air dims it, a how much of the pixel it covers
+
+fn moon_hash(p: vec3f) -> vec3f {
+    var q = fract(p * vec3f(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yxz + 33.33);
+    return fract((q.xxy + q.yxx) * q.zyx);
+}
+
+// Smooth noise around 0 and its slope.
+fn moon_noise(p: vec3f) -> vec4f {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let a = moon_hash(i).x;
+    let b = moon_hash(i + vec3f(1.0, 0.0, 0.0)).x;
+    let c = moon_hash(i + vec3f(0.0, 1.0, 0.0)).x;
+    let d = moon_hash(i + vec3f(1.0, 1.0, 0.0)).x;
+    let e = moon_hash(i + vec3f(0.0, 0.0, 1.0)).x;
+    let g = moon_hash(i + vec3f(1.0, 0.0, 1.0)).x;
+    let h = moon_hash(i + vec3f(0.0, 1.0, 1.0)).x;
+    let k = moon_hash(i + vec3f(1.0, 1.0, 1.0)).x;
+    let k1 = b - a;
+    let k2 = c - a;
+    let k3 = e - a;
+    let k4 = a - b - c + d;
+    let k5 = a - c - e + h;
+    let k6 = a - b - e + g;
+    let k7 = -a + b + c - d + e - g - h + k;
+    let v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+    let slope = du * vec3f(
+        k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+        k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+        k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+    return vec4f(slope * 2.0, v * 2.0 - 1.0);
+}
+
+struct MoonGround {
+    // Slope of the ground in radii per radius.
+    slope: vec3f,
+    // Fresh material thrown out by young craters.
+    fresh: f32,
+};
+
+// One size class of craters, at most one per cell. `depth` is depth over radius.
+fn moon_craters(n: vec3f, cells: f32, chance: f32, depth: f32) -> MoonGround {
+    let p = n * cells;
+    let base = floor(p - 0.5);
+    var out = MoonGround(vec3f(0.0), 0.0);
+    for (var c = 0; c < 8; c++) {
+        let cell = base + vec3f(vec3i(c & 1, (c >> 1) & 1, c >> 2));
+        let r = moon_hash(cell + cells * 7.3);
+        let s = moon_hash(cell.zxy + cells * 3.1 + 11.0);
+        if s.x > chance { continue; }
+        // Centres sit on the sphere, near the middle of their cell.
+        let centre = normalize(cell + 0.3 + 0.4 * r) * cells;
+        let radius = mix(0.12, 0.34, s.y * s.y * s.y);
+        let away = p - centre;
+        let d = length(away) / radius;
+        if d > 1.9 { continue; }
+        // A bowl with a flat floor, a sharp rim, then a skirt.
+        var fall = 0.0;
+        if d < 1.0 {
+            fall = 4.0 * depth * d * d * d;
+        } else {
+            fall = -1.4 * depth * exp(-(d - 1.0) * 5.0) * (1.0 - smoothstep(1.5, 1.9, d));
+        }
+        out.slope += away / max(d * radius, 1e-5) * fall;
+        let young = step(0.86, s.z);
+        out.fresh += young * exp(-d * 1.3) * 0.7;
+    }
+    return out;
+}
+
+const MOON_BASIN: vec3f = vec3f(0.0, 0.0, 1.0);
+
+// Surface colour and slope at a point of the unit sphere. `size` is a pixel in radii.
+struct MoonSkin { albedo: vec3f, slope: vec3f };
+fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
+    let wide = moon_noise(n * 1.7 + 4.0);
+    let mid = moon_noise(n * 4.1 + 9.0);
+    let fine = moon_noise(n * 11.0 + 2.0);
+    var slope = (wide.xyz * 1.7 * 0.030 + mid.xyz * 4.1 * 0.014 + fine.xyz * 11.0 * 0.006);
+    var low = smoothstep(0.02, 0.34, wide.w + 0.35 * mid.w + 0.12 * fine.w);
+
+    // The basin: a dark floor inside three broken rings.
+    let ragged = mid.w * 0.035 + fine.w * 0.012;
+    let d = acos(clamp(dot(n, MOON_BASIN), -1.0, 1.0)) + ragged;
+    let outward = normalize(MOON_BASIN * dot(n, MOON_BASIN) - n + vec3f(1e-5, 0.0, 0.0));
+    var ring = 0.0;
+    ring += (d - 0.27) * exp(-pow((d - 0.27) / 0.030, 2.0)) * 26.0;
+    ring += (d - 0.41) * exp(-pow((d - 0.41) / 0.034, 2.0)) * 17.0;
+    ring += (d - 0.60) * exp(-pow((d - 0.60) / 0.042, 2.0)) * 9.0;
+    slope += outward * ring * (0.75 + 0.6 * mid.w);
+    low = max(low * smoothstep(0.42, 0.62, d), smoothstep(0.29, 0.24, d));
+    low = max(low, 0.75 * smoothstep(0.035, 0.0, abs(d - 0.345)) * smoothstep(-0.2, 0.3, mid.w));
+
+    // Lowland lava has buried most of the old craters.
+    let rough = 1.0 - 0.72 * low;
+    var fresh = 0.0;
+    var cells = 5.0;
+    for (var i = 0; i < 6; i++) {
+        let fade = smoothstep(0.7, 0.2, size * cells);
+        if fade <= 0.0 { break; }
+        let c = moon_craters(n, cells, 0.62, 0.17 * fade);
+        slope += c.slope * rough;
+        fresh = max(fresh, c.fresh * fade);
+        cells *= 2.1;
+    }
+    let grain = 1.0 + 0.10 * fine.w + 0.07 * mid.w;
+    var albedo = mix(vec3f(0.40, 0.365, 0.315), vec3f(0.105, 0.125, 0.15), low) * grain;
+    // Rust where the rings broke through.
+    albedo = mix(albedo, vec3f(0.36, 0.235, 0.165), 0.55 * smoothstep(0.06, 0.0, abs(d - 0.43)) * smoothstep(-0.1, 0.5, fine.w + mid.w));
+    albedo = mix(albedo, vec3f(0.56, 0.55, 0.53), min(fresh, 0.8) * 0.75);
+    return MoonSkin(albedo, slope);
+}
+
+fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
+    let center = frame.moon.xyz * 1e-6;
+    let radius = frame.moon.w * 1e-6;
+    let dist = length(center);
+    let axis = center / dist;
+    // Miss distance of the ray, in radii.
+    let miss = length(cross(axis, dir)) * dist / radius;
+    let size = pixel * dist / radius;
+    let cover = smoothstep(1.0 + 0.5 * size, 1.0 - 0.7 * size, miss) * step(0.0, dot(axis, dir));
+    if cover <= 0.0 { return vec4f(0.0); }
+    let m = min(miss, 0.9995);
+    let hit = dir * (dot(center, dir) - radius * sqrt(1.0 - m * m)) - center;
+    let n = normalize(hit);
+
+    // The same face always looks at the planet, turned so the basin sits off to one side.
+    let home = normalize(frame.planet_center - frame.moon.xyz);
+    let east = normalize(cross(vec3f(0.0, 1.0, 0.0), home));
+    let north = cross(home, east);
+    let q = vec3f(dot(n, east), dot(n, north), dot(n, home));
+    let a = vec3f(0.914, 0.0, -0.406);
+    let c = normalize(vec3f(-0.20, -0.26, 0.945));
+    let b = normalize(cross(c, a));
+    let turned = vec3f(dot(q, normalize(cross(b, c))), dot(q, b), dot(q, c));
+    let skin = moon_skin(turned, size);
+
+    let bump = normalize(cross(b, c)) * skin.slope.x + b * skin.slope.y + c * skin.slope.z;
+    let tilt = east * bump.x + north * bump.y + home * bump.z;
+    // Stretch the relief so mountains show from the ground.
+    let relief = normalize(n - 1.6 * (tilt - n * dot(tilt, n)));
+    let sun = dot(relief, frame.sun_dir);
+    let edge = dot(n, frame.sun_dir);
+    let toward_eye = max(dot(n, -dir), 0.02);
+    // Dust sends light back the way it came, so the lit face stays bright to its rim, but
+    // enough plain shading is left to see that it is round.
+    let lit = max(sun, 0.0) * smoothstep(-0.05, 0.09, edge);
+    let light = mix(lit, 1.4 * lit / (lit + toward_eye), 0.4);
+    // Light from the planet's day side on the dark part.
+    let planet = max(dot(n, home), 0.0) * (0.5 - 0.5 * dot(home, frame.sun_dir)) * 0.0012;
+    let color = skin.albedo * frame.sun_illuminance / 3.14159 * (light * vec3f(1.0, 0.97, 0.92) + planet * vec3f(0.55, 0.8, 1.2));
+    return vec4f(color, cover);
+}

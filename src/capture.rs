@@ -113,13 +113,13 @@ struct Jump {
 fn parse(args: &[String]) -> Options {
     let mut o = Options {
         out: "captures".into(),
-        size: (1280, 720),
+        size: (960, 540),
         fps: 2.0,
         moments: Vec::new(),
         from: 0.0,
         to: trip::DURATION,
         live: false,
-        samples: 8,
+        samples: 2,
         played: false,
     };
     let mut args = args.iter();

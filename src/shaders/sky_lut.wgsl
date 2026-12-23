@@ -47,7 +47,7 @@ fn transmittance(@builtin(global_invocation_id) id: vec3u) {
 // Three colours of scattering come out short of red next to the full spectrum, which
 // turns blue skies violet. This puts it back.
 fn spectral(c: vec3f) -> vec3f {
-    return c + vec3f(0.045 * c.b, 0.0, 0.0);
+    return c + vec3f(0.02 * c.b, 0.0, 0.0);
 }
 
 struct Lit {
@@ -61,7 +61,7 @@ fn light_at(h: f32, sun: f32, d: vec3f, mu_sun: f32) -> Lit {
     let bounce = textureSampleLevel(bounce_lut, air_sampler, sun_table_uv(h, sun, BOUNCE_SIZE), 0.0).rgb;
     let air = RAYLEIGH * d.x;
     let haze = HAZE_ALBEDO * d.y;
-    return Lit(sunlight * air * rayleigh_phase(mu_sun) + bounce * (air + haze), sunlight * haze);
+    return Lit(sunlight * air * rayleigh_phase(mu_sun) + bounce * (air + haze * HAZE_SHADE), sunlight * haze);
 }
 
 // Light that has scattered twice or more, assumed even in all directions.

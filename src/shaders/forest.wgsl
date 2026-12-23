@@ -152,7 +152,8 @@ fn vs(v: Vertex, @builtin(instance_index) instance: u32) -> Out {
 }
 
 fn screen_noise(p: vec2f) -> f32 {
-    return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+    return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))
+        + f32(frame.frame_index % 64u) * 0.618034);
 }
 
 // Two meshes that swap use the same noise from opposite ends, so together they leave no hole.
@@ -178,7 +179,9 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let to_eye = -normalize(pos);
     let sun_dir = frame.sun_dir;
     let up = up_at(pos);
-    let open = s.crown * s.sky;
+    // Look up from above this plant's own leaves, which `crown` already counts.
+    let above = sky_open_fast(pos + up * 1.5, shadow_noise(pos));
+    let open = s.crown * min(s.sky, above);
     // Shadow maps lose the small gaps between leaves, so deep in a crown some sun goes missing.
     let sun = frame.sun_illuminance * sun_transmittance(pos) * sun_reaches * smoothstep(-0.25, 0.7, s.crown);
     let facing = dot(s.normal, sun_dir);
@@ -198,7 +201,7 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let shine = exp2(10.0 * (1.0 - rough) + 1.0);
     let fresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(to_eye, half_way)), 5.0);
     let gloss = pow(saturate(dot(s.normal, half_way)), shine) * (shine + 8.0) / 25.13 * fresnel * saturate(facing) * open;
-    let ambient = s.albedo / 3.14159 * sky + around;
+    let ambient = s.albedo / 3.14159 * (sky + glow_light(pos, s.normal)) + around;
     let color = ambient + (s.albedo * front + leaf) / 3.14159 * sun + sun * gloss;
     let weights = vec3f(0.25, 0.6, 0.15);
     return vec4f(color, dot(ambient, weights) / max(dot(color, weights), 1e-6));

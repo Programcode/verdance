@@ -66,6 +66,8 @@ enum Subject {
     Ridge,
     /// The way the feet are going, or towards the ridge when still.
     Path,
+    /// The low sun, level with the ground.
+    Sun,
 }
 
 /// What the camera looks at and where that sits in the picture: 0 is the
@@ -87,11 +89,11 @@ const fn look(time: f64, subject: Subject, across: f64, rise: f64, fov: f64) -> 
 /// is what makes the place on the ground the place seen from space.
 const SIDE: f64 = -0.34;
 
-const LOOKS: [LookKey; 19] = [
+const LOOKS: [LookKey; 20] = [
     look(0.0, Subject::Ridge, SIDE * 0.5, -0.10, 0.80),
     look(9.0, Subject::Ridge, SIDE, 0.02, 0.62),
-    look(26.0, Subject::Ridge, SIDE * 0.5, 0.20, 0.28),
-    look(52.0, Subject::Ridge, SIDE, 0.22, 0.80),
+    look(26.0, Subject::Ridge, SIDE * 0.4, 0.16, 0.24),
+    look(45.0, Subject::Ridge, SIDE, 0.20, 0.78),
     look(80.0, Subject::Ridge, SIDE, 0.45, 0.95),
     look(94.0, Subject::Ridge, SIDE, 0.66, 1.08),
     look(101.0, Subject::Ridge, SIDE, 0.74, 1.12),
@@ -101,8 +103,9 @@ const LOOKS: [LookKey; 19] = [
     look(129.0, Subject::Ridge, SIDE * 0.3, 0.02, 1.22),
     look(134.0, Subject::Ridge, SIDE * 0.3, -0.06, 1.22),
     look(139.0, Subject::Path, 0.0, -0.10, 1.0),
-    look(146.0, Subject::Path, 0.0, -0.20, 1.0),
-    look(153.0, Subject::Ridge, SIDE, 0.60, 1.05),
+    look(143.5, Subject::Sun, 0.5, 0.05, 1.0),
+    look(147.0, Subject::Sun, 0.42, 0.0, 1.0),
+    look(153.0, Subject::Ridge, SIDE, 0.50, 1.05),
     look(158.5, Subject::Path, 0.0, 0.02, 0.92),
     look(164.0, Subject::Path, 0.0, -0.04, 0.92),
     look(172.0, Subject::Ridge, SIDE, 0.70, 1.08),
@@ -291,8 +294,8 @@ impl<'a> Trip<'a> {
             .sum()
     }
 
-    /// Door, then in under the trees with a view of the ridge, then over the
-    /// roughest easy ground nearby, then home.
+    /// Door, then in under the trees with a view of the ridge, then the river
+    /// bank in the low sun, then home.
     fn plan_walk(&mut self) {
         let door = dvec2(2.6, -1.6 * self.open);
         // Into the picture: a little to the open side of the summit.
@@ -308,21 +311,26 @@ impl<'a> Trip<'a> {
                 + self.under_leaves(p) * 2.5
                 - self.crowded(p) * 4.0
         });
-        let rough = self.pick(|p, s| {
-            let near = |d: DVec2| self.planet.height(self.spot(p + d), 0.0) - s.height;
-            let bumps = [dvec2(2.0, 0.0), dvec2(-2.0, 0.0), dvec2(0.0, 2.0), dvec2(0.0, -2.0)]
-                .map(|d| near(d).abs().min(0.5))
-                .iter()
-                .sum::<f64>();
-            let turn = (p - trees).normalize_or_zero().dot(into);
-            bumps - (p.distance(trees) - 22.0).abs() / 5.0 - (p.length() - 25.0).abs() / 30.0 + turn * 3.0
+        // Then the water's edge, where the low sun comes across the river.
+        let sun = self.sun.at(140.0);
+        let sun = dvec2(sun.dot(self.onward), sun.dot(self.right)).normalize();
+        let shore = self.pick(|p, s| {
+            let edge = (1..=12)
+                .map(|i| i as f64)
+                .find(|far| {
+                    let s = self.planet.surface(self.spot(p + sun * *far), 0.0);
+                    s.water > s.height + 0.1
+                })
+                .map_or(-3.0, |far| 3.0 - (far - 5.0).abs() * 0.4);
+            edge + self.sun_shows(p, sun) * 4.0 - (s.height - self.base).abs() * 0.3
+                - (p.distance(trees) - 24.0).abs() / 8.0
+                + self.summit_shows(p) * 2.0
                 - level(trees, p)
                 - level(p, door)
-                + self.summit_shows(p) * 3.0
                 - self.blocked(trees, p, -1.2)
                 - self.blocked(p, door, 1.5)
         });
-        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, rough, 146.5, -1.2), (rough, 150.5, door, 166.5, 1.5)];
+        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, shore, 146.5, -1.2), (shore, 150.5, door, 166.5, 1.5)];
         let mut before = 0.0;
         for (from, start, to, end, bend) in stops {
             let mut leg = Leg { start, end, from, to, bend, before, level: Vec::new() };
@@ -377,6 +385,21 @@ impl<'a> Trip<'a> {
             })
         });
         clear.count() as f64 / 20.0
+    }
+
+    /// How much of the way to the low sun is free of trees, 0 to 1.
+    fn sun_shows(&self, p: DVec2, sun: DVec2) -> f64 {
+        let eye = self.planet.height(self.spot(p), 0.0) + EYE;
+        let rays = (-3..=3).flat_map(|turn| [0.10, 0.18, 0.26].map(|rise| (turn as f64 * 0.05, rise)));
+        let clear = rays.filter(|(turn, rise)| {
+            let ray = DVec2::from_angle(*turn).rotate(sun);
+            !self.crowns.iter().any(|(at, c)| {
+                let d = *at - p;
+                let (along, aside) = (d.dot(ray), d.perp_dot(ray).abs());
+                along > 1.0 && aside < c.radius * 0.75 && eye + along * rise < c.top
+            })
+        });
+        clear.count() as f64 / 21.0
     }
 
     /// 1 with a trunk so close it fills the view, 0 with room to look.
@@ -550,9 +573,14 @@ impl<'a> Trip<'a> {
         let up = eye.normalize();
         let i = LOOKS.partition_point(|k| k.time <= time).clamp(1, LOOKS.len() - 1);
         let (a, b) = (&LOOKS[i - 1], &LOOKS[i]);
+        // Between a path and something else, hold the path still at its own
+        // moment. A walker turning on the spot must not swing the view about.
+        let steady = matches!((a.subject, b.subject), (Subject::Path, Subject::Path));
         let aim = |k: &LookKey| match k.subject {
             Subject::Ridge => (self.summit - eye).normalize(),
-            Subject::Path => heading,
+            Subject::Path if steady => heading,
+            Subject::Path => tangent(self.place(k.time).1, up),
+            Subject::Sun => tangent(self.sun.at(time), up),
         };
         // Heads turn level: blend heading and height apart, the short way round.
         let (from, to) = (aim(a), aim(b));
@@ -742,6 +770,9 @@ mod tests {
         let shows = |i: usize| trip.summit_shows(trip.legs[i].to);
         println!("summit shows {:.2} from under the canopy, {:.2} on the walk, {:.2} from the landing", shows(0), shows(1), trip.summit_shows(DVec2::ZERO));
         println!("leaves {:.2}, frame {:.2}", trip.under_leaves(trip.legs[0].to), trip.framed(trip.legs[0].to));
+        let sun = trip.sun.at(140.0);
+        let sun = dvec2(sun.dot(trip.onward), sun.dot(trip.right)).normalize();
+        println!("sun shows {:.2} from the bank", trip.sun_shows(trip.legs[1].to, sun));
         assert!(shows(0) > 0.5, "trees hide the summit from the canopy shot");
         assert!(trip.trees.len() > 5, "found {} trees round the landing", trip.trees.len());
         for i in 0..600 {

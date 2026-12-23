@@ -16,7 +16,7 @@ fn main() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
-    let globals = verdance::renderer::Globals::new(&gpu, verdance::sky::Haze::for_planet(&planet));
+    let globals = verdance::renderer::Globals::new(&gpu, &planet);
     let targets = verdance::renderer::Targets::new(&gpu, (64, 64));
     let clouds = verdance::clouds::Clouds::new(&gpu, &globals, &targets, planet.site());
     let shadow = verdance::shadow::Shadow::new(&gpu, &verdance::quality::Quality::chosen(), &clouds.shade);

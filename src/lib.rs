@@ -13,6 +13,7 @@ pub mod input;
 pub mod lander;
 pub mod light;
 pub mod opening;
+pub mod moon;
 pub mod pilot;
 pub mod planet;
 pub mod post;
