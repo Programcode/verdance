@@ -61,6 +61,7 @@ impl Quality {
         match std::env::var("VERDANCE_QUALITY").as_deref() {
             Ok("laptop") => Self::LAPTOP,
             Ok("high") => Self::HIGH,
+            _ if cfg!(target_os = "macos") => Self::LAPTOP,
             _ if gpu.adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu => Self::LAPTOP,
             _ => Self::HIGH,
         }
