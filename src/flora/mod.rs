@@ -106,6 +106,8 @@ pub enum Kind {
     Vine,
     Moss,
     Grass,
+    /// Small mixed leaves that hide bare soil, about a metre wide.
+    Carpet,
     Log,
     Boulder,
     Accent,
@@ -165,7 +167,8 @@ pub mod layer {
     pub const VINE: u32 = 14;
     pub const ACCENT: u32 = 15;
     pub const SPRAY_NARROW: u32 = 16;
-    pub const COUNT: u32 = 17;
+    pub const CARPET: u32 = 17;
+    pub const COUNT: u32 = 18;
     /// Where moss covers another surface, sample `MOSS` at uv times this.
     pub const MOSS_SCALE: f32 = 2.6;
     /// Layers below this repeat and are opaque.
@@ -178,7 +181,7 @@ struct Built {
     attach: Vec<glam::Vec3>,
 }
 
-type Make = fn(seed: u32) -> Built;
+type Make = fn(seed: u32, variant: u32) -> Built;
 
 impl Flora {
     /// Same seed, same plants.
@@ -192,7 +195,7 @@ impl Flora {
             || textures::build(seed),
             || -> Vec<Built> {
                 (jobs.par_iter())
-                    .map(|&(i, v)| list[i].1(seed.wrapping_add(v * 101 + i as u32 * 7919)))
+                    .map(|&(i, v)| list[i].1(seed.wrapping_add(v * 101 + i as u32 * 7919), v))
                     .collect()
             },
         );

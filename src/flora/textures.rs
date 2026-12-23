@@ -31,7 +31,8 @@ pub fn build(seed: u32) -> Textures {
                 layer::GRASS => leaves::grass(s),
                 layer::VINE => leaves::vine(s),
                 layer::ACCENT => leaves::accent(s),
-                _ => leaves::spray_narrow(s),
+                layer::SPRAY_NARROW => leaves::spray_narrow(s),
+                _ => leaves::carpet(s),
             };
             pack(&canvas, solid)
         })
@@ -89,6 +90,7 @@ fn pack(c: &Canvas, wrap: bool) -> (Mips, Mips) {
     if !wrap {
         bleed(&mut color);
     }
+    let mut normal = vec![Vec3::Z; n * n];
     let mut detail: Vec<Vec4> = (0..n * n)
         .map(|i| {
             let (x, y) = ((i % n) as i32, (i / n) as i32);
@@ -98,6 +100,7 @@ fn pack(c: &Canvas, wrap: bool) -> (Mips, Mips) {
             ) * 0.5 * n as f32
                 + c.slope[i];
             let m = Vec3::new(-s.x, -s.y, 1.0).normalize();
+            normal[i] = m;
             Vec4::new(m.x, m.y, c.rough[i], c.thick[i])
         })
         .collect();
@@ -125,12 +128,15 @@ fn pack(c: &Canvas, wrap: bool) -> (Mips, Mips) {
                 })
                 .collect(),
         );
+        // Where averaged normals disagree the surface is rough, not smooth: far leaves must not glint.
         d.push(
-            detail
-                .iter()
-                .flat_map(|p| {
+            (detail.iter().zip(&normal))
+                .flat_map(|(p, n)| {
                     let u = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    [u(p.x * 0.5 + 0.5), u(p.y * 0.5 + 0.5), u(p.z), u(p.w)]
+                    let len = n.length().max(0.2);
+                    let rough = (p.z * p.z + 1.6 * (1.0 - len)).sqrt();
+                    let n = *n / len;
+                    [u(n.x * 0.5 + 0.5), u(n.y * 0.5 + 0.5), u(rough), u(p.w)]
                 })
                 .collect(),
         );
@@ -161,6 +167,8 @@ fn pack(c: &Canvas, wrap: bool) -> (Mips, Mips) {
         };
         color = half(&color, !wrap);
         detail = half(&detail, false);
+        let wide: Vec<Vec4> = normal.iter().map(|n| n.extend(0.0)).collect();
+        normal = half(&wide, false).iter().map(|n| n.truncate()).collect();
         size /= 2;
     }
 }

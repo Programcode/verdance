@@ -28,6 +28,9 @@ struct Tree {
     nodes: Vec<Node>,
     clouds: Vec<Cloud>,
     center: Vec3,
+    /// Colour of the crown, and of its youngest leaves.
+    tone: Vec3,
+    flush: Vec3,
     /// Trunk radius where sway starts to fade in.
     thick: f32,
 }
@@ -202,10 +205,10 @@ impl Tree {
             let phase = rng.f();
             let young = smooth(0.55, 1.05, out.y * 0.5 + away.y * 0.4 + rng.f() * 0.5);
             let tone = rng.range(0.82, 1.16);
-            let tint = Vec3::splat(tone).lerp(Vec3::new(1.55, 1.38, 0.95), young * 0.55);
+            let tint = self.tone * Vec3::splat(tone).lerp(self.flush, young * 0.55);
             let sway = self.sway(n.r);
             b.ribbon(&spine, across, |_| s * 0.5, 0.0, FULL, 1, |v, t, _| {
-                v.n = (v.n * 0.45 + soft).normalize_or(soft);
+                v.n = (v.n * if tex == layer::SPRAY || tex == layer::SPRAY_FINE { 0.45 } else { 0.22 } + soft).normalize_or(soft);
                 v.layer = tex;
                 v.tint = tint;
                 v.sway = (sway + 0.12 * t).min(1.0);
@@ -332,12 +335,25 @@ impl Buttress {
     }
 }
 
+const YOUNG: Vec3 = Vec3::new(1.55, 1.38, 0.95);
+
 /// The giant: board roots like fins, a clean trunk, and a wide crown made of leaf clouds.
-pub fn finroot(seed: u32) -> Built {
+pub fn finroot(seed: u32, variant: u32) -> Built {
     let mut rng = Rng::new(seed, 10);
-    let height = rng.range(37.0, 53.0);
-    let spread = height * rng.range(0.31, 0.37);
-    let base = height * rng.range(0.55, 0.63);
+    // Height, crown radius and clear trunk as shares of it, and how far the rim droops.
+    let ((lo, hi), wide, clear, droop, tone, flush) = match variant % 5 {
+        0 => ((40.0, 48.0), 0.38, 0.57, 0.50, Vec3::ONE, YOUNG),
+        // The umbrella.
+        1 => ((36.0, 41.0), 0.52, 0.66, 0.30, Vec3::new(1.12, 1.06, 0.95), YOUNG),
+        // Stands above the rest.
+        2 => ((51.0, 56.0), 0.32, 0.60, 0.60, Vec3::new(0.78, 0.86, 0.95), YOUNG),
+        // New leaves come out copper.
+        3 => ((40.0, 45.0), 0.43, 0.60, 0.42, Vec3::new(1.08, 0.94, 0.85), Vec3::new(1.95, 0.92, 0.70)),
+        _ => ((42.0, 50.0), 0.40, 0.55, 0.45, Vec3::new(0.86, 0.92, 0.80), YOUNG),
+    };
+    let height = rng.range(lo, hi);
+    let spread = height * wide * rng.range(0.96, 1.04);
+    let base = height * clear * rng.range(0.97, 1.03);
     let n = 5 + rng.below(3);
     let turn = rng.angle();
     let trunk = Buttress {
@@ -361,20 +377,20 @@ pub fn finroot(seed: u32) -> Built {
     let mut clouds: Vec<Cloud> = Vec::new();
     let dome = height - base;
     let mut tries = 0;
-    let want = 20 + rng.below(6);
-    while clouds.len() < want && tries < 600 {
+    let want = 24 + rng.below(5);
+    while clouds.len() < want && tries < 900 {
         tries += 1;
         let low = clouds.len() >= want - 4;
         let q = if low { rng.range(0.55, 0.95) } else { rng.f().sqrt() };
-        let r = spread * mix(0.34, 0.25, q) * rng.range(0.85, 1.15);
+        let r = spread * mix(0.33, 0.27, q) * rng.range(0.85, 1.15);
         let y = if low {
             rng.range(0.15, 0.42)
         } else {
-            (1.0 - q.powf(2.2) * 0.5) * rng.range(0.80, 1.0) - 0.06
+            (1.0 - q.powf(2.2) * droop) * rng.range(0.82, 1.0) - 0.06
         };
         let c = foot.with_y(0.0) * 0.8 + around(rng.angle()) * q * (spread - r * 0.6) + Vec3::Y * (base + dome * y);
         let gap = |o: &Cloud| ((o.c - c) * Vec3::new(1.0, 1.7, 1.0)).length() / (o.r + r);
-        if clouds.iter().all(|o| gap(o) > 0.66) {
+        if clouds.iter().all(|o| gap(o) > 0.60) {
             clouds.push(Cloud { c, r, h: r * rng.range(0.36, 0.5) });
         }
     }
@@ -388,7 +404,7 @@ pub fn finroot(seed: u32) -> Built {
         n.r *= mix(1.0, fit, k);
     }
     let center = clouds.iter().map(|c| c.c).sum::<Vec3>() / clouds.len() as f32 - Vec3::Y * dome * 0.35;
-    let tree = Tree { nodes, clouds, center, thick: trunk.radius(base) };
+    let tree = Tree { nodes, clouds, center, tone, flush, thick: trunk.radius(base) };
 
     let mut lods = Vec::new();
     for lod in 0..3 {
@@ -399,22 +415,22 @@ pub fn finroot(seed: u32) -> Built {
                 trunk.mesh(&mut b, 6, 30, 1.0);
                 tree.wood(&mut b, 0.030, 2, 14, layer::BARK, 0.9);
                 surface_roots(&mut b, &trunk, seed);
-                tree.leaves(&mut b, &mut rng, 8800, 1.15, layer::SPRAY, 1, 0.55);
+                tree.leaves(&mut b, &mut rng, 13500, 1.12, layer::SPRAY, 1, 0.55);
                 dress(&mut b, &trunk, &tree, seed, 1);
             }
             1 => {
                 trunk.mesh(&mut b, 3, 10, 1.0);
                 tree.wood(&mut b, 0.10, 3, 7, layer::BARK, 0.9);
-                tree.leaves(&mut b, &mut rng, 2150, 1.85, layer::CLUMP, 1, 0.65);
+                tree.leaves(&mut b, &mut rng, 4000, 1.55, layer::CLUMP, 1, 0.65);
                 dress(&mut b, &trunk, &tree, seed, 3);
             }
             _ => {
                 trunk.mesh(&mut b, 1, 5, 1.0);
                 tree.wood(&mut b, 0.24, 6, 4, layer::BARK, 0.9);
-                tree.leaves(&mut b, &mut rng, 540, 3.15, layer::CLUMP, 1, 0.75);
+                tree.leaves(&mut b, &mut rng, 560, 3.35, layer::CLUMP, 1, 0.75);
             }
         }
-        b.occlude(1.0, 0.42, true);
+        b.occlude(1.0, [0.42, 0.45, 0.62][lod as usize], true);
         lods.push((b, [38.0, 110.0, 280.0][lod as usize]));
     }
 
@@ -586,7 +602,7 @@ fn dress(b: &mut Builder, t: &Buttress, tree: &Tree, seed: u32, thin: usize) {
 }
 
 /// Mid-storey: slender leaning stems carrying flat trays of lace-like leaves.
-pub fn lacewood(seed: u32) -> Built {
+pub fn lacewood(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 10);
     let height = rng.range(11.0, 19.0);
     let spread = height * rng.range(0.28, 0.36);
@@ -620,7 +636,7 @@ pub fn lacewood(seed: u32) -> Built {
         n.r *= 1.0 + 0.9 * (-n.p.y.max(0.0) * 1.8).exp() * (n.p.y < 3.0) as u32 as f32;
     }
     let center = clouds.iter().map(|c| c.c).sum::<Vec3>() / want as f32 - Vec3::Y * height * 0.18;
-    let tree = Tree { nodes, clouds, center, thick: r0 };
+    let tree = Tree { nodes, clouds, center, tone: Vec3::ONE, flush: YOUNG, thick: r0 };
     let mut lods = Vec::new();
     for lod in 0..3u32 {
         let mut b = Builder::default();

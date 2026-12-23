@@ -581,6 +581,56 @@ pub fn vine(seed: u32) -> Canvas {
     c
 }
 
+/// Two low herbs, each 0.5 wide for 1 long. Left: round hearts. Right: creeping feathers.
+pub fn carpet(seed: u32) -> Canvas {
+    let mut c = Canvas::new();
+    let mut rng = Rng::new(seed, 0);
+    let half = |x| Paper {
+        at: Vec2::new(x, 0.0),
+        size: Vec2::new(0.5, 1.0),
+        aspect: 0.7,
+    };
+    let p = half(0.0);
+    let root = Vec2::new(0.35, 0.0);
+    for i in 0..44 {
+        let k = 1.0 - i as f32 / 44.0;
+        let a = rng.signed() * 0.75;
+        let end = root + up(a) * rng.range(0.55, 1.0) * mix(0.18, 0.80, k);
+        let len = rng.range(0.12, 0.19);
+        c.twig(p, root + (end - root) * 0.3, end, 0.003, 0.0025, STEM);
+        c.leaf(p, &Leaf {
+            base: end - up(a) * len * HEART_STALK,
+            angle: a + rng.signed() * 0.7,
+            len,
+            half: len * 0.46,
+            shape: Shape::Heart,
+            color: vary(Vec3::new(0.055, 0.115, 0.024), &mut rng, 0.28),
+            veins: 5.0,
+            tilt: Vec2::new(rng.signed(), rng.signed()) * 0.5,
+            gloss: 0.52,
+            age: (rng.f() * 1.4 - 0.8).max(0.0),
+            seed: rng.u32() >> 8,
+            ..Leaf::default()
+        });
+    }
+    let p = half(0.5);
+    let leaf = Leaf {
+        len: 0.070,
+        half: 0.017,
+        shape: Shape::Oval,
+        color: Vec3::new(0.075, 0.125, 0.022),
+        veins: 0.0,
+        ..Leaf::default()
+    };
+    for i in 0..15 {
+        let a = (i as f32 / 14.0 - 0.5) * 1.3 + rng.signed() * 0.15;
+        let at = root + up(a * 0.6) * rng.range(0.0, 0.25);
+        let len = rng.range(0.5, 0.75);
+        feather(&mut c, p, &mut rng, at, a, len, 13, leaf);
+    }
+    c
+}
+
 /// Left: ember crown leaf, 0.2 wide for 1 long. Right: the papery skin of its lantern.
 pub fn accent(seed: u32) -> Canvas {
     let mut c = Canvas::new();
