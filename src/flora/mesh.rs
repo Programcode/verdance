@@ -143,6 +143,19 @@ impl Builder {
             }
         }
         self.grid(first, sides, path.len() as u32 - 1, false);
+        // Close ends wide enough to look into.
+        let end = path[path.len() - 1];
+        if end.r > 0.015 {
+            let rim = self.verts.len() as u32 - sides - 1;
+            let d = (end.p - path[path.len() - 2].p).normalize_or(Vec3::Y);
+            let mut hub = V { p: end.p + d * end.r * 0.5, n: d, ..self.verts[rim as usize] };
+            hub.uv += Vec2::new(repeat * 0.5, 0.1);
+            look(&mut hub);
+            let hub = self.push(hub);
+            for s in 0..sides {
+                self.solid.extend_from_slice(&[rim + s, hub, rim + s + 1]);
+            }
+        }
     }
 
     /// A leaf surface that follows `spine`. `across` is the direction of its width at the base,

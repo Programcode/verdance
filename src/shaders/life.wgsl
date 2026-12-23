@@ -87,13 +87,13 @@ struct DriftOut {
 };
 
 fn hash3(i: u32, k: f32) -> vec3f {
-    let p = vec2f(f32(i % 10000u) + 0.5, k * 17.3 + f32(i / 10000u) * 3.1);
+    let p = vec2f(f32(i % 128u) + 0.5 + k * 211.0, f32((i % 100000u) / 128u) + 0.5 + f32(i / 100000u) * 131.0);
     return vec3f(hash12(p), hash12(p + 31.7), hash12(p + 71.3));
 }
 
 @vertex
 fn drift_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> DriftOut {
-    let kind = i / 10000u;
+    let kind = i / 100000u;
     let a = hash3(i, 1.0);
     let b = hash3(i, 2.0);
     let t = frame.time;
@@ -144,7 +144,7 @@ fn drift_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> D
         size = select(0.0030 + 0.0035 * b.y, 0.0110, kind == 0u && b.z > 0.95);
         size = select(size, 0.007, kind == 2u);
         // Never thinner than a pixel; fade instead.
-        let wide = max(size, 0.75 / max(scale, 1e-3));
+        let wide = max(size, 0.9 / max(scale, 1e-3));
         alpha *= select(size / wide, (size * size) / (wide * wide), kind == 2u);
         size = wide;
     }

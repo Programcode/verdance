@@ -147,7 +147,8 @@ fn raster(f: &Flora, items: &[Item], proj: Mat4, w: usize, h: usize) -> Raster {
                 let t = &tris[i as usize];
                 let [p, q, r] = t.s.map(|s| s.truncate());
                 let area = (q - p).perp_dot(r - p);
-                if area.abs() < 1e-7 {
+                // Solid parts are closed, so their back faces are skipped as in the engine.
+                if area.abs() < 1e-7 || (t.layer < layer::FIRST_LEAF && area > 0.0) {
                     continue;
                 }
                 let lo = p.min(q).min(r);

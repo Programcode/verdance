@@ -12,7 +12,7 @@ use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Shadow};
 
-const MOTES: u32 = 4000;
+const MOTES: u32 = 14_000;
 const LEAVES: u32 = 45;
 const FIREFLIES: u32 = 170;
 
@@ -368,7 +368,7 @@ impl Life {
     pub fn draw_drift(&self, globals: &Globals, targets: &Targets, shadow: &Shadow, encoder: &mut wgpu::CommandEncoder) {
         let share = |i: usize, most: u32| (self.amount[i] * most as f32).ceil() as u32;
         // Kinds have fixed places in the instance numbers, see life.wgsl.
-        let ranges = [(0, share(0, MOTES)), (10_000, share(1, LEAVES)), (20_000, share(2, FIREFLIES))];
+        let ranges = [(0, share(0, MOTES)), (100_000, share(1, LEAVES)), (200_000, share(2, FIREFLIES))];
         if ranges.iter().all(|r| r.1 == 0) {
             return;
         }

@@ -17,7 +17,16 @@ fn roughen(b: &mut Builder, seed: u32, amount: f32, size: f32) {
         v.p += v.n * lump * amount;
     }
     b.smooth_solid();
-    orient(b);
+}
+
+/// Turns a whole sheet so that most of it faces `out`, and lights it from its faces. Judging each
+/// triangle alone would tear holes where the surface folds.
+fn face(b: &mut Builder, out: impl Fn(&V) -> Vec3) {
+    b.smooth_solid();
+    if b.verts.iter().map(|v| v.n.dot(out(v))).sum::<f32>() < 0.0 {
+        b.solid.chunks_mut(3).for_each(|t| t.swap(1, 2));
+        b.smooth_solid();
+    }
 }
 
 /// A bracket fungus on a wall that faces `out`: banded and wet on top, softly lit gills below.
@@ -283,9 +292,32 @@ fn fallen_giant(seed: u32) -> Built {
             }
         }
         b.grid(0, cols, rows, false);
-        b.smooth_solid();
+        face(&mut b, |v| Vec3::new(0.0, v.p.y - r0, v.p.z - bow * 0.5));
+        // The root end: a wall of packed earth and root stumps, bulging out.
+        let mut wall = Builder::default();
+        let rings = [9u32, 4, 2][lod];
+        for i in 0..=rings {
+            let k = i as f32 / rings as f32;
+            for c in 0..=cols {
+                let rim = b.verts[c as usize].p;
+                let m = mid(0.0);
+                let p = rim.lerp(m, k);
+                let lump = fbm3(p * 1.1, 4, seed + 11) + 0.4 * (1.0 - (noise3(p * 1.7, seed + 12) * 3.0).abs().min(1.0));
+                wall.push(V {
+                    p: p - Vec3::X * smooth(0.0, 0.35, k) * (0.7 + 0.9 * lump),
+                    uv: Vec2::new(p.z, p.y) / 2.0,
+                    layer: layer::WOOD,
+                    tint: Vec3::new(0.62, 0.55, 0.50),
+                    ao: 0.8,
+                    ..V::default()
+                });
+            }
+        }
+        wall.grid(0, cols, rings, false);
+        face(&mut wall, |_| -Vec3::X);
+        b.append(&wall);
         // The hollow, broken end.
-        let first = b.verts.len() as u32;
+        let mut hollow = Builder::default();
         let rings = [6u32, 3, 1][lod];
         for i in 0..=rings {
             let k = i as f32 / rings as f32;
@@ -296,7 +328,7 @@ fn fallen_giant(seed: u32) -> Built {
                 let ray = Vec3::new(0.0, a.sin(), a.cos());
                 let shrink = 1.0 - 0.24 * smooth(0.0, 0.2, k) - 0.22 * smooth(0.3, 1.0, k) - 0.5 * smooth(0.94, 1.0, k);
                 let p = m + (rim - m).with_x(0.0) * shrink + Vec3::X * ((rim.x - m.x) * (1.0 - k) - 5.0 * smooth(0.12, 1.0, k));
-                b.push(V {
+                hollow.push(V {
                     p,
                     n: (Vec3::X * (1.0 - k) - ray * smooth(0.0, 0.3, k)).normalize_or(Vec3::X),
                     uv: Vec2::new(c as f32 / cols as f32 * 8.0, k * 3.0),
@@ -306,8 +338,9 @@ fn fallen_giant(seed: u32) -> Built {
                 });
             }
         }
-        b.grid(first, cols, rings, false);
-        orient(&mut b);
+        hollow.grid(0, cols, rings, false);
+        orient(&mut hollow);
+        b.append(&hollow);
         // The torn-up root plate: arms in every direction, most of them broken short.
         let mut rng = Rng::new(seed, 3);
         for i in 0..[34, 18, 8][lod] {

@@ -35,7 +35,7 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
                 ..base("finroot", Kind::Canopy)
             },
             tree::finroot,
-            5,
+            7,
         ),
         (
             Species {
