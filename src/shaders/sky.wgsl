@@ -164,7 +164,7 @@ fn paint(in: Screen) -> Air {
     if from_sun < SUN_RADIUS + edge {
         let x = min(from_sun / SUN_RADIUS, 1.0);
         let limb = 0.4 + 0.6 * sqrt(1.0 - x * x);
-        let disc = smoothstep(SUN_RADIUS + edge, SUN_RADIUS - edge, from_sun);
+        let disc = 1.0 - smoothstep(SUN_RADIUS - edge, SUN_RADIUS + edge, from_sun);
         air.light += sun_through_air(dir) * disc * limb * frame.sun_illuminance * 600.0;
     }
     let glare = dot(air.light, vec3f(0.3, 0.5, 0.2));

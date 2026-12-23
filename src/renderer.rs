@@ -1,6 +1,7 @@
 //! Owns every pass and runs them in order.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
@@ -80,6 +81,8 @@ pub struct Renderer {
     pub lander: Lander,
     pub shadow: Shadow,
     pub forest: Forest,
+    /// Leave plants out, for quick looks at the ground.
+    pub bare: bool,
     pub water: Water,
     pub sky: Sky,
     pub clouds: Clouds,
@@ -90,6 +93,39 @@ pub struct Renderer {
     quality: Quality,
     output_size: (u32, u32),
     previous: Option<(View, Mat4)>,
+    /// Set by `bench` to time each pass on its own. Slower, because the card runs dry between passes.
+    pub probe: Option<Probe>,
+}
+
+/// Milliseconds spent on each part of the frames drawn while it was set.
+#[derive(Default)]
+pub struct Probe {
+    pub gpu: Vec<(String, f64)>,
+    pub cpu: Vec<(String, f64)>,
+    since: Option<Instant>,
+}
+
+impl Probe {
+    /// Note the time spent here since the last note.
+    fn cpu(probe: &mut Option<Probe>, name: &str) {
+        let Some(p) = probe else { return };
+        if let Some(since) = p.since {
+            p.cpu.push((name.into(), since.elapsed().as_secs_f64() * 1e3));
+        }
+        p.since = Some(Instant::now());
+    }
+
+    /// Send off what has been recorded so far and wait until the card has drawn it.
+    fn gpu(probe: &mut Option<Probe>, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, name: &str) {
+        Self::cpu(probe, "encode");
+        let Some(p) = probe else { return };
+        let part = std::mem::replace(encoder, gpu.device.create_command_encoder(&Default::default())).finish();
+        let start = Instant::now();
+        gpu.queue.submit([part]);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        p.gpu.push((name.into(), start.elapsed().as_secs_f64() * 1e3));
+        p.since = Some(Instant::now());
+    }
 }
 
 impl Renderer {
@@ -100,11 +136,13 @@ impl Renderer {
         let targets = Targets::new(gpu, quality.drawn_size(size));
         let clouds = Clouds::new(gpu, &globals, &targets, planet.site());
         let shadow = Shadow::new(gpu, &quality, &clouds.shade);
+        let terrain = Terrain::new(gpu, &globals, &shadow, planet.clone());
         Self {
-            terrain: Terrain::new(gpu, &globals, &shadow, planet.clone()),
             lander: Lander::new(gpu, &globals, &shadow),
+            bare: false,
             forest: Forest::new(gpu, &globals, &shadow, planet.clone()),
-            water: Water::new(gpu, &globals, &targets, &shadow),
+            water: Water::new(gpu, &globals, &targets, &shadow, &terrain),
+            terrain,
             sky: Sky::new(gpu, &globals, &targets, &shadow),
             clouds,
             life: Life::new(gpu, &globals, &shadow, &planet),
@@ -117,6 +155,7 @@ impl Renderer {
             quality,
             output_size: size,
             previous: None,
+            probe: None,
         }
     }
 
@@ -149,12 +188,15 @@ impl Renderer {
     /// Ask for everything this view needs. Returns true once nothing is left to load.
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
         let ground = self.terrain.update(gpu, view, self.targets.size);
-        let plants = self.forest.stream(gpu, view);
+        let plants = self.bare || self.forest.stream(gpu, view);
         ground && plants
     }
 
-    pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) {
+    pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) -> wgpu::SubmissionIndex {
+        let mut probe = self.probe.take();
+        Probe::cpu(&mut probe, "between frames");
         self.stream(gpu, view);
+        Probe::cpu(&mut probe, "stream");
         self.update_globals(gpu, view);
         let up = view.eye.normalize();
         let ground = view.eye.length() - PLANET_RADIUS - self.planet.height(up, 0.0).max(0.0);
@@ -163,50 +205,54 @@ impl Renderer {
         self.light.update(gpu, &self.globals, &self.planet);
         self.lander.update(gpu, view);
         self.life.update(gpu, &self.globals, &self.planet);
+        Probe::cpu(&mut probe, "update");
         let (g, t) = (&self.globals, &self.targets);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        // An empty hand-in, to know what the waiting itself costs.
+        Probe::gpu(&mut probe, gpu, &mut encoder, "nothing");
         self.sky.prepare(g, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "sky tables");
         self.clouds.prepare(gpu, g, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "cloud shade");
         self.forest.cull(gpu, g, t, &mut encoder);
         self.forest.cull_shadows(gpu, g, &cascades, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "plant culling");
         for cascade in &cascades {
             let mut pass = self.shadow.begin(g, &mut encoder, cascade);
             self.terrain.draw_shadow(&mut pass, cascade);
             self.lander.draw_shadow(&mut pass, cascade);
             self.forest.draw_shadow(&mut pass, cascade);
+            drop(pass);
+            Probe::gpu(&mut probe, gpu, &mut encoder, &format!("shadow {:.0} m", cascade.radius));
         }
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("opaque"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.hdr,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &t.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
+            let mut pass = opaque_pass(&mut encoder, t, true);
             self.forest.draw(g, &self.shadow, &mut pass);
+            if probe.is_some() {
+                drop(pass);
+                Probe::gpu(&mut probe, gpu, &mut encoder, "plants");
+                pass = opaque_pass(&mut encoder, t, false);
+            }
             self.terrain.draw(g, &self.shadow, &mut pass);
             self.lander.draw(&self.shadow, g, &mut pass);
             self.life.draw(g, &self.shadow, &mut pass);
         }
+        Probe::gpu(&mut probe, gpu, &mut encoder, "ground");
         self.light.draw_occlusion(g, t, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "occlusion");
         self.water.draw(g, t, &self.shadow, &self.terrain, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "water");
         self.sky.draw(g, t, &self.shadow, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "sky");
         self.clouds.draw(gpu, g, t, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "clouds");
         self.light.draw(g, t, &self.shadow, &mut encoder);
         self.life.draw_drift(g, t, &self.shadow, &mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "mist");
         self.post.draw(gpu, g, &mut encoder, output);
-        gpu.queue.submit([encoder.finish()]);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "post");
+        self.probe = probe;
+        gpu.queue.submit([encoder.finish()]).expect("something was handed in")
     }
 
     fn update_globals(&mut self, gpu: &Gpu, view: &View) {
@@ -302,6 +348,31 @@ impl Globals {
             bind_group,
         }
     }
+}
+
+/// Trees, ground and lander go here, into an empty picture or on top of what is there.
+fn opaque_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, t: &Targets, clear: bool) -> wgpu::RenderPass<'e> {
+    let store = wgpu::StoreOp::Store;
+    let (color, depth) = if clear {
+        (wgpu::LoadOp::Clear(wgpu::Color::BLACK), wgpu::LoadOp::Clear(0.0))
+    } else {
+        (wgpu::LoadOp::Load, wgpu::LoadOp::Load)
+    };
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("opaque"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &t.hdr,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: color, store },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &t.depth,
+            depth_ops: Some(wgpu::Operations { load: depth, store }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
 }
 
 /// Reversed depth with no far plane: 1 at `NEAR`, 0 at infinity.

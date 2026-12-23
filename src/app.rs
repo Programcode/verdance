@@ -15,6 +15,7 @@ use crate::gpu::Gpu;
 use crate::hud::Hud;
 use crate::input::Input;
 use crate::planet::Planet;
+use crate::quality::Quality;
 use crate::renderer::Renderer;
 use crate::trip::{self, Sun, Trip};
 use crate::view::View;
@@ -169,7 +170,8 @@ impl ApplicationHandler for App<'_> {
         let surface = instance.create_surface(window.clone()).unwrap();
         let gpu = Gpu::new(&instance, Some(&surface));
         let size = window.inner_size();
-        let mut config = surface.get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1)).unwrap();
+        let (width, height) = Quality::chosen().output_size((size.width.max(1), size.height.max(1)));
+        let mut config = surface.get_default_config(&gpu.adapter, width, height).unwrap();
         config.format = config.format.add_srgb_suffix();
         surface.configure(&gpu.device, &config);
         let renderer = Renderer::new(&gpu, self.planet.clone(), (config.width, config.height), config.format);
@@ -183,9 +185,10 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::Focused(false) => self.capture_mouse(false),
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
                 let Some(r) = &mut self.running else { return };
-                (r.config.width, r.config.height) = (s.width, s.height);
+                let size = Quality::chosen().output_size((s.width, s.height));
+                (r.config.width, r.config.height) = size;
                 r.surface.configure(&r.gpu.device, &r.config);
-                r.renderer.resize(&r.gpu, (s.width, s.height));
+                r.renderer.resize(&r.gpu, size);
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if self.captured {
