@@ -245,10 +245,18 @@ fn fs(in: Out) -> @location(0) vec4f {
     if wall > 0.01 {
         // The cliff is laid down in beds. Hard ones stand out as ledges, soft ones are cut back.
         // They tilt and sag from one end of a wall to the other.
-        let bed = s.p.z + (wide_noise(whole, 6100.0) - 0.5) * 420.0 + (wide_noise(whole, 1300.0) - 0.5) * 60.0 + (broad - 0.5) * 12.0;
+        let bed = s.p.z + (wide_noise(whole, 6100.0) - 0.5) * 420.0 + (wide_noise(whole, 1300.0) - 0.5) * 60.0 + (wide_noise(whole, 170.0) - 0.5) * 16.0 + (broad - 0.5) * 12.0;
         let grain = max(footprint, 0.05);
         let low = strata(bed, grain);
-        let cut = (strata(bed + grain, grain).x - low.x) / grain;
+        // Seen face on: along the wall, and up it.
+        let facing_u = abs(s.n.x) > abs(s.n.y);
+        let side = select(s.p.xz, s.p.yz, facing_u);
+        let side_dx = select(s.dx.xz, s.dx.yz, facing_u);
+        let side_dy = select(s.dy.xz, s.dy.yz, facing_u);
+        // Ledges break off and wear away, so none runs on for long.
+        let along = vec2f(1.0 / 230.0, 1.0 / 110.0);
+        let worn = smoothstep(0.42, 0.66, textureSampleGrad(ground_color, ground_sampler, side * along, SNOW, side_dx * along, side_dy * along).a);
+        let cut = (strata(bed + grain, grain).x - low.x) / grain * mix(0.12, 1.0, worn);
         g.n = normalize(g.n + vec3f(-0.25 * cut * normalize(s.n.xy + 1e-4), -cut) * wall);
         g.color *= mix(vec3f(1.0), mix(vec3f(0.66, 0.60, 0.58), vec3f(1.22, 1.10, 0.98), low.y), wall);
         // Under a ledge it is dark, and joints split the hard beds into blocks.
@@ -256,11 +264,6 @@ fn fs(in: Out) -> @location(0) vec4f {
         g.open *= (1.0 - 0.55 * saturate(-cut * 0.9) * wall) * (1.0 - 0.5 * split);
         g.color *= 1.0 - 0.6 * split;
 
-        // Seen face on: along the wall, and up it.
-        let facing_u = abs(s.n.x) > abs(s.n.y);
-        let side = select(s.p.xz, s.p.yz, facing_u);
-        let side_dx = select(s.dx.xz, s.dx.yz, facing_u);
-        let side_dy = select(s.dy.xz, s.dy.yz, facing_u);
         // Pale scars where rock has fallen away, still sharp and clean, and long dark streaks of
         // every width where water runs down the rest.
         var sizes = array(vec2f(1.0 / 512.0, 1.0 / 900.0), vec2f(1.0 / 32.0, 1.0 / 700.0), vec2f(1.0 / 256.0, 1.0 / 2300.0));

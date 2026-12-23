@@ -88,14 +88,12 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
 /// that is already there, not even with a full store.
 #[test]
 fn climbing_away_keeps_the_ground() {
-    let begun = Instant::now();
     let gpu = Gpu::new(&crate::gpu::instance(), None);
     let planet = Arc::new(Planet::new(1));
     let globals = Globals::new(&gpu, &planet);
     let shade = crate::clouds::CloudShade::new(&gpu);
     let shadow = Shadow::new(&gpu, &crate::quality::Quality::LAPTOP, &shade);
     let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
-    println!("set up in {:.1?}", begun.elapsed());
     let site = *planet.site();
     let at = |dir: DVec3, height: f64, time: f64| View {
         eye: dir * (PLANET_RADIUS + planet.height(dir, 0.0).max(0.0) + height),
@@ -105,31 +103,27 @@ fn climbing_away_keeps_the_ground() {
         time,
     };
     let size = (1920, 1080);
-    let mut step = |view: &View| {
+    let load = |terrain: &mut Terrain, view: &View| {
         let done = terrain.update(&gpu, view, size);
         gpu.queue.submit([]);
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
-        (done, terrain.stats.clone())
+        done
     };
-    let ready = Instant::now();
-    // Fill the store on the way to the landing.
-    for k in (0..5).rev() {
-        let dir = (site.landing + site.landing.any_orthonormal_vector() * k as f64 * 0.004).normalize();
-        let start = Instant::now();
-        while !step(&at(dir, 2.0, 0.0)).0 {
-            assert!(start.elapsed().as_secs() < 60, "the ground never loaded");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+    let start = Instant::now();
+    while !load(&mut terrain, &at(site.landing, 2.0, 0.0)) {
+        assert!(start.elapsed().as_secs() < 60, "the ground never loaded");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    assert_eq!(step(&at(site.landing, 2.0, 0.0)).1.tiles_loaded, SLOTS, "the store should be full");
-    println!("filled in {:.1?}", ready.elapsed());
-    // Up to 100 km in ten seconds, faster than the trip.
-    let frames = 300;
+    // From here on every new tile has to take an old one's place.
+    terrain.free.clear();
+    // Up to 100 km in six seconds, much faster than the trip.
+    let frames = 180;
     let start = Instant::now();
     for n in 1..=frames {
         let s = n as f64 / frames as f64;
-        let stats = step(&at(site.landing, 2.0 * 50_000f64.powf(s), s * 10.0)).1;
+        load(&mut terrain, &at(site.landing, 2.0 * 50_000f64.powf(s), s * 6.0));
+        let stats = &terrain.stats;
         assert!(stats.coarse_share() < 0.1, "frame {n}: {} of {} tiles drawn too coarse", stats.quarters_coarse, stats.tiles_drawn);
-        std::thread::sleep(std::time::Duration::from_secs_f64(s * 10.0).saturating_sub(start.elapsed()));
+        std::thread::sleep(std::time::Duration::from_secs_f64(s * 6.0).saturating_sub(start.elapsed()));
     }
 }

@@ -12,7 +12,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::body::Bodies;
-use crate::flight::{self, PLANET, Player};
+use crate::flight::{self, Player};
 use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
