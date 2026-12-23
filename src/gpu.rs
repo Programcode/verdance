@@ -1,0 +1,130 @@
+//! Device setup and the few helpers every pass shares.
+
+pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+const GLOBALS: &str = include_str!("shaders/globals.wgsl");
+const ATMOSPHERE: &str = include_str!("shaders/atmosphere.wgsl");
+
+pub struct Gpu {
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    /// True on a CPU renderer, whose timings say nothing about real hardware.
+    pub software: bool,
+}
+
+impl Gpu {
+    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Self {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
+            ..Default::default()
+        }))
+        .expect("no graphics adapter found");
+        let info = adapter.get_info();
+        eprintln!("Drawing with {} ({:?})", info.name, info.backend);
+        // Block compression and timestamps help where present. Nothing may depend on them.
+        let wanted = wgpu::Features::TIMESTAMP_QUERY;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("verdance"),
+            required_features: adapter.features() & wanted,
+            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .expect("the graphics device could not start");
+        Self { software: info.device_type == wgpu::DeviceType::Cpu, adapter, device, queue }
+    }
+
+    /// Compile WGSL with the frame uniform and atmosphere functions in front of it.
+    pub fn shader(&self, label: &str, source: &str) -> wgpu::ShaderModule {
+        self.shader_parts(label, &[source])
+    }
+
+    /// Same, joining several shared pieces.
+    pub fn shader_parts(&self, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
+        let source = [&[GLOBALS, ATMOSPHERE], parts].concat().join("\n");
+        self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        })
+    }
+
+    pub fn target(&self, label: &str, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::TextureView {
+        self.device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default())
+    }
+
+    /// A pipeline that covers the screen. The shader supplies `fs`; `fullscreen_vs` comes from globals.wgsl.
+    pub fn fullscreen_pipeline(
+        &self,
+        label: &str,
+        module: &wgpu::ShaderModule,
+        layouts: &[&wgpu::BindGroupLayout],
+        format: wgpu::TextureFormat,
+        blend: Option<wgpu::BlendState>,
+    ) -> wgpu::RenderPipeline {
+        let layouts: Vec<_> = layouts.iter().map(|l| Some(*l)).collect();
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &layouts,
+            ..Default::default()
+        });
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("fullscreen_vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
+/// For passes that output light added in front and how much of the background survives in alpha.
+pub const OVER_BACKGROUND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::SrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent::REPLACE,
+};
+
+/// Bind group layout entry for a texture read with `textureLoad` or a sampler.
+pub fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}

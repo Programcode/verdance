@@ -1,0 +1,19 @@
+//! Verdance: one continuous planet, from orbit to the forest floor.
+//! See docs/architecture.md for how the pieces fit.
+
+pub mod app;
+pub mod capture;
+pub mod clouds;
+pub mod flight;
+pub mod forest;
+pub mod gpu;
+pub mod light;
+pub mod planet;
+pub mod post;
+pub mod renderer;
+pub mod shadow;
+pub mod sky;
+pub mod terrain;
+pub mod trip;
+pub mod view;
+pub mod water;

@@ -1,1 +1,11 @@
-fn main(){}
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("capture") => verdance::capture::run(&args[1..]),
+        None => verdance::app::run(),
+        Some(other) => {
+            eprintln!("Unknown command `{other}`. Run without arguments to fly, or use `capture --out DIR`.");
+            std::process::exit(2);
+        }
+    }
+}

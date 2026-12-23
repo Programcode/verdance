@@ -35,3 +35,6 @@ inherits = "release"
 opt-level = 2
 incremental = true
 codegen-units = 32
+
+[lints.cargo]
+unused_dependencies = "allow"
