@@ -1,5 +1,5 @@
 //! Draws the clouds from set places, to compare changes to them.
-//! cargo run --profile fast --example cloud_views -- OUT [NAME | SECONDS]... [--moving low|medium|high] [--size WxH] [--samples N]
+//! cargo run --profile fast --example cloud_views -- OUT [NAME | SECONDS]... [--moving low|medium|high] [--size WxH] [--samples N] [--zoom X]
 //!
 //! A name is a view below or a shot of the trip, a number is a moment of the trip.
 //! `--moving` flies into the picture at 60 frames a second with a setting meant for play,
@@ -26,7 +26,7 @@ const VIEWS: [(&str, f64, f64, f64); 4] = [
 ];
 
 fn main() {
-    let (mut out, mut moving, mut size, mut samples) = (None, None, (960, 540), 4);
+    let (mut out, mut moving, mut size, mut samples, mut zoom) = (None, None, (960, 540), 2, 1.0);
     let mut wanted: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -43,6 +43,7 @@ fn main() {
                 let (w, h) = v.split_once('x').unwrap();
                 size = (w.parse().unwrap(), h.parse().unwrap());
             }
+            "--zoom" => zoom = args.next().unwrap().parse::<f32>().unwrap(),
             "--samples" => samples = args.next().unwrap().parse().unwrap(),
             _ if out.is_none() => out = Some(std::path::PathBuf::from(a)),
             _ => wanted.push(a),
@@ -63,10 +64,11 @@ fn main() {
     for name in wanted {
         let start = Instant::now();
         let seconds = name.parse().ok().or_else(|| trip::shot_time(&name));
-        let view = match VIEWS.iter().find(|v| v.0 == name) {
+        let mut view = match VIEWS.iter().find(|v| v.0 == name) {
             Some(v) => above(&planet, v),
             None => trip.view(seconds.unwrap_or_else(|| panic!("no view called {name}"))),
         };
+        view.fov_y /= zoom;
         settle(&gpu, &mut renderer, &view);
         if let (Some(_), Some(seconds)) = (moving, seconds) {
             for i in (1..=24).rev() {
