@@ -344,7 +344,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // The ground's own shape decides whether light arrives at all, the detail how much.
     let facing = saturate(dot(n, frame.sun_dir)) * smoothstep(-0.05, 0.12, dot(ground, frame.sun_dir));
     let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)));
-    var around = g.color / 3.14159 * sky_irradiance(in.pos, n) * open;
+    var around = g.color / 3.14159 * sky_irradiance(in.pos, n) * open * sky_open(in.pos);
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);
         around += sky_radiance(reflect(-v, up)) * shine * river;

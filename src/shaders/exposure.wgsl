@@ -1,5 +1,5 @@
-// Picks an exposure the way an eye would: meters the middle of the brightness
-// range, mostly around the centre, and drifts towards it over a second or two.
+// Picks an exposure the way a photographer would: meters the lit part of the
+// picture, mostly around the centre, and drifts towards it over a second or two.
 
 struct Meter {
     // Seconds since the last frame, 1 to jump straight to the answer.
@@ -37,20 +37,27 @@ fn cs() {
             total += w;
         }
     }
-    // Average what lies between the darkest third and the brightest few percent.
+    // Expose for the light: meter the brighter part of the picture and leave shade dark.
     var seen = 0.0;
     var sum = 0.0;
     var weight = 0.0;
     for (var i = 0; i < BINS; i++) {
-        let a = clamp(seen, total * 0.35, total * 0.94);
+        let a = clamp(seen, total * 0.6, total * 0.97);
         seen += bins[i];
-        let b = clamp(seen, total * 0.35, total * 0.94);
+        let b = clamp(seen, total * 0.6, total * 0.97);
         sum += (b - a) * (LOW + (f32(i) + 0.5) / f32(BINS) * (HIGH - LOW));
         weight += b - a;
     }
+    // The darkest few percent: whatever light they have is mostly veil.
+    var dark = LOW;
+    seen = 0.0;
+    for (var i = 0; i < BINS && seen < total * 0.03; i++) {
+        seen += bins[i];
+        dark = LOW + (f32(i) + 0.5) / f32(BINS) * (HIGH - LOW);
+    }
     let level = select(0.0, sum / weight, weight > 0.0);
     // Dim places stay a little dim and bright places a little bright.
-    let goal = clamp(-1.7 - 0.86 * level + meter.bias, -5.0, 6.0);
+    let goal = clamp(-1.1 - 0.84 * level + meter.bias, -5.0, 6.0);
     var now = exposure[1];
     let rate = select(1.1, 2.2, goal < now);
     now = mix(now, goal, 1.0 - exp(-meter.step * rate));
@@ -59,5 +66,8 @@ fn cs() {
     }
     exposure[0] = exp2(now);
     exposure[1] = now;
-    exposure[2] = level;
+    // Takes most of the veil away, so every picture has true darks.
+    let veil = min(exp2(dark) * 0.75, 0.12 / exposure[0]);
+    exposure[2] = select(mix(exposure[2], veil, 1.0 - exp(-meter.step * 1.5)), veil, meter.snap > 0.5);
+    exposure[3] = level;
 }

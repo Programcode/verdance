@@ -2,6 +2,8 @@
 //
 //   shadow_at(pos, normal)  soft shadow for a surface, 0 = shade, 1 = sun
 //   shadow_fast(pos)        one filtered tap, for mist, water and small plants
+//   sky_open(pos)           share of the sky seen past the canopy, for ambient light
+//   glow_light(pos, normal) light from luminous plants nearby, before the surface colour
 //
 // `pos` is relative to the eye, like everything else on the GPU. The levels are
 // squares of fixed world size around the eye, each five times wider than the last.
@@ -13,12 +15,20 @@ struct ShadowLevel {
     info: vec4f,
 }
 
+struct Glow {
+    // Eye-relative position, w: reach.
+    pos: vec4f,
+    color: vec4f,
+}
+
 struct Shadow {
     levels: array<ShadowLevel, 6>,
     // Level count, filter taps, tangent of the sun's half angle, frame noise.
     params: vec4f,
-    // Normalized direction to the sun the maps were made for.
+    // Direction to the sun, w: number of glows.
     sun: vec4f,
+    zenith: ShadowLevel,
+    glows: array<Glow, 16>,
 }
 
 @group(1) @binding(0) var<uniform> shadow: Shadow;
@@ -128,4 +138,62 @@ fn shadow_at(pos: vec3f, normal: vec3f) -> f32 {
         return 0.0;
     }
     return lit * shadow_far(pos, level);
+}
+
+fn sky_tap(p: vec3f, away: vec2f) -> f32 {
+    return textureSampleCompareLevel(shadow_map, shadow_compare, p.xy + away, i32(shadow.zenith.info.z), p.z);
+}
+
+// The deepest shade still gets a little light, from gaps too small for the map.
+const DEEP_SHADE: f32 = 0.05;
+
+fn sky_place(pos: vec3f) -> vec4f {
+    let info = shadow.zenith.info;
+    let p = (shadow.zenith.to_map * vec4f(pos, 1.0)).xyz;
+    let edge = max(abs(p.x - 0.5), abs(p.y - 0.5));
+    let inside = select(0.0, 1.0 - smoothstep(0.36, 0.46, edge), info.w > 0.5 && p.z > 0.0 && p.z < 1.0);
+    return vec4f(p.xy, p.z - 0.5 / info.y, inside);
+}
+
+// Map uv per metre.
+fn sky_scale() -> f32 {
+    return 1.0 / (shadow.zenith.info.x * f32(textureDimensions(shadow_map).x));
+}
+
+fn sky_open(pos: vec3f) -> f32 {
+    let p = sky_place(pos);
+    if p.w <= 0.0 {
+        return 1.0;
+    }
+    let spin = shadow_noise(pos) * 6.2831853;
+    let scale = sky_scale();
+    var open = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let a = f32(i) * 2.3999632 + spin;
+        // Most taps lie close by, some reach out to the next clearing.
+        let r = 0.8 + 9.0 * f32(i) / 7.0;
+        open += sky_tap(p.xyz, vec2f(cos(a), sin(a)) * r * scale);
+    }
+    return mix(1.0, mix(DEEP_SHADE, 1.0, open / 8.0), p.w);
+}
+
+fn sky_open_fast(pos: vec3f, noise: f32) -> f32 {
+    let p = sky_place(pos);
+    let a = noise * 6.2831853;
+    let open = sky_tap(p.xyz, vec2f(cos(a), sin(a)) * (1.0 + 7.0 * fract(noise * 5.7)) * sky_scale());
+    return mix(1.0, mix(DEEP_SHADE, 1.0, open), p.w);
+}
+
+fn glow_light(pos: vec3f, normal: vec3f) -> vec3f {
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < u32(shadow.sun.w); i++) {
+        let g = shadow.glows[i];
+        let to = g.pos.xyz - pos;
+        let d2 = dot(to, to);
+        let fade = saturate(1.0 - d2 * d2 / pow(g.pos.w, 4.0));
+        // Wrapped, because a plant glows from all over and not from one point.
+        let facing = saturate(dot(to, normal) / sqrt(d2 + 1e-4) * 0.65 + 0.35);
+        sum += g.color.rgb * facing * fade * fade / (d2 + 0.06);
+    }
+    return sum;
 }

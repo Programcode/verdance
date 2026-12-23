@@ -10,6 +10,8 @@ use crate::quality::Quality;
 use crate::renderer::{Globals, NEAR, Targets, color_pass};
 use crate::shadow::{self, Shadow};
 
+/// Sunbeams brighter than thin mist would make them, so it can stay thin and leave darks dark.
+const SHAFTS: f32 = 1.8;
 const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
 /// Matches `Lens` in shaders/lens.wgsl.
@@ -33,14 +35,14 @@ pub struct Mist {
     pub slope: Vec3,
     /// Height over which it thins to a third.
     pub thickness: f32,
-    /// Share of light lost per metre at the floor.
+    /// Share of light lost per metre at the floor, close to the eye.
     pub density: f32,
     pub reach: f32,
 }
 
 impl Default for Mist {
     fn default() -> Self {
-        Self { floor: 0.0, slope: Vec3::ZERO, thickness: 45.0, density: 0.0035, reach: 12_000.0 }
+        Self { floor: 0.0, slope: Vec3::ZERO, thickness: 26.0, density: 0.0022, reach: 6_000.0 }
     }
 }
 
@@ -180,7 +182,7 @@ impl Light {
             forward: axis(DVec3::NEG_Z, 0.0),
             mist: Vec4::new(self.mist.floor as f32, self.mist.thickness, self.mist.density, self.mist.reach),
             mist_slope: self.mist.slope.extend(self.quality.mist_steps as f32),
-            quality: Vec4::new(self.quality.occlusion_slices as f32, self.quality.occlusion_steps as f32, 1.0, 0.0),
+            quality: Vec4::new(self.quality.occlusion_slices as f32, self.quality.occlusion_steps as f32, SHAFTS, 0.0),
         };
         lens.up.w = 0.0;
         gpu.queue.write_buffer(&self.lens, 0, bytemuck::bytes_of(&lens));

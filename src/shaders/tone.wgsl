@@ -18,12 +18,13 @@ fn filmic(color: vec3f) -> vec3f {
     let x2 = x * x;
     let x4 = x2 * x2;
     var v = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-    // Grade in display space: deeper shadows leaning green-blue, warm highlights.
+    // Grade in display space: shade leans blue-green, light leans gold.
     let l = dot(v, vec3f(0.2126, 0.7152, 0.0722));
-    v = mix(vec3f(0.965, 1.0, 1.0), vec3f(1.025, 1.0, 0.95), smoothstep(0.1, 0.8, l)) * v;
-    v = pow(max(v, vec3f(0.0)), vec3f(1.22));
+    let warm = mix(vec3f(1.05, 1.0, 0.93), vec3f(1.0), smoothstep(0.68, 0.86, l));
+    v *= mix(vec3f(0.86, 1.0, 1.07), warm, smoothstep(0.12, 0.6, l));
+    v = pow(max(v, vec3f(0.0)), vec3f(1.38)) * 1.16;
     let g = dot(v, vec3f(0.2126, 0.7152, 0.0722));
-    v = g + (v - g) * 1.28;
+    v = g + (v - g) * 1.32;
     return pow(saturate(outset * v), vec3f(2.2));
 }
 
@@ -45,7 +46,12 @@ fn fs(in: Screen) -> @location(0) vec4f {
     var color = clamp(c + (c - mean) * 0.45, low, high);
 
     let bloom = textureSampleLevel(bloom_tex, linear_clamp, in.uv, 0.0).rgb * gain;
-    color = mix(color, bloom, 0.055);
+    color = mix(color, bloom, 0.08);
+
+    // Pull the veil down by brightness, so colours in the shade keep their hue.
+    let veil = exposure[2] * gain;
+    let bright = max(luminance(color), 1e-6);
+    color *= max(bright - veil, bright * bright / (bright + veil * 3.0) * 0.35) / bright;
 
     let q = in.uv * 2.0 - 1.0;
     color *= 1.0 - 0.16 * smoothstep(0.3, 2.0, dot(q, q));
