@@ -11,6 +11,9 @@ use verdance::planet::{PLANET_RADIUS, Planet};
 use verdance::renderer::Renderer;
 use verdance::trip::Trip;
 
+/// Frames flown before anything is counted.
+const RUN_UP: u32 = 60;
+
 fn main() {
     let number = |n: usize, or: f64| std::env::args().nth(n).map_or(or, |s| s.parse().expect("seconds"));
     let (from, to) = (number(1, 60.0), number(2, 104.0));
@@ -30,8 +33,6 @@ fn main() {
         std::thread::sleep(Duration::from_millis(1));
     }
     println!("start ready in {:.2?}, {} tiles", start.elapsed(), scene.terrain.stats.tiles_loaded);
-    // The rest is about the flight, not about loading the first view.
-    scene.terrain.stats = Default::default();
 
     let frame = Duration::from_secs_f64(1.0 / 30.0);
     let (mut slow, mut worst_update, mut behind, mut most_late, mut widest_gap) = (0, 0.0f32, 0, 0, 0.0f64);
@@ -40,6 +41,10 @@ fn main() {
     for n in 1..=(seconds * 30.0) as u32 {
         let view = view_at(n as f64 / 30.0);
         scene.stream(&gpu, &view);
+        if n <= RUN_UP {
+            // From a standstill, everything ahead is ordered at once. The trip never starts like that.
+            scene.terrain.stats = Default::default();
+        }
         let terrain = &scene.terrain;
         gpu.queue.submit([]);
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
@@ -58,6 +63,9 @@ fn main() {
         slow += (s.update_ms > 4.0) as u32;
         behind += (s.tiles_late > 0) as u32;
         most_late = most_late.max(s.tiles_late);
+        if s.tiles_late > 0 {
+            println!("  short of {} tiles at {:.2}s: {} missing, {} wanted, finest level drawn {}", s.tiles_late, view.time, s.tiles_missing, s.tiles_wanted, s.finest_level);
+        }
         if n % 90 == 0 {
             let gap = terrain.widest_gap(&view, size.1);
             widest_gap = widest_gap.max(gap);
@@ -79,7 +87,7 @@ fn main() {
     }
     println!("sharp {:.2?} after arriving", settle.elapsed());
     println!("widest gap at any tile border {widest_gap:.4} px");
-    println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once", seconds * 30.0);
+    println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once", seconds * 30.0 - RUN_UP as f64);
     let terrain = &scene.terrain;
     let drawn = terrain.drawn_height(site.landing).unwrap();
     println!("drawn ground is {:+.3} m from the planet's at the landing spot", drawn - planet.height(site.landing, 0.0));
