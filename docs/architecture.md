@@ -17,11 +17,15 @@ impl Planet {
     /// Height plus what the ground is made of.
     pub fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface;
     pub fn site(&self) -> &Site; // landmark, landing spot, valley, river
+    /// Sideways shift for drawn ground, so the summit horn can hang over. Zero everywhere else.
+    pub fn overhang(&self, dir: DVec3, height: f64) -> DVec3;
 }
 pub struct Surface { pub height: f64, pub water: f64 /* water surface height, or f64::MIN */,
     pub rock: f32, pub snow: f32, pub sand: f32, pub forest: f32 /* 0..1 tree cover */, pub moisture: f32 }
 pub struct Site { pub landmark: DVec3 /* unit dir of the summit */, pub landing: DVec3, pub valley: DVec3 }
 ```
+
+Big shapes come from grids that rivers have cut: the globe at 10 km a cell, the country around the landmark at 400 m, the valley at 28 m. Finer grids are written back into coarser ones, so every distance shows the same place. Smaller shapes are computed per point. The grids are grown on first run and kept in the user's cache folder (`VERDANCE_CACHE` overrides it), under a name made from the code that shapes them. `cargo run --profile fast --example relief -- OUT_DIR` draws maps, views, silhouettes and timings without a graphics card.
 
 ## Precision
 
