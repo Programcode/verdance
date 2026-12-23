@@ -3,7 +3,8 @@
 //! Every level of detail has a range. A tile is drawn at a level only inside that level's range,
 //! and each vertex slides onto the parent tile's surface before it reaches the range's edge, so
 //! levels meet without cracks and change without a visible swap. When a tile is not built yet, its
-//! level's range shrinks to stop short of it, then grows back smoothly once the tile arrives.
+//! level's range stops short of it, then grows on smoothly once the tile arrives. A tile that turns up
+//! missing well inside the range is covered by its parent until then.
 
 mod build;
 mod ground;
@@ -82,6 +83,8 @@ pub struct TerrainStats {
     pub tiles_missing: usize,
     /// Of those, the ones this view lacks right now. The rest are being loaded ahead of time.
     pub tiles_late: usize,
+    /// Quarters of drawn tiles that this view calls for in finer detail than they are drawn, whatever the reason.
+    pub quarters_coarse: usize,
     /// Loaded or not, everything this view would like to have.
     pub tiles_wanted: usize,
     pub tiles_drawn: usize,
@@ -101,6 +104,13 @@ pub struct TerrainStats {
     /// Level of the tile that jumped furthest.
     pub switch_level: u8,
     pub switch_pixels_worst: f32,
+}
+
+impl TerrainStats {
+    /// Share of the drawn ground that this view calls for in finer detail, 0 to 1.
+    pub fn coarse_share(&self) -> f64 {
+        self.quarters_coarse as f64 / (self.tiles_drawn * 4).max(1) as f64
+    }
 }
 
 pub struct Terrain {
@@ -333,6 +343,7 @@ impl Terrain {
         self.arriving &= self.stats.tiles_late > 0;
         let before = std::mem::take(&mut self.drawn);
         self.choose_tiles();
+        self.measure_coarse(reach);
         self.measure_switches(&before, pixels as f32);
 
         let instances: Vec<Instance> = self.drawn.iter().map(|d| self.instance(d.id)).collect();
@@ -361,6 +372,7 @@ impl Terrain {
             // Borders need the finer side fully turned into its parent and the coarser side not yet
             // begun. So a tile may only appear if all of it is closer than where its parent's level begins.
             let begins = self.ranges[level as usize - 1] * MORPH_START * 0.99;
+            let old = self.ranges[level as usize];
             let mut limit = full.min(begins);
             let mut next = Vec::new();
             let mut nearest_child = f64::MAX;
@@ -390,23 +402,30 @@ impl Terrain {
                     // Not needed yet, but it will be by the time it is built.
                     let coming = ahead > 1.0
                         && (focus_soon.judge_sphere((bounds.center - soon).as_vec3(), bounds.radius as f32).0 as f64) < full;
-                    if (distance > full * ahead && !coming) || below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
+                    // Climbing brings ground over the horizon, so look from there too.
+                    let hidden = below_horizon(self.eye, bounds.center, bounds.radius, bounds.top);
+                    let rising = hidden && ahead > 1.0 && !below_horizon(soon, bounds.center, bounds.radius, bounds.top);
+                    if (distance > full * ahead && !coming) || (hidden && !rising) {
                         continue;
                     }
                     let child = id.child(q);
                     if self.tiles.contains_key(&child) {
                         next.push(child);
                     } else {
-                        limit = limit.min(distance);
-                        settled &= distance >= full;
-                        late += (distance < full) as usize;
-                        let urgency = full / (distance + 0.05 * full) + if distance < full { 1e3 } else { 0.0 };
+                        // At the edge of what is drawn, wait for it. Well inside, its parent covers for it alone:
+                        // drawing in a whole level, and all finer ones with it, would lose the ground everywhere.
+                        if !hidden && (self.arriving || distance > old / GROWTH) {
+                            limit = limit.min(distance);
+                        }
+                        let needed = distance < full && !hidden;
+                        settled &= !needed;
+                        late += needed as usize;
+                        let urgency = full / (distance + 0.05 * full) + if needed { 1e3 } else { 0.0 };
                         wants.push(Want { id: child, urgency, parent: Some(data.clone()) });
                     }
                 }
                 self.tiles.get_mut(id).expect("still loaded").near = nearest;
             }
-            let old = self.ranges[level as usize];
             // Growing up to the nearest tile shows nothing, so that part can happen at once.
             let hidden = nearest_child.min(full).max(0.3);
             let grown = if self.arriving { full } else { old.max(hidden) * (3.0 * step).exp().min(GROWTH) };
@@ -462,6 +481,17 @@ impl Terrain {
             d.instance = i as u32;
         }
         self.drawn = drawn;
+    }
+
+    /// Compare what is drawn with what full ranges would draw. Counted from where the finer tile
+    /// would have begun to show, so ground that is just being handed over is not a fault.
+    fn measure_coarse(&mut self, reach: f64) {
+        let coarse = |d: &Drawn| {
+            let tile = &self.tiles[&d.id];
+            let finer = d.id.level + 1;
+            (0..4).filter(|q| d.quarters >> q & 1 == 1 && finer <= MAX_LEVEL && tile.near[*q] < reach * tile_size(finer) * 0.7).count()
+        };
+        self.stats.quarters_coarse = self.drawn.iter().map(coarse).sum();
     }
 
     fn instance(&self, id: TileId) -> Instance {

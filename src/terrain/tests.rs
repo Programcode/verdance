@@ -75,3 +75,50 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
         assert!(error < 0.15, "slopes off by {:.0}% at level {level}", error * 100.0);
     }
 }
+
+/// Climbing brings far ground over the horizon before it is loaded. That must never cost the ground
+/// that is already there, not even with a full store.
+#[test]
+fn climbing_away_keeps_the_ground() {
+    let gpu = Gpu::new(&wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None);
+    let planet = Arc::new(Planet::new(1));
+    let globals = Globals::new(&gpu, &planet);
+    let targets = crate::renderer::Targets::new(&gpu, (16, 16));
+    let clouds = crate::clouds::Clouds::new(&gpu, &globals, &targets, planet.site());
+    let shadow = Shadow::new(&gpu, &crate::quality::Quality::LAPTOP, &clouds.shade);
+    let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
+    let site = *planet.site();
+    let at = |dir: DVec3, height: f64, time: f64| View {
+        eye: dir * (PLANET_RADIUS + planet.height(dir, 0.0).max(0.0) + height),
+        rotation: glam::DQuat::IDENTITY,
+        fov_y: 0.9,
+        sun_dir: Vec3::Y,
+        time,
+    };
+    let size = (1920, 1080);
+    let mut step = |view: &View| {
+        let done = terrain.update(&gpu, view, size);
+        gpu.queue.submit([]);
+        gpu.device.poll(wgpu::PollType::Poll).unwrap();
+        (done, terrain.stats.clone())
+    };
+    // Fill the store on the way to the landing.
+    for k in (0..5).rev() {
+        let dir = (site.landing + site.landing.any_orthonormal_vector() * k as f64 * 0.004).normalize();
+        let start = Instant::now();
+        while !step(&at(dir, 2.0, 0.0)).0 {
+            assert!(start.elapsed().as_secs() < 60, "the ground never loaded");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    assert_eq!(step(&at(site.landing, 2.0, 0.0)).1.tiles_loaded, SLOTS, "the store should be full");
+    // Up to 100 km in ten seconds, faster than the trip.
+    let frames = 300;
+    let start = Instant::now();
+    for n in 1..=frames {
+        let s = n as f64 / frames as f64;
+        let stats = step(&at(site.landing, 2.0 * 50_000f64.powf(s), s * 10.0)).1;
+        assert!(stats.coarse_share() < 0.1, "frame {n}: {} of {} tiles drawn too coarse", stats.quarters_coarse, stats.tiles_drawn);
+        std::thread::sleep(std::time::Duration::from_secs_f64(s * 10.0).saturating_sub(start.elapsed()));
+    }
+}
