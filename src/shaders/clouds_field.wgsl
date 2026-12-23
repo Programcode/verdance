@@ -1,0 +1,110 @@
+// Where cloud is. Shared by the view march and the shadow map.
+
+struct CloudField {
+    // w: half width of the fine weather map, metres
+    site: vec4f,
+    east: vec4f,
+    north: vec4f,
+    // xyz: the eye inside each noise tile, 0..1. w: tiles per metre
+    big: vec4f,
+    broad: vec4f,
+    fine: vec4f,
+    near: vec4f,
+    // Steps along the view, steps to the sun, screen pixels per cloud pixel, cloud pixels per traced pixel
+    steps: vec4u,
+    // Which of those pixels is traced this frame. z: 1 when last frame can be reused. w: size of a cloud pixel in radians
+    pick: vec4f,
+};
+@group(1) @binding(0) var<uniform> field: CloudField;
+@group(1) @binding(1) var weather_globe: texture_cube<f32>;
+@group(1) @binding(2) var weather_site: texture_2d<f32>;
+@group(1) @binding(3) var big_noise: texture_3d<f32>;
+@group(1) @binding(4) var fine_noise: texture_3d<f32>;
+@group(1) @binding(5) var tiled: sampler;
+@group(1) @binding(6) var smooth_edge: sampler;
+
+const CLOUD_BASE: f32 = 1450.0;
+const CLOUD_TOP: f32 = 9500.0;
+const HIGH_CLOUD: f32 = 10800.0;
+// Light lost per metre in the thickest cloud.
+const THICKNESS: f32 = 0.045;
+
+// Metres above sea level, without losing small numbers against the planet's size.
+fn height_at(p: vec3f) -> f32 {
+    let u = dot(p, p) - 2.0 * dot(p, frame.planet_center);
+    let r = frame.planet_radius + frame.eye_height;
+    return frame.eye_height + u / (length(p - frame.planet_center) + r);
+}
+
+// Distances where a ray from the eye crosses the sphere at `height`. x > y when it misses.
+fn cross_height(ray: vec3f, height: f32) -> vec2f {
+    let r = frame.planet_radius + frame.eye_height;
+    let b = dot(ray, frame.eye_up) * r;
+    let c = (frame.eye_height - height) * (2.0 * frame.planet_radius + frame.eye_height + height);
+    let disc = b * b - c;
+    if disc < 0.0 { return vec2f(1.0, -1.0); }
+    let q = -(b + select(-1.0, 1.0, b >= 0.0) * sqrt(disc));
+    let other = select(c / q, 0.0, q == 0.0);
+    return vec2f(min(q, other), max(q, other));
+}
+
+fn weather_at(p: vec3f) -> vec4f {
+    let dir = up_at(p);
+    if dot(dir, field.site.xyz) > 0.9 {
+        let at = vec2f(dot(dir, field.east.xyz), dot(dir, field.north.xyz)) * frame.planet_radius / field.site.w;
+        let edge = max(abs(at.x), abs(at.y));
+        if edge < 0.97 {
+            let here = textureSampleLevel(weather_site, smooth_edge, at * 0.5 + 0.5, 0.0);
+            if edge < 0.8 { return here; }
+            return mix(here, textureSampleLevel(weather_globe, smooth_edge, dir, 0.0), smoothstep(0.8, 0.97, edge));
+        }
+    }
+    return textureSampleLevel(weather_globe, smooth_edge, dir, 0.0);
+}
+
+struct Layer { base: f32, top: f32 };
+
+fn layer_of(w: vec4f) -> Layer {
+    let base = CLOUD_BASE + 250.0 * w.a;
+    let heaped = smoothstep(0.1, 0.65, w.g);
+    let tower = smoothstep(0.62, 1.0, w.g);
+    return Layer(base, base + mix(550.0, 2500.0, heaped) + tower * 4600.0);
+}
+
+// Cover at a height: flat below, rounding off towards the top. 0 means certainly empty.
+fn envelope(w: vec4f, h: f32) -> f32 {
+    let l = layer_of(w);
+    let y = (h - l.base) / (l.top - l.base);
+    if y <= 0.0 || y >= 1.0 || w.r < 0.02 { return 0.0; }
+    let foot = smoothstep(0.0, 0.09, y);
+    let crown = sqrt(1.0 - y * y);
+    return w.r * foot * mix(crown, 1.0, 0.25 * (1.0 - y));
+}
+
+// Density 0..1 without the fine edges. `blur` is the size of the smallest thing worth seeing, in metres.
+fn body(p: vec3f, w: vec4f, cover: f32, blur: f32) -> f32 {
+    let lod = log2(max(blur, 1.0) * field.big.w * 128.0);
+    let a = textureSampleLevel(big_noise, tiled, field.big.xyz + p * field.big.w, max(lod, 0.0));
+    let turned = vec3f(p.y, p.z, p.x);
+    let b = textureSampleLevel(big_noise, tiled, field.broad.xyz + turned * field.broad.w, max(lod - 2.0, 0.0));
+    let n = clamp(a.r * 0.62 + b.r * 0.38 + (a.g - 0.5) * 0.12, 0.0, 1.0);
+    return clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0);
+}
+
+// Carve the edges with finer and finer billows as the eye gets closer.
+fn carve(d: f32, p: vec3f, w: vec4f, y: f32, blur: f32) -> f32 {
+    let lod = log2(max(blur, 0.5) * field.fine.w * 64.0);
+    var bite = 0.42;
+    if lod < 4.5 {
+        let f = textureSampleLevel(fine_noise, tiled, field.fine.xyz + p * field.fine.w, max(lod, 0.0));
+        // Strands underneath, billows on top.
+        bite = mix(f.g * 0.8, 1.0 - f.r, clamp(y * 3.0, 0.0, 1.0));
+        let near_lod = log2(max(blur, 0.05) * field.near.w * 64.0);
+        if near_lod < 3.0 {
+            let g = textureSampleLevel(fine_noise, tiled, field.near.xyz + p.zxy * field.near.w, max(near_lod, 0.0));
+            bite = mix(bite, bite * 0.6 + (1.0 - g.b) * 0.4, smoothstep(3.0, 1.0, near_lod));
+        }
+    }
+    let depth = bite * mix(0.4, 0.75, w.a) * (1.0 - d * 0.7);
+    return clamp((d - depth) / (1.0 - depth), 0.0, 1.0);
+}

@@ -85,12 +85,12 @@ impl Renderer {
         let globals = Globals::new(gpu, Haze::for_planet(&planet));
         let targets = Targets::new(gpu, size);
         Self {
+            clouds: Clouds::new(gpu, &globals, &targets, planet.site()),
             terrain: Terrain::new(gpu, &globals, planet),
             shadow: Shadow::new(gpu, &globals, &targets),
             forest: Forest::new(gpu, &globals, &targets),
             water: Water::new(gpu, &globals, &targets),
             sky: Sky::new(gpu, &globals, &targets),
-            clouds: Clouds::new(gpu, &globals, &targets),
             light: Light::new(gpu, &globals, &targets),
             post: Post::new(gpu, &globals, &targets, output),
             globals,
@@ -125,6 +125,7 @@ impl Renderer {
         let (g, t) = (&self.globals, &self.targets);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.sky.prepare(g, &mut encoder);
+        self.clouds.prepare(gpu, g, &mut encoder);
         self.shadow.draw(gpu, g, t, &mut encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

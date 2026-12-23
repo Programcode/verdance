@@ -1,0 +1,54 @@
+// Builds this frame's clouds from the few pixels traced now and last frame's result.
+
+@group(2) @binding(0) var light_new: texture_2d<f32>;
+@group(2) @binding(1) var distance_new: texture_2d<f32>;
+@group(2) @binding(2) var history: texture_2d<f32>;
+@group(2) @binding(3) var blend_out: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn blend_frames(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(blend_out);
+    if any(id.xy >= size) { return; }
+    let traced = vec2i(textureDimensions(light_new));
+    let pattern = i32(field.steps.w);
+    let cell = vec2i(id.xy) / pattern;
+    let fresh = all(vec2i(id.xy) % pattern == vec2i(field.pick.xy));
+
+    // Where this pixel falls between traced ones.
+    let at = (vec2f(id.xy) - field.pick.xy) / f32(pattern);
+    let corner = vec2i(floor(at));
+    let f = at - floor(at);
+    var spread = vec4f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let o = vec2i(i & 1, i >> 1);
+        let share = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        spread += share * textureLoad(light_new, clamp(corner + o, vec2i(0), traced - 1), 0);
+    }
+    let exact = textureLoad(light_new, min(cell, traced - 1), 0);
+    var now = select(spread, exact, fresh);
+
+    if field.pick.z > 0.5 {
+        let away = textureLoad(distance_new, min(cell, traced - 1), 0).r;
+        let uv = (vec2f(id.xy) + 0.5) * f32(field.steps.z) / frame.size;
+        let before = frame.prev_view_proj * vec4f(view_ray(uv) * away + frame.eye_delta, 1.0);
+        let ndc = before.xy / before.w;
+        if before.w > 0.0 && all(abs(ndc) < vec2f(1.0)) {
+            let there = (ndc * vec2f(0.5, -0.5) + 0.5) * frame.size / f32(field.steps.z) / vec2f(size);
+            var old = textureSampleLevel(history, smooth_edge, there, 0.0);
+            var mean = vec4f(0.0);
+            var square = vec4f(0.0);
+            for (var y = -1; y <= 1; y++) {
+                for (var x = -1; x <= 1; x++) {
+                    let s = textureLoad(light_new, clamp(cell + vec2i(x, y), vec2i(0), traced - 1), 0);
+                    mean += s;
+                    square += s * s;
+                }
+            }
+            mean /= 9.0;
+            let spread_by = sqrt(max(square / 9.0 - mean * mean, vec4f(0.0))) * 1.6 + 0.01;
+            old = clamp(old, mean - spread_by, mean + spread_by);
+            now = mix(old, now, select(0.06, 0.3, fresh));
+        }
+    }
+    textureStore(blend_out, vec2i(id.xy), now);
+}

@@ -1,0 +1,229 @@
+// Paints the planet's weather once at startup: a coarse map of the whole globe
+// and a fine map around the landmark, both from the same function.
+//   r: how much of the sky is cloud
+//   g: 0 flat sheets, 0.5 heaped, 1 towering
+//   b: thin high cloud
+//   a: how ragged and dry the cloud is
+
+struct Paint {
+    site: vec4f,
+    east: vec4f,
+    // w: half width of the fine map, metres
+    north: vec4f,
+    // x: 1 for the fine map. y: planet radius. zw: direction of the descent in the site's east/north plane
+    mode: vec4f,
+};
+@group(0) @binding(0) var<uniform> paint: Paint;
+@group(0) @binding(1) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
+
+fn scramble(v: vec3u) -> vec3u {
+    var p = v * 1664525u + 1013904223u;
+    p.x += p.y * p.z; p.y += p.z * p.x; p.z += p.x * p.y;
+    p ^= p >> vec3u(16u);
+    p.x += p.y * p.z; p.y += p.z * p.x; p.z += p.x * p.y;
+    return p;
+}
+
+fn random3(c: vec3i) -> vec3f {
+    return vec3f(scramble(bitcast<vec3u>(c)) >> vec3u(8u)) / 16777216.0;
+}
+
+fn noise(p: vec3f) -> f32 {
+    let c = vec3i(floor(p));
+    let f = fract(p);
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    var v: array<f32, 8>;
+    for (var i = 0; i < 8; i++) {
+        let o = vec3i(i & 1, (i >> 1) & 1, i >> 2);
+        v[i] = dot(random3(c + o) * 2.0 - 1.0, f - vec3f(o));
+    }
+    let x0 = mix(vec4f(v[0], v[2], v[4], v[6]), vec4f(v[1], v[3], v[5], v[7]), u.x);
+    let y0 = mix(x0.xz, x0.yw, u.y);
+    return mix(y0.x, y0.y, u.z);
+}
+
+const TURN: mat3x3f = mat3x3f(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
+
+fn fbm(p: vec3f, octaves: i32) -> f32 {
+    var q = p;
+    var sum = 0.0;
+    var amp = 1.0;
+    for (var i = 0; i < octaves; i++) {
+        sum += noise(q) * amp;
+        q = TURN * q * 2.03 + 17.3;
+        amp *= 0.54;
+    }
+    return sum;
+}
+
+fn fbm3(p: vec3f, octaves: i32) -> vec3f {
+    return vec3f(fbm(p, octaves), fbm(p + 41.7, octaves), fbm(p - 23.1, octaves));
+}
+
+// Distance to the nearest cell centre and to the border between cells.
+fn cells(p: vec3f) -> vec2f {
+    let c = vec3i(floor(p));
+    let f = fract(p);
+    var a = 9.0;
+    var b = 9.0;
+    for (var z = -1; z <= 1; z++) {
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let o = vec3i(x, y, z);
+                let d = length(vec3f(o) + random3(c + o) - f);
+                b = min(b, max(a, d));
+                a = min(a, d);
+            }
+        }
+    }
+    return vec2f(a, b - a);
+}
+
+fn turn_about(v: vec3f, axis: vec3f, angle: f32) -> vec3f {
+    let s = sin(angle);
+    let c = cos(angle);
+    return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
+}
+
+struct Storms { dir: vec3f, cloud: f32, clear: f32, high: f32 };
+
+// Winds the pattern up around each storm and adds its arms.
+fn storms(dir: vec3f) -> Storms {
+    var out = Storms(dir, 0.0, 0.0, 0.0);
+    for (var i = 0; i < 15; i++) {
+        let r = random3(vec3i(i, 77, 5));
+        let side = select(-1.0, 1.0, (i & 1) == 0);
+        let lat = side * mix(0.62, 1.05, r.y);
+        let lon = (f32(i) + r.x * 0.8) * 6.2832 / 14.0 * 2.0;
+        var center = vec3f(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
+        var size = mix(0.13, 0.24, r.z);
+        if i == 14 {
+            // One the player always sees from the opening orbit, clear of the landmark.
+            center = normalize(paint.site.xyz + paint.north.xyz * 0.2 - paint.east.xyz * 0.17);
+            size = 0.12;
+        } else if dot(center, paint.site.xyz) > 0.86 {
+            continue;
+        }
+        let spin = select(-1.0, 1.0, center.y > 0.0);
+        let d = length(dir - center) / size;
+        if d > 3.0 { continue; }
+        let fade = smoothstep(3.0, 1.2, d);
+        out.dir = turn_about(out.dir, center, spin * 3.4 * exp(-d * 1.5) * fade);
+        // Two arms on a logarithmic spiral, the leading one much heavier.
+        let e = normalize(cross(vec3f(0.0, 1.0, 0.0), center));
+        let n = cross(center, e);
+        let v = dir - center;
+        let rough = fbm(dir * 9.0 + f32(i), 4) * 0.55;
+        let a = atan2(dot(v, n), dot(v, e)) * spin + 2.1 * log(d + 0.06) + rough * 1.3;
+        let reach = smoothstep(2.4, 0.5, d + rough * 0.5);
+        let arm = pow(0.5 + 0.5 * cos(a + r.x * 6.0), 2.2) + 0.45 * pow(0.5 + 0.5 * cos(a + r.x * 6.0 + 2.8), 5.0);
+        let core = smoothstep(0.5, 0.12, d) * smoothstep(0.015, 0.05, d);
+        out.cloud = max(out.cloud, max(arm * reach, core) * 1.1);
+        out.clear = max(out.clear, reach * (1.0 - clamp(arm, 0.0, 1.0)) * 0.8);
+        out.high = max(out.high, arm * smoothstep(2.9, 1.0, d) * smoothstep(0.1, 0.6, d));
+    }
+    return out;
+}
+
+fn hump(x: f32, center: f32, width: f32) -> f32 {
+    let d = (x - center) / width;
+    return exp(-d * d);
+}
+
+fn weather(dir: vec3f, extra: i32) -> vec4f {
+    let s = storms(dir);
+    let bend = fbm3(s.dir * 2.6, 4);
+    let q = s.dir + bend * 0.13;
+    let lat = asin(clamp(dir.y, -1.0, 1.0)) + bend.y * 0.16;
+    let wet = hump(lat, 0.07, 0.13);
+    let dry = max(hump(lat, 0.42, 0.17), hump(lat, -0.4, 0.17));
+    let stormy = smoothstep(0.55, 0.8, abs(lat));
+
+    let curl = fbm3(q * 9.0, 4 + extra);
+    let broad = fbm(q * 3.1 + 5.0, 5) * 1.25;
+    let streaks = fbm((q + curl * 0.035) * vec3f(9.0, 24.0, 9.0), 7 + extra);
+    let lumps = fbm((q + curl * 0.02) * 46.0, 5 + extra);
+    let front = 1.0 - abs(fbm((q + curl * 0.02) * 4.3 + 9.0, 5 + extra)) * 2.6;
+
+    var c = 0.36 + broad * 0.62 + streaks * 0.52 + lumps * 0.24;
+    c += wet * 0.2 + stormy * 0.16 - dry * 0.24;
+    c += smoothstep(0.62, 1.0, front) * 0.3 * (1.0 - dry);
+    c = mix(c, c * 0.45, s.clear);
+    c = max(c, s.cloud * (0.78 + streaks * 0.5 + lumps * 0.4));
+
+    // Cool seas under dry air grow a quilt of open and closed cells.
+    let quilt = smoothstep(0.02, 0.3, dry * 0.7 + fbm(dir * 2.1 - 4.0, 3) * 0.9 - 0.3);
+    if quilt > 0.0 {
+        let k = cells((dir + curl * 0.004) * 175.0);
+        let closed = smoothstep(0.02, 0.3, k.y);
+        let open = smoothstep(0.34, 0.05, k.y);
+        let which = smoothstep(-0.12, 0.12, fbm(dir * 7.0 + 3.0, 4));
+        c = mix(c, 0.2 + mix(open * 0.62, closed * 0.6, which) + lumps * 0.3, quilt * 0.85);
+    }
+
+    let deep = clamp(wet * 0.75 + s.cloud * 0.45 + stormy * 0.2 + lumps * 0.8 + 0.22, 0.0, 1.0);
+    let kind = mix(deep, 0.12, quilt * 0.8) * smoothstep(0.15, 0.7, c) + 0.12;
+    let wind = fbm((q + curl * 0.05) * vec3f(5.0, 17.0, 5.0) + 31.0, 7 + extra);
+    let high = clamp(wind * 1.5 + broad * 0.5 + s.high * 0.55 + wet * 0.2 - dry * 0.15 + 0.02, 0.0, 1.0);
+    let ragged = clamp(0.5 + fbm(q * 14.0 + 2.0, 4) * 0.9 + s.clear * 0.3, 0.0, 1.0);
+    return vec4f(clamp(c, 0.0, 1.0), clamp(kind, 0.0, 1.0), high, ragged);
+}
+
+// The clean break over the landmark. Without it the ridge could be under anything.
+fn open_break(base: vec4f, dir: vec3f) -> vec4f {
+    if dot(dir, paint.site.xyz) < 0.99 { return base; }
+    let r = paint.mode.y;
+    let at = vec2f(dot(dir, paint.east.xyz), dot(dir, paint.north.xyz)) * r / 1000.0;
+    let along = paint.mode.zw;
+    // Kilometres along and across the way down. The opening reaches further towards the player.
+    var p = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
+    let w = dir * r / 1000.0;
+    p += vec2f(fbm(w / 26.0, 5), fbm(w / 26.0 + 9.0, 5)) * 15.0;
+    p.x -= 9.0;
+    let d = length(p / vec2f(44.0, 25.0));
+    let bank = smoothstep(0.86, 1.2, d);
+    let far = smoothstep(1.6, 4.5, d);
+
+    // A solid deck around the opening, tallest at its rim, so the edge reads from space.
+    let rolls = fbm(w / 11.0 + 3.0, 5);
+    var deck = base;
+    deck.r = max(base.r, 0.66 + rolls * 0.45);
+    deck.g = max(base.g, 0.42 + hump(d, 1.3, 0.35) * 0.35 + rolls * 0.3);
+    deck.b = base.b * 0.4;
+    deck.a = 0.35;
+    // Inside: small fair-weather heaps that keep off the ridge itself.
+    let clear = smoothstep(7.0, 15.0, length(at));
+    let heaps = smoothstep(0.05, 0.5, fbm(w / 7.0 - 6.0, 4)) * 0.42 * clear;
+    let inside = vec4f(heaps, 0.3, base.b * 0.35, 0.5);
+    let near = mix(inside, deck, bank);
+    return clamp(mix(near, base, far), vec4f(0.0), vec4f(1.0));
+}
+
+fn face_dir(face: u32, uv: vec2f) -> vec3f {
+    let s = uv * 2.0 - 1.0;
+    switch face {
+        case 0u: { return vec3f(1.0, -s.y, -s.x); }
+        case 1u: { return vec3f(-1.0, -s.y, s.x); }
+        case 2u: { return vec3f(s.x, 1.0, s.y); }
+        case 3u: { return vec3f(s.x, -1.0, -s.y); }
+        case 4u: { return vec3f(s.x, -s.y, 1.0); }
+        default: { return vec3f(-s.x, -s.y, -1.0); }
+    }
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn paint_weather(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(weather_out);
+    if any(id.xy >= size) { return; }
+    let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
+    var dir: vec3f;
+    var extra = 0;
+    if paint.mode.x > 0.5 {
+        let at = (uv * 2.0 - 1.0) * paint.north.w / paint.mode.y;
+        dir = paint.site.xyz * sqrt(max(1.0 - dot(at, at), 0.0)) + paint.east.xyz * at.x + paint.north.xyz * at.y;
+        extra = 3;
+    } else {
+        dir = normalize(face_dir(id.z, uv));
+    }
+    textureStore(weather_out, vec2i(id.xy), i32(id.z), open_break(weather(dir, extra), dir));
+}

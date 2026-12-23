@@ -158,6 +158,7 @@ pub fn run(args: &[String]) {
     let planet = Arc::new(Planet::new(1));
     let trip = Trip::new(&planet);
     let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
+    renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
     let target = Readback::new(&gpu, o.size);
 
     // Frame numbers count from the start of the trip, whatever part is drawn.
