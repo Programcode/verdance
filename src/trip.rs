@@ -16,6 +16,9 @@ pub const SHOTS: [&str; 8] = ["orbit", "break", "descent", "approach", "landing"
 /// When each shot is best framed, in seconds.
 const SHOT_TIMES: [f64; 8] = [7.0, 26.0, 52.0, 80.0, 105.0, 131.0, 144.0, 184.0];
 
+/// About when a trip to the moon gets there.
+const VISIT: f64 = 240.0;
+
 const TOUCHDOWN: f64 = 100.0;
 const STEP_OUT: f64 = 108.0;
 const LIFT_OFF: f64 = 170.0;
@@ -723,6 +726,12 @@ impl Sun {
         // Low and warm, just behind the right shoulder of someone facing the
         // landmark. It rakes across the ribs of the wall and throws long shadows.
         Self((site.landing * 0.26 + right * 0.955 - onward * 0.13).normalize())
+    }
+
+    /// Everything to fly to, with the moon's landing picked for the light at a visit.
+    pub fn bodies(planet: std::sync::Arc<Planet>) -> crate::body::Bodies {
+        let sun = Self::new(&planet).at(VISIT);
+        crate::body::Bodies::new(planet, sun)
     }
 
     /// Direction to the sun, `seconds` into the trip.

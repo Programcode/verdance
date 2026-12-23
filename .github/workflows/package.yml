@@ -1,6 +1,7 @@
 # Started by hand only. Standard runners cost nothing on a public repository.
 #   package   the Mac and Windows downloads
 #   pictures  the named shots on the Mac runner's Metal device, checked against Linux
+#   film      the whole trip as in play, 30 frames a second with live loading, on the Mac runner
 #   bench     frame times on the Mac runner's Metal device, a slice of an M1
 name: package
 on:
@@ -8,10 +9,10 @@ on:
     inputs:
       job:
         type: choice
-        options: [package, pictures, bench]
+        options: [package, pictures, film, bench]
         default: package
       arguments:
-        description: Extra arguments for `verdance bench`
+        description: Extra arguments for `verdance bench`, or for `verdance capture` in a film
         default: ''
       base:
         description: Also time this commit on the same machine, for a fair before and after
@@ -48,7 +49,7 @@ jobs:
         with: { name: '${{ matrix.name }}', path: dist }
 
   draw:
-    if: inputs.job != 'bench'
+    if: inputs.job == 'pictures' || inputs.job == 'package'
     strategy:
       fail-fast: false
       matrix:
@@ -126,3 +127,30 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: numbers, path: numbers }
+
+  film:
+    if: inputs.job == 'film'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env: { ARGUMENTS: '${{ inputs.arguments }}' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: fast-macos-15-${{ github.sha }}
+          restore-keys: fast-macos-15-
+      - run: cargo build --profile fast
+      - run: command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg
+      - name: Draw every frame
+        run: ./target/fast/verdance capture --out frames --fps 30 --samples 0 --live-streaming --size 1280x720 --jpeg $ARGUMENTS > capture.log
+      - name: Join them
+        run: |
+          mkdir film
+          ffmpeg -loglevel error -framerate 30 -pattern_type glob -i 'frames/frame_*.jpg' -c:v libx264 -crf 20 -preset medium -pix_fmt yuv420p -movflags +faststart film/trip.mp4
+          cp frames/metrics.json capture.log film/
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: film, path: film }

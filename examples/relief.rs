@@ -6,12 +6,19 @@
 
 use glam::{DVec3, Vec3};
 use rayon::prelude::*;
+use std::sync::Arc;
 use std::time::Instant;
+use verdance::body::{Bodies, Ground};
 use verdance::planet::{PLANET_RADIUS as R, Planet, Surface, east_north_up};
 
-fn colour(s: &Surface) -> Vec3 {
+fn colour(s: &Surface, dust: bool) -> Vec3 {
     let mix = |a: Vec3, b: Vec3, t: f32| a.lerp(b, t.clamp(0.0, 1.0));
     let v = |r: f32, g: f32, b: f32| Vec3::new(r, g, b);
+    if dust {
+        let c = mix(v(0.40, 0.365, 0.315), v(0.105, 0.125, 0.15), s.sand);
+        let c = mix(c, v(0.36, 0.235, 0.165), s.forest);
+        return mix(mix(c, v(0.56, 0.55, 0.53), s.snow * 0.75), v(0.30, 0.28, 0.26), s.rock * 0.5);
+    }
     let mut c = mix(v(0.36, 0.31, 0.17), v(0.20, 0.27, 0.09), s.moisture);
     c = mix(c, v(0.045, 0.115, 0.035), s.forest);
     c = mix(c, v(0.60, 0.50, 0.33), s.sand);
@@ -35,21 +42,23 @@ fn save(path: &str, w: usize, h: usize, px: &[Vec3]) {
 }
 
 /// Straight down. `width` metres across, or the whole visible half of the planet when 0.
-fn map(planet: &Planet, centre: DVec3, width: f64, n: usize) -> Vec<Vec3> {
+fn map(planet: &dyn Ground, sun: Option<DVec3>, centre: DVec3, width: f64, n: usize) -> Vec<Vec3> {
+    let r = planet.radius();
     let (e, no, up) = east_north_up(centre);
     let globe = width == 0.0;
-    let width = if globe { 2.08 * R } else { width };
+    let width = if globe { 2.08 * r } else { width };
     let cell = width / n as f64;
     let dir = |x: f64, y: f64| {
         let (x, y) = ((x + 0.5 - n as f64 / 2.0) * cell, (n as f64 / 2.0 - y - 0.5) * cell);
         if globe {
-            let z = 1.0 - (x * x + y * y) / (R * R);
-            (z > 0.0).then(|| e * (x / R) + no * (y / R) + up * z.sqrt())
+            let z = 1.0 - (x * x + y * y) / (r * r);
+            (z > 0.0).then(|| e * (x / r) + no * (y / r) + up * z.sqrt())
         } else {
-            Some((up * R + e * x + no * y).normalize())
+            Some((up * r + e * x + no * y).normalize())
         }
     };
-    let sun = (up * 0.62 - e * 0.62 + no * 0.48).normalize();
+    let dust = !planet.has_air();
+    let sun = sun.unwrap_or((up * 0.62 - e * 0.62 + no * 0.48).normalize());
     (0..n * n)
         .into_par_iter()
         .map(|i| {
@@ -57,14 +66,14 @@ fn map(planet: &Planet, centre: DVec3, width: f64, n: usize) -> Vec<Vec3> {
             let Some(d) = dir(x, y) else { return Vec3::ZERO };
             let s = planet.surface(d, cell * 2.0);
             let (le, ln, lu) = east_north_up(d);
-            let at = |v: DVec3| planet.height((d + v * (cell / R)).normalize(), cell * 2.0).max(s.water.max(-1e9));
+            let at = |v: DVec3| planet.height((d + v * (cell / r)).normalize(), cell * 2.0).max(s.water.max(-1e9));
             let h = s.height.max(s.water);
             let (dx, dy) = (at(le) - h, at(ln) - h);
             // Exaggerate slopes in wide maps, where real ones would vanish.
-            let k = (cell / 60.0).powf(0.45).max(1.0) / cell;
+            let k = if dust { 1.0 } else { (cell / 60.0).powf(0.45).max(1.0) } / cell;
             let normal = (lu - le * (dx * k) - ln * (dy * k)).normalize();
             let light = normal.dot(sun).max(0.0) as f32;
-            colour(&s) * (0.16 + 1.25 * light)
+            colour(&s, dust) * (if dust { 0.02 } else { 0.16 } + 1.25 * light)
         })
         .collect()
 }
@@ -76,15 +85,18 @@ struct View {
 }
 
 /// Walks outward along each picture column and paints whatever rises above what is already painted.
-fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3> {
-    let up = v.eye.normalize();
+fn view(planet: &dyn Ground, light_from: Option<DVec3>, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3> {
+    let (radius, dust) = (planet.radius(), !planet.has_air());
+    // From here on everything is measured from the body's own centre.
+    let eye = v.eye - planet.center();
+    let up = eye.normalize();
     let to = v.look - v.eye;
     let ahead = (to - up * to.dot(up)).normalize();
     let right = ahead.cross(up);
     let pitch = to.dot(up).atan2(to.dot(ahead));
     let f = w as f64 * 0.5 / (v.fov * 0.5).tan();
-    let sun = (up * 0.5 - right * 0.75 - ahead * 0.35).normalize();
-    let sky = Vec3::new(0.42, 0.55, 0.70);
+    let sun = light_from.unwrap_or((up * 0.5 - right * 0.75 - ahead * 0.35).normalize());
+    let sky = if dust { Vec3::ZERO } else { Vec3::new(0.42, 0.55, 0.70) };
     let columns: Vec<Vec<Vec3>> = (0..w)
         .into_par_iter()
         .map(|cx| {
@@ -96,7 +108,7 @@ fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3>
             let mut dist = 0.3f64;
             while dist < 420_000.0 && painted > 0 {
                 let step = (dist * 0.0022).max(0.03);
-                let dir = (v.eye + side * dist).normalize();
+                let dir = (eye + side * dist).normalize();
                 let wide = step.max(dist / f);
                 let mut top = planet.height(dir, wide);
                 let ground = top;
@@ -105,13 +117,13 @@ fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3>
                     let found = planet.surface(dir, wide);
                     top = top.max(found.water);
                     if found.forest > 0.3 {
-                        let p = dir * R;
+                        let p = dir * radius;
                         let crown = ((p.x * 0.31).sin() * (p.y * 0.27 + p.x * 0.05).sin() * (p.z * 0.29).cos()).abs();
                         top += (16.0 + 22.0 * crown) * found.forest as f64;
                     }
                     s = Some(found);
                 }
-                let q = dir * (R + top) - v.eye;
+                let q = dir * (radius + top) - eye;
                 let (z, y) = (q.dot(ahead).max(1e-3), q.dot(up));
                 let tilt = (y.atan2(z / squash) - pitch * squash).max(-1.4);
                 let row = (h as f64 * 0.5 - tilt.tan() * f).floor().max(0.0) as i64;
@@ -119,14 +131,14 @@ fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3>
                     let s = s.unwrap_or_else(|| planet.surface(dir, wide));
                     let (e, n, u) = east_north_up(dir);
                     let k = wide.max(0.2);
-                    let g = |o: DVec3| (planet.height((dir + o * (k / R)).normalize(), wide) - ground) / k;
+                    let g = |o: DVec3| (planet.height((dir + o * (k / radius)).normalize(), wide) - ground) / k;
                     let normal = if s.water > s.height { u } else { (u - e * g(e) - n * g(n)).normalize() };
                     let light = normal.dot(sun).max(0.0) as f32;
-                    let mut c = colour(&s) * (0.24 * (0.6 + 0.4 * normal.dot(u) as f32) + 1.2 * light);
+                    let mut c = colour(&s, dust) * (if dust { 0.015 } else { 0.24 * (0.6 + 0.4 * normal.dot(u) as f32) } + 1.2 * light);
                     if s.water > s.height {
                         c = c * 0.5 + sky * 0.35;
                     }
-                    let haze = 1.0 - (-(q.length() as f32) / 110_000.0).exp();
+                    let haze = if dust { 0.0 } else { 1.0 - (-(q.length() as f32) / 110_000.0).exp() };
                     let c = c.lerp(sky, haze);
                     for r in row..painted {
                         col[r as usize] = c;
@@ -137,6 +149,17 @@ fn view(planet: &Planet, v: &View, w: usize, h: usize, trees: bool) -> Vec<Vec3>
             }
             for r in 0..painted.max(0) {
                 col[r as usize] = sky * (0.75 + 0.4 * r as f32 / h as f32);
+                if dust {
+                    // The planet hangs in the black.
+                    let tilt = ((h as f64 * 0.5 - r as f64) / f).atan() + pitch * squash;
+                    let ray = side * tilt.cos() + up * tilt.sin();
+                    let b = v.eye.dot(ray);
+                    let inside = b * b - v.eye.length_squared() + R * R;
+                    if b < 0.0 && inside > 0.0 {
+                        let n = (v.eye + ray * (-b - inside.sqrt())).normalize();
+                        col[r as usize] = Vec3::new(0.10, 0.30, 0.42) * (0.02 + 1.2 * n.dot(sun).max(0.0) as f32);
+                    }
+                }
             }
             col
         })
@@ -256,7 +279,7 @@ fn main() {
     let out = args.next().expect("give an output folder");
     let only: Vec<String> = args.collect();
     let t = Instant::now();
-    let planet = Planet::new(1);
+    let planet = Arc::new(Planet::new(1));
     println!("planet ready in {:.2} s", t.elapsed().as_secs_f32());
     let wanted = |n: &str| only.is_empty() || only.iter().any(|o| o == n);
     std::fs::create_dir_all(&out).unwrap();
@@ -301,7 +324,7 @@ fn main() {
     for (name, centre, width) in maps {
         if wanted(name) {
             let t = Instant::now();
-            save(&format!("{out}/map-{name}.png"), n, n, &map(&planet, centre, width, n));
+            save(&format!("{out}/map-{name}.png"), n, n, &map(&*planet, None, centre, width, n));
             println!("map-{name} {:.1} s", t.elapsed().as_secs_f32());
         }
     }
@@ -328,8 +351,91 @@ fn main() {
     for (name, eye, look, fov, trees) in views {
         if wanted(name) {
             let t = Instant::now();
-            save(&format!("{out}/view-{name}.png"), 1200, 675, &view(&planet, &View { eye, look, fov }, 1200, 675, trees));
+            save(&format!("{out}/view-{name}.png"), 1200, 675, &view(&*planet, None, &View { eye, look, fov }, 1200, 675, trees));
             println!("view-{name} {:.1} s", t.elapsed().as_secs_f32());
+        }
+    }
+    moon(&planet, &out, &wanted);
+}
+
+fn moon(planet: &Arc<Planet>, out: &str, wanted: &dyn Fn(&str) -> bool) {
+    let site = planet.site();
+    let onward = site.landmark.reject_from(site.landing).normalize();
+    let sun = (site.landing * 0.26 + onward.cross(site.landing) * 0.955 - onward * 0.13).normalize();
+    let t = Instant::now();
+    let bodies = Bodies::new(planet.clone(), sun);
+    let ground = &*bodies.moon;
+    println!("moon ready in {:.2} s", t.elapsed().as_secs_f32());
+    let (landing, home) = (ground.landing(), -ground.center().normalize());
+    let degrees = |a: f64| a.clamp(-1.0, 1.0).asin().to_degrees();
+    println!("moon landing: planet {:.1} degrees up, sun {:.1} degrees up, planet {:.0}% lit", degrees(landing.dot(home)), degrees(landing.dot(sun)), 50.0 - 50.0 * home.dot(sun));
+    if wanted("moon-speed") {
+        let n = 60_000;
+        for (name, spread, min) in [("boots", 100.0, 0.0), ("10 m and up", 1e4, 10.0), ("1 km and up", 1e6, 1000.0)] {
+            let (e, no, _) = east_north_up(landing);
+            let dirs: Vec<DVec3> = (0..n).map(|i| (landing + (e * ((i as f64 * 0.618_034).fract() - 0.5) + no * (i as f64 / n as f64 - 0.5)) * (spread / ground.radius())).normalize()).collect();
+            let t = Instant::now();
+            let sum: f64 = dirs.iter().map(|d| ground.height(*d, min)).sum();
+            println!("moon {name:<14} height {:.2} us (average {:.0} m)", t.elapsed().as_secs_f64() / n as f64 * 1e6, sum / n as f64);
+        }
+    }
+    for (name, centre, width) in [
+        ("moon-face", home, 0.0),
+        ("moon-600km", landing, 6e5),
+        ("moon-60km", landing, 6e4),
+        ("moon-6km", landing, 6e3),
+        ("moon-600m", landing, 6e2),
+        ("moon-60m", landing, 6e1),
+    ] {
+        if wanted(name) {
+            // The face as it is lit, closer maps with the light from the side.
+            save(&format!("{out}/map-{name}.png"), 900, 900, &map(ground, (width == 0.0).then_some(sun), centre, width, 900));
+        }
+    }
+    if wanted("moon-seen") {
+        // The same camera as `moon-near` in the sky_views example, so both pictures of the moon can be laid over each other.
+        let center = ground.center();
+        let eye = center * (1.0 - 3.6 * ground.radius() / center.length()) - center;
+        let ahead = -eye.normalize();
+        let right = ahead.cross(site.landing).normalize();
+        let up = right.cross(ahead);
+        let n = 900;
+        let tan = 20f64.to_radians().tan();
+        let px: Vec<Vec3> = (0..n * n)
+            .into_par_iter()
+            .map(|i| {
+                let (x, y) = (((i % n) as f64 + 0.5) / n as f64 * 2.0 - 1.0, 1.0 - ((i / n) as f64 + 0.5) / n as f64 * 2.0);
+                let ray = (ahead + right * (x * tan) + up * (y * tan)).normalize();
+                let b = eye.dot(ray);
+                let inside = b * b - eye.length_squared() + ground.radius().powi(2);
+                if inside < 0.0 {
+                    return Vec3::ZERO;
+                }
+                let d = (eye + ray * (-b - inside.sqrt())).normalize();
+                let cell = 2.6 * ground.radius() * 2.0 * tan / n as f64;
+                let s = ground.surface(d, cell * 2.0);
+                let (e, no, u) = east_north_up(d);
+                let g = |v: DVec3| (ground.height((d + v * (cell / ground.radius())).normalize(), cell * 2.0) - s.height) / cell;
+                let normal = (u - e * g(e) - no * g(no)).normalize();
+                colour(&s, true) * (0.005 + 1.4 * normal.dot(sun).max(0.0) as f32)
+            })
+            .collect();
+        save(&format!("{out}/map-moon-seen.png"), n, n, &px);
+    }
+    let onward = home.reject_from(landing).normalize();
+    let right = onward.cross(landing);
+    let from = |along: f64, aside: f64, h: f64| {
+        let d = (landing + (onward * along + right * aside) / ground.radius()).normalize();
+        ground.point(d, 0.0) + d * h
+    };
+    for (name, eye, look, fov) in [
+        ("moon-stand", from(0.0, 0.0, 1.7), from(3000.0, 0.0, 900.0), 1.2),
+        ("moon-crest", from(13.0, 0.0, 1.7), from(4000.0, 1200.0, 300.0), 1.3),
+        ("moon-behind", from(-900.0, 300.0, 160.0), from(3000.0, 0.0, 200.0), 1.2),
+        ("moon-high", from(-30_000.0, 0.0, 14_000.0), from(8_000.0, 0.0, 0.0), 1.2),
+    ] {
+        if wanted(name) {
+            save(&format!("{out}/view-{name}.png"), 1200, 675, &view(ground, Some(sun), &View { eye, look, fov }, 1200, 675, false));
         }
     }
 }

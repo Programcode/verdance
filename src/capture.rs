@@ -79,7 +79,7 @@ struct Summary {
     load_ms_worst: f64,
     foot_gap_worst_m: f64,
     unfinished_frames: usize,
-    tiles_missing_worst: usize,
+    tiles_late_worst: usize,
     plants_missing_worst: PlantsMissing,
     level_changes: u32,
 }
@@ -202,10 +202,10 @@ pub fn run(args: &[String]) {
     renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
     let target = Readback::new(&gpu, o.size);
     if o.played {
-        return play(&gpu, Bodies::new(planet), &mut renderer, &target, &o);
+        return play(&gpu, Sun::bodies(planet), &mut renderer, &target, &o);
     }
     let trip: Box<dyn Script> = if o.moon {
-        Box::new(MoonTrip::new(Bodies::new(planet.clone())))
+        Box::new(MoonTrip::new(Sun::bodies(planet.clone())))
     } else {
         Box::new(Trip::through(&planet, &renderer.forest.placement))
     };
@@ -282,7 +282,7 @@ pub fn run(args: &[String]) {
             load_ms_worst: worst(|f| f.load_ms),
             foot_gap_worst_m: worst(|f| f.foot_gap_m.unwrap_or(0.0).abs()),
             unfinished_frames: frames.iter().filter(|f| !f.loaded).count(),
-            tiles_missing_worst: frames.iter().map(|f| f.terrain.tiles_missing).max().unwrap_or(0),
+            tiles_late_worst: frames.iter().map(|f| f.terrain.tiles_late).max().unwrap_or(0),
             plants_missing_worst: frames.iter().map(|f| f.plants_missing).max_by_key(|m| m.cells).unwrap_or_default(),
             level_changes: frames.iter().map(|f| f.terrain.switches).sum(),
         },

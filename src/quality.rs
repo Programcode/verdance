@@ -53,12 +53,14 @@ impl Quality {
         (scale(output.0), scale(output.1))
     }
 
-    /// `VERDANCE_QUALITY=laptop` or `high`. Macs start on `laptop`.
-    pub fn chosen() -> Self {
+    /// Macs and graphics built into the processor start on `laptop`. `VERDANCE_QUALITY=laptop` or
+    /// `high` overrides it.
+    pub fn chosen(gpu: &crate::gpu::Gpu) -> Self {
         match std::env::var("VERDANCE_QUALITY").as_deref() {
             Ok("laptop") => Self::LAPTOP,
             Ok("high") => Self::HIGH,
             _ if cfg!(target_os = "macos") => Self::LAPTOP,
+            _ if gpu.adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu => Self::LAPTOP,
             _ => Self::HIGH,
         }
     }

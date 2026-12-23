@@ -1249,7 +1249,7 @@ fn aim_point(eye: DVec3, landmark: DVec3, up: DVec3) -> DVec3 {
 #[cfg(test)]
 pub fn test_bodies() -> &'static Bodies {
     static BODIES: std::sync::LazyLock<Bodies> =
-        std::sync::LazyLock::new(|| Bodies::new(std::sync::Arc::new(Planet::new(1))));
+        std::sync::LazyLock::new(|| crate::trip::Sun::bodies(std::sync::Arc::new(Planet::new(1))));
     &BODIES
 }
 

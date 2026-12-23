@@ -53,30 +53,59 @@ fn moon_craters(n: vec3f, cells: f32, chance: f32, depth: f32) -> MoonGround {
     var out = MoonGround(vec3f(0.0), 0.0);
     for (var c = 0; c < 8; c++) {
         let cell = base + vec3f(vec3i(c & 1, (c >> 1) & 1, c >> 2));
-        let r = moon_hash(cell + cells * 7.3);
+        let spot = cell + 0.38 + 0.24 * moon_hash(cell + cells * 7.3);
+        // Only cells the sphere passes through the middle of have a crater. Others would slide so far on their way to
+        // the ground that the eight cells looked at here could miss them, and cut them off along a straight line.
+        if abs(length(spot) - cells) > 0.35 { continue; }
         let s = moon_hash(cell.zxy + cells * 3.1 + 11.0);
         if s.x > chance { continue; }
-        // Centres sit on the sphere, near the middle of their cell.
-        let centre = normalize(cell + 0.3 + 0.4 * r) * cells;
-        let radius = mix(0.12, 0.34, s.y * s.y * s.y);
+        let centre = normalize(spot) * cells;
+        let radius = mix(0.10, 0.30, s.y * s.y * s.y);
         let away = p - centre;
         let d = length(away) / radius;
-        if d > 1.9 { continue; }
+        if d > 1.6 { continue; }
         // A bowl with a flat floor, a sharp rim, then a skirt.
         var fall = 0.0;
         if d < 1.0 {
             fall = 4.0 * depth * d * d * d;
         } else {
-            fall = -1.4 * depth * exp(-(d - 1.0) * 5.0) * (1.0 - smoothstep(1.5, 1.9, d));
+            fall = -1.4 * depth * exp(-(d - 1.0) * 5.0) * (1.0 - smoothstep(1.3, 1.6, d));
         }
         out.slope += away / max(d * radius, 1e-5) * fall;
         let young = step(0.86, s.z);
-        out.fresh += young * exp(-d * 1.3) * 0.7;
+        if young > 0.0 {
+            // Thrown out in streaks.
+            let way = away / max(d * radius, 1e-5);
+            let streak = 0.5 + 0.5 * sin(dot(way, vec3f(5.1, -3.7, 4.3)) + s.x * 40.0) * sin(dot(way, vec3f(-6.7, 5.9, 7.1)) + s.y * 50.0);
+            out.fresh = max(out.fresh, 0.7 * exp(-d * mix(2.6, 0.9, streak)) * (1.0 - smoothstep(1.0, 1.6, d)));
+        }
     }
     return out;
 }
 
 const MOON_BASIN: vec3f = vec3f(0.0, 0.0, 1.0);
+
+// Two young craters whose bright dust shot out in long rays: middle and radius.
+const MOON_STARS = array<vec4f, 2>(vec4f(0.02, 0.69, 0.72353, 0.022), vec4f(-0.5571, 0.7428, 0.3714, 0.011));
+
+fn moon_star(n: vec3f, star: vec4f, size: f32) -> MoonGround {
+    let away = n - star.xyz;
+    let d = length(away) / star.w;
+    var out = MoonGround(vec3f(0.0), 0.0);
+    if d > 26.0 { return out; }
+    let fade = 1.0 - smoothstep(0.2, 0.7, size / star.w);
+    var fall = 0.0;
+    if d < 1.0 { fall = 4.0 * 0.085 * d * d * d; } else { fall = -1.4 * 0.085 * exp(-(d - 1.0) * 5.0); }
+    let way = away / max(d * star.w, 1e-6);
+    out.slope = way * fall * fade;
+    // Streaks: narrow, broken, of different lengths.
+    let streak = moon_noise(way * 7.0 + star.xyz * 40.0).w + 0.55 * moon_noise(way * 17.0 + star.zxy * 30.0).w;
+    let broken = 0.75 + 0.5 * moon_noise(n * 60.0).w;
+    let reach = exp(-d * mix(0.30, 0.085, smoothstep(0.0, 0.8, streak)));
+    let ray = smoothstep(0.10, 0.75, streak) * reach * broken * smoothstep(0.9, 1.6, d);
+    out.fresh = max(ray, 0.95 * exp(-max(d - 1.0, 0.0) * 1.5)) * (1.0 - smoothstep(16.0, 26.0, d));
+    return out;
+}
 
 // Surface colour and slope at a point of the unit sphere. `size` is a pixel in radii.
 struct MoonSkin { albedo: vec3f, slope: vec3f };
@@ -103,13 +132,18 @@ fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
     let rough = 1.0 - 0.72 * low;
     var fresh = 0.0;
     var cells = 5.0;
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < 8; i++) {
         let fade = 1.0 - smoothstep(0.2, 0.7, size * cells);
         if fade <= 0.0 { break; }
-        let c = moon_craters(n, cells, 0.62, 0.17 * fade);
+        let c = moon_craters(n, cells, 0.85, 0.17 * fade);
         slope += c.slope * rough;
         fresh = max(fresh, c.fresh * fade);
-        cells *= 2.1;
+        cells *= 1.7;
+    }
+    for (var i = 0; i < 2; i++) {
+        let star = moon_star(n, MOON_STARS[i], size);
+        slope += star.slope;
+        fresh = max(fresh, star.fresh);
     }
     let grain = 1.0 + 0.10 * fine.w + 0.07 * mid.w;
     var albedo = mix(vec3f(0.40, 0.365, 0.315), vec3f(0.105, 0.125, 0.15), low) * grain;

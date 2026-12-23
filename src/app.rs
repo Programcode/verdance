@@ -53,7 +53,7 @@ impl World {
         let renderer = Renderer::new(gpu, shared.clone(), size, format);
         eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
         // These last as long as the game.
-        let bodies: &'static Bodies = Box::leak(Box::new(Bodies::new(shared)));
+        let bodies: &'static Bodies = Box::leak(Box::new(Sun::bodies(shared)));
         let planet = &*bodies.planet;
         Self { bodies, renderer, player: Player::in_orbit(planet), sun: Sun::new(planet), trees: Trees::default() }
     }
@@ -266,7 +266,7 @@ impl ApplicationHandler for App {
         let surface = instance.create_surface(window.clone()).unwrap();
         let gpu = Arc::new(Gpu::new(&instance, Some(&surface)));
         let size = window.inner_size();
-        let (width, height) = Quality::chosen().output_size((size.width.max(1), size.height.max(1)));
+        let (width, height) = Quality::chosen(&gpu).output_size((size.width.max(1), size.height.max(1)));
         let mut config = surface.get_default_config(&gpu.adapter, width, height).unwrap();
         config.format = config.format.add_srgb_suffix();
         surface.configure(&gpu.device, &config);
@@ -286,7 +286,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => self.capture_mouse(false),
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
                 let Some(screen) = &mut self.screen else { return };
-                let size = Quality::chosen().output_size((s.width, s.height));
+                let size = Quality::chosen(&screen.gpu).output_size((s.width, s.height));
                 (screen.config.width, screen.config.height) = size;
                 screen.surface.configure(&screen.gpu.device, &screen.config);
                 if let Some(world) = &mut self.world {

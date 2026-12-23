@@ -28,6 +28,12 @@ pub trait Ground: Send + Sync {
     fn has_air(&self) -> bool;
     /// Direction of the place made for landing.
     fn landing(&self) -> DVec3;
+    /// Direction of what the eye is drawn to near there.
+    fn landmark(&self) -> DVec3 {
+        self.landing()
+    }
+    /// Metres below height 0 that no ground in sight goes under. Everything inside is solid.
+    fn lowest(&self) -> f64;
 
     /// Straight up at a position.
     fn up(&self, position: DVec3) -> DVec3 {
@@ -65,6 +71,13 @@ impl Ground for Planet {
     fn landing(&self) -> DVec3 {
         self.site().landing
     }
+    fn landmark(&self) -> DVec3 {
+        self.site().landmark
+    }
+    /// Deeper ground lies under the sea.
+    fn lowest(&self) -> f64 {
+        200.0
+    }
 }
 
 #[derive(Clone)]
@@ -74,8 +87,9 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    pub fn new(planet: Arc<Planet>) -> Self {
-        let moon = Arc::new(MoonGround::new(Moon::new(&planet)));
+    /// `sun` is the direction to the sun around the time of the visit.
+    pub fn new(planet: Arc<Planet>, sun: DVec3) -> Self {
+        let moon = Arc::new(MoonGround::new(Moon::new(&planet), sun));
         Self { planet, moon }
     }
 
