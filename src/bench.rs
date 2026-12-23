@@ -191,7 +191,7 @@ pub fn run(args: &[String]) {
         adapter: info.name,
         backend: format!("{:?}", info.backend),
         software: gpu.software,
-        quality: crate::quality::Quality::chosen(),
+        quality: crate::quality::Quality::chosen(&gpu),
         start,
         shots,
     };

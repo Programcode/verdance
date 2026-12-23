@@ -19,7 +19,7 @@ fn main() {
     let globals = verdance::renderer::Globals::new(&gpu, &planet);
     let targets = verdance::renderer::Targets::new(&gpu, (64, 64));
     let clouds = verdance::clouds::Clouds::new(&gpu, &globals, &targets, planet.site());
-    let shadow = verdance::shadow::Shadow::new(&gpu, &verdance::quality::Quality::chosen(), &clouds.shade);
+    let shadow = verdance::shadow::Shadow::new(&gpu, &verdance::quality::Quality::chosen(&gpu), &clouds.shade);
     let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
 
     let site = *planet.site();
