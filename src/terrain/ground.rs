@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3, vec3};
 use rayon::prelude::*;
 
 const N: usize = 512;
-const LAYERS: u32 = 8;
+const LAYERS: u32 = 9;
 
 /// One material before it becomes textures. Heights are metres.
 struct Patch {
@@ -22,7 +22,7 @@ pub struct GroundTextures {
 }
 
 pub fn create(gpu: &Gpu) -> GroundTextures {
-    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy];
+    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots];
     let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
     let array = |label, format| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -255,8 +255,8 @@ fn rock() -> Patch {
         let grain = fbm(p, 64, 3, 5);
         let h = bulk * 0.14 + broken * 0.13 - crack * 0.05 + grain * 0.010;
         let tone = 0.15 + 0.6 * bulk + 0.65 * broken + 0.3 * grain;
-        let mut color = vec3(0.125, 0.115, 0.105).lerp(vec3(0.34, 0.315, 0.28), tone.clamp(0.0, 1.0));
-        color = color.lerp(vec3(0.27, 0.17, 0.105), 0.35 * smooth(0.02, 0.35, fbm(p, 5, 5, 6)));
+        let mut color = vec3(0.120, 0.098, 0.080).lerp(vec3(0.42, 0.335, 0.235), tone.clamp(0.0, 1.0));
+        color = color.lerp(vec3(0.32, 0.165, 0.08), 0.45 * smooth(0.02, 0.35, fbm(p, 5, 5, 6)));
         // Pale lichen in rounded patches.
         let lichen = smooth(0.14, 0.2, fbm(warp, 9, 5, 7) + 0.1 * bulk);
         color = color.lerp(vec3(0.33, 0.34, 0.27), 0.35 * lichen);
@@ -424,9 +424,78 @@ fn canopy() -> Patch {
     p
 }
 
+/// Roots crossing the forest floor, forking and diving, with earth and leaf crumbs between. 8 m across.
+fn roots() -> Patch {
+    let mut p = Patch::new(8.0, |p| {
+        let earth = fbm(p, 9, 6, 91);
+        let crumbs = fbm(p, 90, 3, 92);
+        let color = vec3(0.034, 0.023, 0.014).lerp(vec3(0.088, 0.058, 0.032), (0.4 + earth + crumbs).clamp(0.0, 1.0));
+        (earth * 0.07 + crumbs * 0.012 - 0.03, color, 0.9)
+    });
+    // Each growing tip: place, heading, thickness, steps left.
+    let mut tips: Vec<(Vec2, f32, f32, i32)> =
+        p.scatter(30, 93).map(|(at, r, _)| (at, r[0] * 6.283, 0.045 + 0.085 * r[1] * r[1], 220)).collect();
+    let mut n = 0;
+    while let Some((mut at, mut heading, mut thick, steps)) = tips.pop() {
+        let seed = 9_000 + n;
+        n += 1;
+        for i in 0..steps {
+            let r = |k: i32| unit(hash(i, k, seed));
+            let along = i as f32 * 0.03;
+            heading += 0.09 * (along * 2.1 + seed as f32).sin() + 0.16 * (r(0) - 0.5);
+            at += Vec2::from_angle(heading) * 0.03;
+            thick *= 0.9935;
+            if thick < 0.010 {
+                break;
+            }
+            // Sinks into the earth here and there.
+            let rise = thick * (0.35 + 0.75 * (along * 0.9 + seed as f32 * 1.7).sin());
+            p.lay_root(at, heading, thick, rise, seed);
+            if r(1) < 0.022 && thick > 0.022 && n < 220 {
+                let side = if r(2) < 0.5 { 1.0 } else { -1.0 };
+                tips.push((at, heading + side * (0.5 + 0.5 * r(3)), thick * 0.72, steps - i));
+            }
+        }
+    }
+    p
+}
+
+impl Patch {
+    /// One short length of root: a ridged half-cylinder at an absolute height.
+    fn lay_root(&mut self, at: Vec2, heading: f32, thick: f32, rise: f32, seed: u32) {
+        let px = N as f32 / self.period;
+        let reach = (thick * px).ceil() as i32 + 1;
+        let (cx, cy) = ((at.x * px).floor() as i32, (at.y * px).floor() as i32);
+        let across = Vec2::from_angle(heading).perp();
+        for y in -reach..=reach {
+            for x in -reach..=reach {
+                let here = Vec2::new((cx + x) as f32 + 0.5, (cy + y) as f32 + 0.5) / px;
+                let off = here - at;
+                let d = off.length() / thick;
+                if d >= 1.0 {
+                    continue;
+                }
+                let k = (cy + y).rem_euclid(N as i32) as usize * N + (cx + x).rem_euclid(N as i32) as usize;
+                let round = (1.0 - d * d).sqrt();
+                let ridges = (off.dot(across) / thick * 9.0 + seed as f32).sin();
+                let h = rise - thick + round * thick + ridges * 0.05 * thick;
+                if h > self.height[k] {
+                    let speck = unit(hash(k as i32, 3, seed));
+                    let bark = vec3(0.105, 0.072, 0.045) * (0.65 + 0.25 * ridges + 0.35 * speck);
+                    // Moss sits along the top of the thick ones.
+                    let mossy = smooth(0.55, 0.95, round) * smooth(0.03, 0.07, thick) * (0.5 + 0.5 * speck);
+                    self.height[k] = h;
+                    self.color[k] = bark.lerp(vec3(0.050, 0.078, 0.016), 0.75 * mossy);
+                    self.rough[k] = 0.62 + 0.3 * mossy;
+                }
+            }
+        }
+    }
+}
+
 /// Write every material as a picture, to look at them without a graphics device.
 pub fn save_previews(folder: &std::path::Path) {
-    let makers: [(&str, fn() -> Patch); 8] = [
+    let makers: [(&str, fn() -> Patch); LAYERS as usize] = [
         ("rock", rock),
         ("soil", soil),
         ("moss", moss),
@@ -435,6 +504,7 @@ pub fn save_previews(folder: &std::path::Path) {
         ("snow", snow),
         ("sand", sand),
         ("canopy", canopy),
+        ("roots", roots),
     ];
     makers.par_iter().for_each(|(name, make)| {
         let (color, shape) = &mips(make())[0];

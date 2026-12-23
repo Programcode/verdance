@@ -30,7 +30,7 @@ use tree::{MAX_LEVEL, TileId, MORPH_START, below_horizon, morph, tile_size};
 const SLOTS: usize = COLUMNS * 46;
 const COLUMNS: usize = 33;
 /// Tiles that may also carry a water surface.
-const WATER_SLOTS: usize = 500;
+const WATER_SLOTS: usize = 700;
 /// Largest mesh quad on screen, in pixels, when a level hands over to the next.
 const QUAD_PIXELS: f64 = 8.0;
 /// How far past its range a level is loaded ahead of time.
@@ -353,7 +353,7 @@ impl Terrain {
                         }
                     }
                     nearest[q] = distance;
-                    if distance > full * ahead || below_horizon(self.eye, bounds.center, bounds.radius) {
+                    if distance > full * ahead || below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
                         continue;
                     }
                     let child = id.child(q);
@@ -399,7 +399,7 @@ impl Terrain {
             let data = &tile.data;
             let mut quarters = 0;
             for (q, bounds) in data.quarters.iter().enumerate() {
-                if below_horizon(self.eye, bounds.center, bounds.radius) {
+                if below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
                     continue;
                 }
                 if self.split(tile, q) && self.tiles.contains_key(&id.child(q)) {
@@ -556,7 +556,7 @@ impl Terrain {
                 let (inside, outside) = (at(-near), at(near));
                 let (Some(a), Some(b)) = (self.drawn_height(inside), self.drawn_height(outside)) else { continue };
                 let distance = (inside * (PLANET_RADIUS + a)).distance(self.eye);
-                if !below_horizon(self.eye, inside * (PLANET_RADIUS + a), 0.0) {
+                if !below_horizon(self.eye, inside * (PLANET_RADIUS + a), 0.0, PLANET_RADIUS + a) {
                     widest = widest.max((a - b).abs() / distance * pixels);
                 }
             }

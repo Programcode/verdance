@@ -25,7 +25,8 @@ fn vs(v: Vertex, tile: Tile) -> Out {
     out.place = tile.corner_range.xy + vec2f(v.grid) / QUADS * tile.offset_size.w;
     out.face = tile_face(tile.ids);
     out.whole = (vec2f(tile.ids.zw) + vec2f(v.grid) / QUADS) * tile.offset_size.w;
-    out.shown = 1.0 - p.morph * f32(tile_level(tile.ids) == RIVER_LEVEL);
+    let first = select(RIVER_LEVEL, PUDDLE_LEVEL, v.pos_wet.w > 1.5);
+    out.shown = 1.0 - p.morph * f32(tile_level(tile.ids) == first);
     return out;
 }
 
@@ -116,16 +117,19 @@ fn fs(in: Out) -> @location(0) vec4f {
     if in.wet < 0.02 {
         discard;
     }
+    let puddle = saturate(in.wet - 1.0);
     let dist = length(in.pos);
     let v = -in.pos / dist;
     let up = up_at(in.pos);
     let altitude = length(in.pos - frame.planet_center) - frame.planet_radius;
-    let sea = 1.0 - smoothstep(1.5, 4.0, abs(altitude));
+    let sea = (1.0 - smoothstep(1.5, 4.0, abs(altitude))) * (1.0 - puddle);
 
     let eu = normalize(face_u(in.face) - up * dot(face_u(in.face), up));
     let ev = normalize(face_v(in.face) - up * dot(face_v(in.face), up));
     let wind = 0.55 + 0.9 * country(in.whole, max(length(dx), length(dy)));
-    let w = waves(in.place, dx, dy, sea, wind);
+    var w = waves(in.place, dx, dy, sea, wind);
+    w.slope *= 1.0 - 0.8 * puddle;
+    w.hidden *= 1.0 - 0.95 * puddle;
     let n = normalize(up - (eu * w.slope.x + ev * w.slope.y));
 
     // What lies under the surface, seen through it.

@@ -44,6 +44,10 @@ const STONES: i32 = 4;
 const SNOW: i32 = 5;
 const SAND: i32 = 6;
 const CANOPY: i32 = 7;
+const ROOTS: i32 = 8;
+
+// How much closer things stand out: metres from lowest to highest point of each material.
+var<private> thickness: array<f32, 9> = array(0.30, 0.07, 0.07, 0.045, 0.11, 0.10, 0.02, 0.0, 0.20);
 
 // Where drawn trees give way to painted forest.
 const CANOPY_NEAR: f32 = 700.0;
@@ -56,6 +60,11 @@ struct Spot {
     dy: vec3f,
     // Direction of the ground in the same frame.
     n: vec3f,
+    // Towards the eye and the sun, same frame.
+    eye: vec3f,
+    sun: vec3f,
+    // 1 close by, where materials get real depth, to 0.
+    close: f32,
 };
 
 struct Matter {
@@ -65,6 +74,8 @@ struct Matter {
     height: f32,
     rough: f32,
     open: f32,
+    // Sun that gets past neighbouring bumps.
+    sunny: f32,
 };
 
 fn unpack_normal(s: vec4f) -> vec3f {
@@ -81,9 +92,39 @@ fn matter(s: Spot, layer: i32, period: f32) -> Matter {
     var color = vec4f(0.0);
     var shape = vec2f(0.0);
     var n = vec3f(0.0);
+    var sunny = 1.0;
     if w.z > 0.0 {
-        let c = textureSampleGrad(ground_color, ground_sampler, s.p.xy * k, layer, s.dx.xy * k, s.dy.xy * k);
-        let h = textureSampleGrad(ground_shape, ground_sampler, s.p.xy * k, layer, s.dx.xy * k, s.dy.xy * k);
+        var p = s.p.xy;
+        let tall = thickness[layer] * s.close;
+        if tall > 0.001 && w.z > 0.3 {
+            // Walk down the line of sight until it meets the material.
+            let run = s.eye.xy / max(s.eye.z, 0.22) * tall;
+            var last = 0.0;
+            var low = 0.0;
+            for (var i = 0; i < 10; i++) {
+                let sunk = 1.0 - textureSampleGrad(ground_color, ground_sampler, (p - run * low) * k, layer, s.dx.xy * k, s.dy.xy * k).a;
+                if sunk <= low {
+                    // Between the last two steps.
+                    low = mix(low, max(low - 0.1, 0.0), saturate((low - sunk) / max(low - sunk + last, 1e-3)));
+                    break;
+                }
+                last = sunk - low;
+                low += 0.1;
+            }
+            p -= run * min(low, 1.0);
+            // Then back up towards the sun.
+            let top = 1.0 - low;
+            let climb = s.sun.xy / max(s.sun.z, 0.12) * tall;
+            var blocked = 0.0;
+            for (var i = 1; i <= 4; i++) {
+                let up = (1.0 - top) * f32(i) * 0.2;
+                let there = textureSampleGrad(ground_color, ground_sampler, (p + climb * up) * k, layer, s.dx.xy * k, s.dy.xy * k).a;
+                blocked = max(blocked, (there - top - up) * 6.0);
+            }
+            sunny = 1.0 - saturate(blocked) * s.close;
+        }
+        let c = textureSampleGrad(ground_color, ground_sampler, p * k, layer, s.dx.xy * k, s.dy.xy * k);
+        let h = textureSampleGrad(ground_shape, ground_sampler, p * k, layer, s.dx.xy * k, s.dy.xy * k);
         let t = unpack_normal(h);
         color += c * w.z;
         shape += h.zw * w.z;
@@ -105,11 +146,11 @@ fn matter(s: Spot, layer: i32, period: f32) -> Matter {
         shape += h.zw * w.y;
         n += vec3f(t.x + s.n.x, t.z * s.n.y, t.y + s.n.z) * w.y;
     }
-    return Matter(color.rgb, normalize(n), color.a, shape.x, shape.y);
+    return Matter(color.rgb, normalize(n), color.a, shape.x, shape.y, sunny);
 }
 
 fn blend_matter(a: Matter, b: Matter, t: f32) -> Matter {
-    return Matter(mix(a.color, b.color, t), mix(a.n, b.n, t), mix(a.height, b.height, t), mix(a.rough, b.rough, t), mix(a.open, b.open, t));
+    return Matter(mix(a.color, b.color, t), mix(a.n, b.n, t), mix(a.height, b.height, t), mix(a.rough, b.rough, t), mix(a.open, b.open, t), mix(a.sunny, b.sunny, t));
 }
 
 // Lay `b` over `a`: high parts of `b` arrive first, so edges follow the material.
@@ -124,7 +165,7 @@ fn rock_matter(s: Spot, dist: f32) -> Matter {
     let period = 4.0 * exp2(2.0 * floor(octave));
     let near = matter(s, ROCK, period);
     // The larger copy is always there, turned a quarter, so neither shows its repeats.
-    let turned = Spot(s.p.yxz, s.dx.yxz, s.dy.yxz, s.n.yxz);
+    let turned = Spot(s.p.yxz, s.dx.yxz, s.dy.yxz, s.n.yxz, s.eye.yxz, s.sun.yxz, 0.0);
     var wide = matter(turned, ROCK, min(period * 4.0, 4096.0));
     wide.n = wide.n.yxz;
     var out = blend_matter(near, wide, 0.3 + 0.7 * smoothstep(0.3, 1.0, fract(octave)));
@@ -190,6 +231,10 @@ fn fs(in: Out) -> @location(0) vec4f {
     s.dy = dpdy(s.p);
     s.n = normalize(vec3f(dot(ground, eu), dot(ground, ev), dot(ground, up)));
 
+    s.eye = vec3f(dot(v, eu), dot(v, ev), dot(v, up));
+    s.sun = vec3f(dot(frame.sun_dir, eu), dot(frame.sun_dir, ev), dot(frame.sun_dir, up));
+    s.close = 1.0 - smoothstep(9.0, 22.0, dist);
+
     let moisture = extra.x;
     let hollow = (extra.y - 0.5) * 2.0;
     let d = extra.z * 2.0 - 1.0;
@@ -206,13 +251,19 @@ fn fs(in: Out) -> @location(0) vec4f {
 
     let forest = cover.w;
     let bank = 1.0 - smoothstep(0.2, 1.6, -depth + uneven * 1.2);
-    let wet = saturate(max(1.0 - smoothstep(0.0, 0.7, -depth + uneven * 0.4), (moisture - 0.6) * 0.8 + hollow * 0.5));
+    let wet = saturate(max(1.0 - smoothstep(0.0, 0.7, -depth + uneven * 0.4), (moisture - 0.45) * 1.3 * (1.2 - patchy) + hollow * 0.5));
 
     // From the ground up: soil, what grows or falls on it, then stones, sand, rock and snow.
     var g = matter(s, SOIL, 2.0);
     let litter = saturate(forest * 1.3 - 0.15 + uneven * 0.8);
     if litter > 0.0 {
         g = cover_with(g, matter(s, LITTER, 2.0), litter);
+    }
+    // Roots push through under the trees, in tangles with clear ground between.
+    let tangle = saturate(forest * smoothstep(0.42, 0.62, blotches(s, 32.0) * 0.6 + patchy * 0.4) * 1.2) * (1.0 - smoothstep(60.0, 140.0, dist));
+    if tangle > 0.0 {
+        let r = matter(s, ROOTS, 8.0);
+        g = blend_matter(g, r, saturate(tangle * 1.6 * smoothstep(0.25, 0.6, r.height + tangle * 0.35)));
     }
     let green = saturate(smoothstep(0.25, 0.65, moisture + uneven * 0.9) * (1.0 - 0.35 * forest) - bank * 0.6);
     if green > 0.0 {
@@ -240,8 +291,11 @@ fn fs(in: Out) -> @location(0) vec4f {
             + mix(0.5, wide_noise(vec2f(bed + 3000.0, 5.5), 3.5), fade) * 0.4) * 1.9 - 2.0;
         rock.color *= mix(vec3f(1.0), vec3f(1.0 + 0.34 * beds, 1.0 + 0.27 * beds, 1.0 + 0.20 * beds), smoothstep(0.1, 0.5, steep));
         // Water stains run down steep faces.
-        let stain = blotches(Spot(vec3f(s.p.xy * vec2f(1.0) + s.p.z * 0.03, 0.0), s.dx, s.dy, s.n), 32.0);
-        rock.color *= mix(1.0, 0.62 + 0.55 * stain, smoothstep(0.35, 0.7, steep));
+        let stain = blotches(Spot(vec3f(s.p.xy + s.p.z * 0.03, 0.0), s.dx, s.dy, s.n, s.eye, s.sun, 0.0), 32.0);
+        let run = smoothstep(0.55, 0.35, stain) * smoothstep(0.2, 0.5, steep) * saturate(moisture * 1.6);
+        rock.color *= mix(1.0, 0.42, run);
+        rock.rough = mix(rock.rough, 0.26, run);
+        rock.rough *= 1.0 - 0.25 * moisture;
         // Moss settles on damp ledges.
         let ledge = saturate(smoothstep(0.55, 0.9, rock.n.z) * moisture * 1.5 + hollow * 0.4 + uneven - 0.35) * (1.0 - cover.y);
         if ledge > 0.0 {
@@ -254,8 +308,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     let painted = smoothstep(CANOPY_NEAR, CANOPY_FAR, dist);
     var crown = 0.0;
     if painted * forest > 0.0 {
-        var tops = matter(Spot(s.p, s.dx, s.dy, vec3f(s.n.xy * 0.3, 1.0)), CANOPY, 128.0);
-        let other = matter(Spot(s.p.yxz, s.dx.yxz, s.dy.yxz, vec3f(s.n.yx * 0.3, 1.0)), CANOPY, 256.0);
+        var tops = matter(Spot(s.p, s.dx, s.dy, vec3f(s.n.xy * 0.3, 1.0), s.eye, s.sun, 0.0), CANOPY, 128.0);
+        let other = matter(Spot(s.p.yxz, s.dx.yxz, s.dy.yxz, vec3f(s.n.yx * 0.3, 1.0), s.eye, s.sun, 0.0), CANOPY, 256.0);
         tops.color = (tops.color + other.color) * 0.5;
         tops.n = normalize((tops.n + other.n.yxz) * 0.5 + s.n - vec3f(s.n.xy * 0.3, 1.0));
         tops.open = tops.open * 0.6 + other.open * 0.4;
@@ -274,7 +328,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Wet ground is darker and shinier.
     let soaked = wet * (1.0 - crown) * (1.0 - snow);
     g.color *= mix(1.0, 0.55, soaked);
-    g.rough = mix(g.rough, 0.32, soaked * 0.8);
+    g.rough = mix(g.rough, 0.24, soaked * 0.85);
 
     // Rivers from afar. Closer in, the real water surface lies over this.
     let level = tile_level(in.ids);
@@ -289,7 +343,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     let sunlight = frame.sun_illuminance * sun_transmittance(in.pos) * shadow_at(in.pos, ground) * cloud_shadow(in.pos);
     // The ground's own shape decides whether light arrives at all, the detail how much.
     let facing = saturate(dot(n, frame.sun_dir)) * smoothstep(-0.05, 0.12, dot(ground, frame.sun_dir));
-    let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)));
+    let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)));
     var around = g.color / 3.14159 * sky_irradiance(in.pos, n) * open;
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);

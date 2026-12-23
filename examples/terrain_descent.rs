@@ -59,10 +59,10 @@ fn main() {
             let gap = terrain.widest_gap(&view, size.1);
             widest_gap = widest_gap.max(gap);
             println!(
-                "{:5.1}s height {:9.1} m: {} loaded, {} missing, {} chosen, level {}, update {:.2} ms, {} switches, {:.3} px, gap {gap:.4} px",
+                "{:5.1}s height {:9.1} m: {} loaded, {} missing, {} wanted, {} chosen, level {}, update {:.2} ms, {} switches, {:.3} px, gap {gap:.4} px",
                 view.time,
                 view.eye.length() - PLANET_RADIUS,
-                s.tiles_loaded, s.tiles_missing, s.tiles_drawn, s.finest_level, s.update_ms, s.switches, s.switch_pixels
+                s.tiles_loaded, s.tiles_missing, s.tiles_wanted, s.tiles_drawn, s.finest_level, s.update_ms, s.switches, s.switch_pixels
             );
         }
         if let Some(rest) = (frame * n).checked_sub(start.elapsed()) {
@@ -71,7 +71,7 @@ fn main() {
     }
     let settle = Instant::now();
     let last = view_at(seconds);
-    while !terrain.update(&gpu, &last, size) {
+    while !terrain.update(&gpu, &last, size) && settle.elapsed().as_secs() < 15 {
         std::thread::sleep(Duration::from_millis(1));
     }
     println!("sharp {:.2?} after arriving", settle.elapsed());

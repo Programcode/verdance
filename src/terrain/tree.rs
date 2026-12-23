@@ -95,13 +95,14 @@ pub fn morph(distance: f64, range: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// True when a sphere of ground is entirely behind the curve of the planet.
-pub fn below_horizon(eye: DVec3, center: DVec3, radius: f64) -> bool {
+/// True when a piece of ground is entirely behind the curve of the planet. `top` is its highest
+/// point, measured from the planet's centre.
+pub fn below_horizon(eye: DVec3, center: DVec3, radius: f64, top: f64) -> bool {
     const SOLID: f64 = PLANET_RADIUS - 200.0;
     let (e, c) = (eye.length(), center.length());
     if e <= SOLID || radius > PLANET_RADIUS * 0.5 {
         return false;
     }
-    let reach = (SOLID / e).acos() + (SOLID / (c + radius).max(SOLID)).acos();
+    let reach = (SOLID / e).acos() + (SOLID / top.max(SOLID)).acos();
     eye.angle_between(center) - (radius / c).asin() > reach
 }

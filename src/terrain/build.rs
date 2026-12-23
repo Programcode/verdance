@@ -20,6 +20,8 @@ pub const COVER: usize = 65;
 const REACH: usize = 3;
 /// Widest mesh quad that still follows a river, metres. Matches the level in terrain.wgsl.
 const RIVER_QUAD: f64 = 12.0;
+/// Widest quad that can hold a puddle, metres. Matches the level in tile.wgsl.
+const PUDDLE_QUAD: f64 = 2.5;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, Default)]
@@ -35,7 +37,7 @@ pub struct Vertex {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, Default)]
 pub struct WaterVertex {
     pub pos: [f32; 3],
-    /// 1 where there is water nearby.
+    /// 0 dry, 1 where there is a river, lake or sea, 2 for puddles.
     pub wet: f32,
     pub coarse: [f32; 3],
     pub grid: [u16; 2],
@@ -45,6 +47,8 @@ pub struct WaterVertex {
 pub struct Sphere {
     pub center: DVec3,
     pub radius: f64,
+    /// Highest point inside, metres from the planet's centre.
+    pub top: f64,
 }
 
 pub struct TileData {
@@ -142,7 +146,11 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
         };
         let (lo, hi) = points().fold((DVec3::MAX, DVec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
         let mid = (lo + hi) * 0.5;
-        Sphere { center: origin + mid, radius: points().map(|p| p.distance(mid)).fold(0.0, f64::max) }
+        Sphere {
+            center: origin + mid,
+            radius: points().map(|p| p.distance(mid)).fold(0.0, f64::max),
+            top: points().map(|p| (origin + p).length()).fold(0.0, f64::max).max(PLANET_RADIUS),
+        }
     });
     let mut patches = Vec::with_capacity(4 * PATCHES_PER_QUARTER);
     for q in 0..4 {
@@ -280,11 +288,15 @@ fn water_mesh(
             if s.water != f64::MIN && (s.height < 0.0 || river) { Some(s.water) } else { river.then_some(s.river) }
         })
         .collect();
+    let mut puddle = vec![false; SIDE * SIDE];
+    if quad < PUDDLE_QUAD && levels.iter().all(Option::is_none) {
+        puddles(planet, id, quad, &mut levels, &mut puddle);
+    }
     if levels.iter().all(Option::is_none) {
         return None;
     }
     // The same at the seaside.
-    for _ in 0..3 {
+    for _ in 0..if puddle.contains(&true) { 0 } else { 3 } {
         let before = levels.clone();
         for j in 0..SIDE {
             for i in 0..SIDE {
@@ -319,13 +331,39 @@ fn water_mesh(
                 });
                 WaterVertex {
                     pos: pos.as_vec3().to_array(),
-                    wet: level.is_some() as u8 as f32,
+                    wet: level.map_or(0.0, |_| if puddle[k] { 2.0 } else { 1.0 }),
                     coarse: coarse.as_vec3().to_array(),
                     grid: [i as u16, j as u16],
                 }
             })
             .collect(),
     )
+}
+
+/// Damp level ground holds water where it dips below its own average.
+fn puddles(planet: &Planet, id: TileId, quad: f64, levels: &mut [Option<f64>], puddle: &mut [bool]) {
+    const BROAD: f64 = 9.0;
+    let mut any = false;
+    let mut found = vec![None; SIDE * SIDE];
+    for (k, found) in found.iter_mut().enumerate() {
+        let at = |i: f64, j: f64| id.dir(i / QUADS as f64, j / QUADS as f64);
+        let (i, j) = ((k % SIDE) as f64, (k / SIDE) as f64);
+        let step = 3.0 / quad;
+        let smooth = |di: f64, dj: f64| planet.height(at(i + di * step, j + dj * step), BROAD);
+        let (here, east, north) = (smooth(0.0, 0.0), smooth(1.0, 0.0), smooth(0.0, 1.0));
+        let slope = (east - here).hypot(north - here) / 3.0;
+        // Judged coarsely, so a puddle's edge comes from the ground and not from this test.
+        let damp = planet.surface(at(i, j), BROAD);
+        // On dry or tilted ground the surface sinks out of sight.
+        let hold = (damp.moisture as f64 - 0.45).clamp(-0.5, 0.3) - slope * 1.6 - damp.snow as f64;
+        let level = here - 0.16 + hold * 0.35;
+        *found = Some(level);
+        any |= level > planet.height(at(i, j), quad * 2.0);
+    }
+    if any {
+        levels.copy_from_slice(&found);
+        puddle.fill(true);
+    }
 }
 
 pub struct Want {

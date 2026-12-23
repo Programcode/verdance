@@ -82,3 +82,5 @@ fn country(p: vec2f, footprint: f32) -> f32 {
 
 // Rivers narrower than the water mesh can follow are painted on the ground from this level up.
 const RIVER_LEVEL: u32 = 15u;
+// Puddles appear in tiles from this level down.
+const PUDDLE_LEVEL: u32 = 17u;
