@@ -95,7 +95,7 @@ pub struct Renderer {
 impl Renderer {
     /// `size` and `output` describe the picture handed to `render`.
     pub fn new(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
-        let quality = Quality::chosen();
+        let quality = Quality::chosen(gpu);
         let globals = Globals::new(gpu, &planet);
         let targets = Targets::new(gpu, quality.drawn_size(size));
         let clouds = Clouds::new(gpu, &globals, &targets, planet.site());
