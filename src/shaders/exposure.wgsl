@@ -25,9 +25,7 @@ fn cs() {
     // and from space, what is this dim stays black.
     let night = smoothstep(0.12, 0.25, -dot(frame.eye_up, frame.sun_dir))
         * (1.0 - smoothstep(12000.0, 40000.0, frame.eye_height));
-    // Above the air only what the sun lights counts, not the glow around it or the stars.
-    let space = smoothstep(60000.0, 100000.0, frame.eye_height);
-    let black = mix(mix(-11.0, -16.0, night), -4.0, space);
+    let black = mix(-11.0, -16.0, night);
     let size = vec2i(textureDimensions(source));
     var total = 0.0;
     for (var y = 0; y < size.y; y++) {
@@ -43,6 +41,17 @@ fn cs() {
             bins[clamp(i32((l - LOW) / (HIGH - LOW) * f32(BINS)), 0, BINS - 1)] += w;
             total += w;
         }
+    }
+    // Out in space, or above the air with little sunlit ground in view, only what the sun
+    // lights counts, not the glow around it or the stars.
+    let first_lit = i32((-4.0 - LOW) / (HIGH - LOW) * f32(BINS));
+    var lit = 0.0;
+    for (var i = first_lit; i < BINS; i++) { lit += bins[i]; }
+    let empty = smoothstep(60000.0, 100000.0, frame.eye_height) * (1.0 - smoothstep(0.15, 0.35, lit / max(total, 1e-3)));
+    let ignored = max(empty, smoothstep(1.0e6, 4.0e6, frame.eye_height));
+    if ignored > 0.0 {
+        for (var i = 0; i < first_lit; i++) { bins[i] *= 1.0 - ignored; }
+        total = mix(total, lit, ignored);
     }
     // Expose for the light: meter the brighter part of the picture and leave shade dark.
     // In the dark, look past the moon and glowing plants instead.
