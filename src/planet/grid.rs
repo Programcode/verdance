@@ -174,13 +174,6 @@ impl Cube {
         self.levels.len()
     }
 
-    /// The finest level as six plain faces.
-    pub fn unpadded(&self) -> Vec<f32> {
-        let s = self.n + 2 * PAD;
-        let row = |f: usize, y: usize| &self.levels[0][(f * s + y + PAD) * s + PAD..][..self.n];
-        (0..6).flat_map(|f| (0..self.n).map(move |y| (f, y))).flat_map(|(f, y)| row(f, y).iter().copied()).collect()
-    }
-
     /// Six faces averaged down `times` times.
     pub fn averaged(data: &[f32], n: usize, times: u32) -> Vec<f32> {
         let mut data = data.to_vec();

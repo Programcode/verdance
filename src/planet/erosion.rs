@@ -82,7 +82,7 @@ pub struct Flow {
 }
 
 /// Fills hollows so every cell drains to a `fixed` cell, then follows the steepest way down.
-pub fn flow(mesh: &impl Mesh, height: &[f32], fixed: &[bool], rain: impl Fn(usize) -> f32 + Sync) -> Flow {
+pub fn flow(mesh: &impl Mesh, height: &[f32], fixed: &[bool]) -> Flow {
     let len = mesh.len();
     let mut filled = vec![f32::INFINITY; len];
     let mut order = Vec::with_capacity(len);
@@ -93,15 +93,21 @@ pub fn flow(mesh: &impl Mesh, height: &[f32], fixed: &[bool], rain: impl Fn(usiz
         ((b as u64) << 32) | i as u64
     };
     let mut queue = Rising::new();
-    for i in (0..len).filter(|&i| fixed[i]) {
-        filled[i] = height[i];
-        queue.push(key(height[i], i as u32));
+    // Only shores matter. The open sea and the insides of lakes drain nothing.
+    let shores: Vec<u32> = (0..len)
+        .into_par_iter()
+        .filter(|&i| fixed[i] && mesh.neighbours(i).iter().any(|&j| j != NONE && !fixed[j as usize]))
+        .map(|i| i as u32)
+        .collect();
+    for i in shores {
+        filled[i as usize] = height[i as usize];
+        queue.push(key(height[i as usize], i));
     }
     while let Some(k) = queue.pop() {
         let i = (k & 0xffff_ffff) as usize;
         order.push(i as u32);
         for j in mesh.neighbours(i) {
-            if j != NONE && filled[j as usize] == f32::INFINITY {
+            if j != NONE && !fixed[j as usize] && filled[j as usize] == f32::INFINITY {
                 let lift = filled[i] + (filled[i].abs() * 3e-7).max(1e-4);
                 filled[j as usize] = height[j as usize].max(lift);
                 queue.push(key(filled[j as usize], j));
@@ -127,7 +133,7 @@ pub fn flow(mesh: &impl Mesh, height: &[f32], fixed: &[bool], rain: impl Fn(usiz
         })
         .collect();
     let (to, run): (Vec<u32>, Vec<f32>) = picked.into_iter().unzip();
-    let mut area: Vec<f32> = (0..len).into_par_iter().map(|i| mesh.area(i) * rain(i)).collect();
+    let mut area: Vec<f32> = (0..len).into_par_iter().map(|i| mesh.area(i)).collect();
     for &i in order.iter().rev() {
         let t = to[i as usize];
         if t != i {
@@ -146,30 +152,51 @@ pub struct Rock<'a> {
     pub uplift: &'a [f32],
 }
 
-/// One step of river cutting. `strength` is the lowering per step where one square kilometre drains down a slope of 1, in metres.
-pub fn step(mesh: &impl Mesh, height: &mut [f32], fixed: &[bool], rock: &Rock, strength: f32) -> Flow {
-    let f = flow(mesh, height, fixed, |_| 1.0);
-    for &i in &f.order {
-        let i = i as usize;
-        if fixed[i] {
-            continue;
+/// How long and how hard rivers work on a grid.
+pub struct Work {
+    pub steps: usize,
+    /// Lowering per step where one square kilometre drains down a slope of 1, in metres.
+    pub strength: f32,
+    /// Each step stands for this many. Coarse grids take small steps, fine ones only finish the job.
+    pub pace: f32,
+}
+
+/// Water changes its course slowly, so it is traced again only every few steps.
+const RETRACE: usize = 5;
+
+/// Rivers cut, and `creep` (per cell, below 0.2) lets loose ground slump.
+pub fn run(mesh: &impl Mesh, height: &mut Vec<f32>, fixed: &[bool], rock: &Rock, work: &Work, creep_by: Option<&(dyn Fn(usize) -> f32 + Sync)>) {
+    let mut water = None;
+    for step in 0..work.steps {
+        if step % RETRACE == 0 {
+            let f = flow(mesh, height, fixed);
+            let bite: Vec<f32> = (0..mesh.len())
+                .into_par_iter()
+                .map(|i| if fixed[i] { 0.0 } else { work.pace * work.strength * rock.softness[i] * (f.area[i] * 1e-6).powf(0.45) / f.run[i] })
+                .collect();
+            water = Some((f, bite));
         }
-        let r = f.to[i] as usize;
-        if r == i {
-            continue;
+        let (f, bite) = water.as_ref().unwrap();
+        for &i in &f.order {
+            let i = i as usize;
+            let r = f.to[i] as usize;
+            if fixed[i] || r == i {
+                continue;
+            }
+            let base = height[r];
+            let h = height[i] + rock.uplift[i] * work.pace;
+            height[i] = if h <= base {
+                // A hollow slowly fills with what the water carries.
+                h + (base - h) * 0.5
+            } else {
+                let cut = (h + bite[i] * base) / (1.0 + bite[i]);
+                cut.min(base + rock.steepest[i] * f.run[i])
+            };
         }
-        let base = height[r];
-        let h = height[i] + rock.uplift[i];
-        if h <= base {
-            // A hollow slowly fills with what the water carries.
-            height[i] = h + (base - h) * 0.5;
-            continue;
+        if let Some(by) = creep_by {
+            creep(mesh, height, fixed, by);
         }
-        let k = strength * rock.softness[i] * (f.area[i] * 1e-6).powf(0.45) / f.run[i];
-        let cut = (h + k * base) / (1.0 + k);
-        height[i] = cut.min(base + rock.steepest[i] * f.run[i]);
     }
-    f
 }
 
 /// Lets loose ground creep downhill, rounding crests and filling notches. `amount` below 0.2.
