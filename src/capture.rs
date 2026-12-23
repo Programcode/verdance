@@ -1,86 +1,506 @@
-//! Draws without a window and writes PNGs. Rough stand-in: named shots only.
+//! Draws the scripted trip without a window. Writes pictures and `metrics.json`,
+//! and compares two capture folders frame by frame.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use image::{Rgba, RgbaImage, imageops};
+use rayon::prelude::*;
+use serde::Serialize;
 
 use crate::gpu::Gpu;
-use crate::planet::Planet;
+use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::Renderer;
-use crate::trip;
+use crate::terrain::TerrainStats;
+use crate::trip::{self, Trip};
+use crate::view::View;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Clock used to look for camera jumps and to pace live loading.
+const TICK: f64 = 1.0 / 60.0;
 
-pub fn run(args: &[String]) {
-    let mut out = PathBuf::from("captures");
-    let mut size = (1280, 720);
-    let mut shots: Vec<String> = Vec::new();
+const USAGE: &str = "\
+capture --out DIR
+  --shot NAME            one named camera position, may be repeated
+  --at SECONDS           one moment of the trip, may be repeated
+  --all-shots            every named camera position
+  --from S --to S        part of the trip
+  --size 1280x720        picture size
+  --fps 2                pictures per second of trip
+  --live-streaming       load on the clock instead of waiting, to show stalls and popping
+compare A B --out DIR    differences between two capture folders";
+
+struct Options {
+    out: PathBuf,
+    size: (u32, u32),
+    fps: f64,
+    moments: Vec<(String, f64)>,
+    from: f64,
+    to: f64,
+    live: bool,
+}
+
+#[derive(Serialize)]
+struct Metrics {
+    adapter: String,
+    /// Software frame times say nothing about a real graphics card.
+    software: bool,
+    size: (u32, u32),
+    fps: f64,
+    live_streaming: bool,
+    camera: CameraReport,
+    summary: Summary,
+    frames: Vec<FrameMetrics>,
+}
+
+#[derive(Serialize)]
+struct Summary {
+    frame_ms_median: f64,
+    frame_ms_worst: f64,
+    load_ms_worst: f64,
+    foot_gap_worst_m: f64,
+    unfinished_frames: usize,
+    tiles_missing_worst: usize,
+    level_changes: u32,
+}
+
+#[derive(Serialize)]
+struct FrameMetrics {
+    file: String,
+    frame: usize,
+    seconds: f64,
+    chapter: &'static str,
+    /// Metres above the ground straight below.
+    clearance_m: f64,
+    to_landing_m: f64,
+    /// Waiting for terrain and plants, then drawing.
+    load_ms: f64,
+    frame_ms: f64,
+    /// False if something was still loading when the picture was taken.
+    loaded: bool,
+    terrain: TerrainStats,
+    /// Drawn ground minus the ground the feet stand on, only on foot.
+    foot_gap_m: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct CameraReport {
+    /// Moments where speed or view direction changes too fast to be motion.
+    jumps: Vec<Jump>,
+    sharpest_turn_change: f64,
+    sharpest_speed_change: f64,
+}
+
+#[derive(Serialize)]
+struct Jump {
+    seconds: f64,
+    turn_change: f64,
+    speed_change: f64,
+}
+
+fn parse(args: &[String]) -> Options {
+    let mut o = Options {
+        out: "captures".into(),
+        size: (1280, 720),
+        fps: 2.0,
+        moments: Vec::new(),
+        from: 0.0,
+        to: trip::DURATION,
+        live: false,
+    };
     let mut args = args.iter();
     while let Some(a) = args.next() {
-        let mut value = || args.next().unwrap_or_else(|| panic!("{a} needs a value")).clone();
+        let mut value = || args.next().cloned().unwrap_or_else(|| fail(&format!("{a} needs a value")));
+        let number = |v: String| v.parse::<f64>().unwrap_or_else(|_| fail(&format!("{v} is not a number")));
         match a.as_str() {
-            "--out" => out = value().into(),
-            "--shot" => shots.push(value()),
+            "--out" => o.out = value().into(),
+            "--shot" => {
+                let name = value();
+                let time = trip::shot_time(&name)
+                    .unwrap_or_else(|| fail(&format!("no shot called {name}. Shots: {}", trip::SHOTS.join(", "))));
+                o.moments.push((name, time));
+            }
+            "--all-shots" => {
+                o.moments.extend(trip::SHOTS.iter().map(|s| (s.to_string(), trip::shot_time(s).unwrap())));
+            }
+            "--at" => {
+                let time = number(value());
+                o.moments.push((format!("at_{time:06.2}"), time));
+            }
+            "--from" => o.from = number(value()),
+            "--to" => o.to = number(value()),
+            "--fps" => o.fps = number(value()),
             "--size" => {
                 let v = value();
-                let (w, h) = v.split_once('x').expect("--size looks like 1280x720");
-                size = (w.parse().unwrap(), h.parse().unwrap());
+                o.size = v
+                    .split_once('x')
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .unwrap_or_else(|| fail("--size looks like 1280x720"));
             }
-            other => panic!("unknown option {other}"),
+            "--live-streaming" => o.live = true,
+            other => fail(&format!("unknown option {other}")),
         }
     }
-    if shots.is_empty() {
-        shots = trip::SHOTS.map(String::from).to_vec();
-    }
-    std::fs::create_dir_all(&out).expect("could not create the output folder");
+    o
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}\n\n{USAGE}");
+    std::process::exit(2)
+}
+
+pub fn run(args: &[String]) {
+    let o = parse(args);
+    std::fs::create_dir_all(&o.out).expect("could not create the output folder");
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
-    let mut renderer = Renderer::new(&gpu, planet.clone(), size, FORMAT);
-    for name in shots {
-        let view = trip::shot(&planet, &name).unwrap_or_else(|| panic!("no shot called {name}"));
-        let start = std::time::Instant::now();
-        while !renderer.stream(&gpu, &view) {}
-        let loaded = start.elapsed();
-        let image = render_image(&gpu, &mut renderer, &view, size);
-        image.save(out.join(format!("{name}.png"))).expect("could not write the picture");
-        println!("{name}: loaded in {loaded:.1?}, drawn in {:.1?}", start.elapsed() - loaded);
+    let trip = Trip::new(&planet);
+    let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
+    let target = Readback::new(&gpu, o.size);
+
+    // Frame numbers count from the start of the trip, whatever part is drawn.
+    let moments: Vec<(String, usize, f64)> = if o.moments.is_empty() {
+        let first = (o.from * o.fps).ceil() as usize;
+        let last = (o.to.min(trip::DURATION) * o.fps).floor() as usize;
+        (first..=last).map(|i| (format!("frame_{i:05}"), i, i as f64 / o.fps)).collect()
+    } else {
+        o.moments.iter().map(|(n, t)| (n.clone(), (t * o.fps).round() as usize, *t)).collect()
+    };
+
+    let mut frames = Vec::new();
+    let mut previous: Option<f64> = None;
+    for (name, frame, seconds) in moments {
+        let view = trip.view(seconds);
+        let start = Instant::now();
+        let loaded = match (o.live, previous) {
+            (true, Some(before)) => stream_live(&gpu, &mut renderer, &trip, before, seconds),
+            _ => settle(&gpu, &mut renderer, &view),
+        };
+        previous = Some(seconds);
+        let load = start.elapsed();
+        let start = Instant::now();
+        let picture = target.draw(&gpu, &mut renderer, &view);
+        let drawn = start.elapsed();
+        let file = format!("{name}.png");
+        picture.save(o.out.join(&file)).expect("could not write the picture");
+
+        let dir = view.eye.normalize();
+        let ground = planet.height(dir, 0.0);
+        let metrics = FrameMetrics {
+            file,
+            frame,
+            seconds,
+            chapter: Trip::chapter(seconds),
+            clearance_m: view.eye.length() - PLANET_RADIUS - ground,
+            to_landing_m: trip.distance(view.eye),
+            load_ms: ms(load),
+            frame_ms: ms(drawn),
+            loaded,
+            terrain: renderer.terrain.stats.clone(),
+            foot_gap_m: Trip::on_foot(seconds)
+                .then(|| renderer.terrain.drawn_height(dir).map(|h| h - ground))
+                .flatten(),
+        };
+        println!(
+            "{name} {seconds:6.1} s  {:>10.1} m up  loaded in {:.0} ms, drawn in {:.0} ms",
+            metrics.clearance_m, metrics.load_ms, metrics.frame_ms
+        );
+        frames.push(metrics);
+    }
+
+    let mut times: Vec<f64> = frames.iter().map(|f| f.frame_ms).collect();
+    times.sort_by(f64::total_cmp);
+    let worst = |get: fn(&FrameMetrics) -> f64| frames.iter().map(get).fold(0.0, f64::max);
+    let metrics = Metrics {
+        adapter: gpu.adapter.get_info().name,
+        software: gpu.software,
+        size: o.size,
+        fps: o.fps,
+        live_streaming: o.live,
+        camera: watch_camera(&trip),
+        summary: Summary {
+            frame_ms_median: times.get(times.len() / 2).copied().unwrap_or(0.0),
+            frame_ms_worst: worst(|f| f.frame_ms),
+            load_ms_worst: worst(|f| f.load_ms),
+            foot_gap_worst_m: worst(|f| f.foot_gap_m.unwrap_or(0.0).abs()),
+            unfinished_frames: frames.iter().filter(|f| !f.loaded).count(),
+            tiles_missing_worst: frames.iter().map(|f| f.terrain.tiles_missing).max().unwrap_or(0),
+            level_changes: frames.iter().map(|f| f.terrain.switches).sum(),
+        },
+        frames,
+    };
+    write_json(&o.out.join("metrics.json"), &metrics);
+    contact_sheet(&o.out, &metrics.frames);
+    println!("Wrote {} pictures to {}", metrics.frames.len(), o.out.display());
+}
+
+/// Wait until nothing is left to load.
+fn settle(gpu: &Gpu, renderer: &mut Renderer, view: &View) -> bool {
+    let start = Instant::now();
+    while !renderer.stream(gpu, view) {
+        gpu.device.poll(wgpu::PollType::Poll).ok();
+        std::thread::sleep(Duration::from_millis(1));
+        if start.elapsed() > Duration::from_secs(120) {
+            eprintln!("Gave up waiting for the scene to load");
+            return false;
+        }
+    }
+    true
+}
+
+/// Fly from one picture to the next in real time, loading as a player's machine would.
+fn stream_live(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, from: f64, to: f64) -> bool {
+    let ticks = ((to - from) / TICK).round().max(1.0) as usize;
+    let mut loaded = false;
+    let start = Instant::now();
+    for i in 1..=ticks {
+        loaded = renderer.stream(gpu, &trip.view(from + (to - from) * i as f64 / ticks as f64));
+        let due = Duration::from_secs_f64(i as f64 * TICK);
+        std::thread::sleep(due.saturating_sub(start.elapsed()));
+    }
+    loaded
+}
+
+/// Step the camera at 60 a second and note anything that is not smooth motion.
+fn watch_camera(trip: &Trip) -> CameraReport {
+    let views: Vec<View> =
+        (0..(trip::DURATION / TICK) as usize).into_par_iter().map(|i| trip.view(i as f64 * TICK)).collect();
+    let mut report = CameraReport { jumps: Vec::new(), sharpest_turn_change: 0.0, sharpest_speed_change: 0.0 };
+    for (i, w) in views.windows(3).enumerate() {
+        let height = trip.clearance(w[1].eye) + 2.0;
+        let turn = |a: &View, b: &View| b.forward() - a.forward();
+        let turn_change = (turn(&w[1], &w[2]) - turn(&w[0], &w[1])).length() / TICK;
+        let speed_change = ((w[2].eye - w[1].eye) - (w[1].eye - w[0].eye)).length() / TICK / height;
+        report.sharpest_turn_change = report.sharpest_turn_change.max(turn_change);
+        report.sharpest_speed_change = report.sharpest_speed_change.max(speed_change);
+        if turn_change > 0.05 || speed_change > 0.12 {
+            report.jumps.push(Jump { seconds: (i + 1) as f64 * TICK, turn_change, speed_change });
+        }
+    }
+    report
+}
+
+/// A texture to draw into and the buffer that brings it back.
+struct Readback {
+    size: (u32, u32),
+    stride: u32,
+    texture: wgpu::Texture,
+    buffer: wgpu::Buffer,
+}
+
+impl Readback {
+    fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+        let stride = (size.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (stride * size.1) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Self { size, stride, texture, buffer }
+    }
+
+    fn draw(&self, gpu: &Gpu, renderer: &mut Renderer, view: &View) -> RgbaImage {
+        renderer.render(gpu, view, &self.texture.create_view(&Default::default()));
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.stride),
+                    rows_per_image: None,
+                },
+            },
+            self.texture.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        self.buffer.map_async(wgpu::MapMode::Read, .., |r| r.expect("could not read the picture back"));
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = self.buffer.get_mapped_range(..).unwrap();
+        let row = self.size.0 as usize * 4;
+        let pixels = data.chunks(self.stride as usize).flat_map(|r| &r[..row]).copied().collect();
+        drop(data);
+        self.buffer.unmap();
+        RgbaImage::from_raw(self.size.0, self.size.1, pixels).unwrap()
     }
 }
 
-pub fn render_image(gpu: &Gpu, renderer: &mut Renderer, view: &crate::view::View, size: (u32, u32)) -> image::RgbaImage {
-    let extent = wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 };
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("capture"),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    renderer.render(gpu, view, &texture.create_view(&Default::default()));
-    let stride = (size.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: (stride * size.1) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
-        },
-        extent,
-    );
-    gpu.queue.submit([encoder.finish()]);
-    buffer.map_async(wgpu::MapMode::Read, .., |r| r.expect("could not read the picture back"));
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let data = buffer.get_mapped_range(..).unwrap();
-    let pixels = data.chunks(stride as usize).flat_map(|r| &r[..size.0 as usize * 4]).copied().collect();
-    image::RgbaImage::from_raw(size.0, size.1, pixels).unwrap()
+/// Up to 24 pictures from across the capture on one page.
+fn contact_sheet(out: &Path, frames: &[FrameMetrics]) {
+    if frames.len() < 2 {
+        return;
+    }
+    let n = frames.len().min(24);
+    let picks: Vec<_> = (0..n).map(|i| &frames[i * (frames.len() - 1) / (n - 1)]).collect();
+    let small: Vec<RgbaImage> = picks
+        .par_iter()
+        .map(|f| {
+            let full = open(&out.join(&f.file));
+            let w = 480;
+            imageops::resize(&full, w, w * full.height() / full.width(), imageops::FilterType::Triangle)
+        })
+        .collect();
+    let (w, h) = small[0].dimensions();
+    let columns = (n as u32).min(4);
+    let mut sheet = RgbaImage::new(columns * w, (n as u32).div_ceil(columns) * h);
+    for (i, s) in small.iter().enumerate() {
+        let i = i as u32;
+        imageops::replace(&mut sheet, s, (i % columns * w) as i64, (i / columns * h) as i64);
+    }
+    sheet.save(out.join("sheet.png")).expect("could not write the contact sheet");
+}
+
+// Comparing ----------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Difference {
+    file: String,
+    /// Average difference per channel, 0 to 255.
+    mean: f64,
+    /// Largest average difference over any 16 pixel block. Finds small, local changes.
+    worst_block: f64,
+    worst_block_at: (u32, u32),
+    /// Share of pixels that differ by more than 8.
+    changed: f64,
+}
+
+#[derive(Serialize)]
+struct Comparison {
+    a: String,
+    b: String,
+    identical: usize,
+    only_in_a: Vec<String>,
+    only_in_b: Vec<String>,
+    /// Most different first.
+    frames: Vec<Difference>,
+}
+
+pub fn compare(args: &[String]) {
+    let mut folders = Vec::new();
+    let mut out = PathBuf::from("comparison");
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--out" => out = args.next().unwrap_or_else(|| fail("--out needs a value")).into(),
+            _ => folders.push(PathBuf::from(a)),
+        }
+    }
+    let [a, b] = folders.as_slice() else { fail("compare needs two folders") };
+    std::fs::create_dir_all(&out).expect("could not create the output folder");
+    let (in_a, in_b) = (pictures(a), pictures(b));
+    let shared: Vec<_> = in_a.iter().filter(|f| in_b.contains(f)).cloned().collect();
+    if shared.is_empty() {
+        fail("the two folders share no pictures");
+    }
+    let mut frames: Vec<Difference> =
+        shared.par_iter().map(|f| difference(f, &open(&a.join(f)), &open(&b.join(f)))).collect();
+    frames.sort_by(|x, y| y.worst_block.total_cmp(&x.worst_block));
+
+    // Named shots always get a picture. So do the frames that changed most.
+    let named = |f: &str| trip::SHOTS.iter().any(|s| f == format!("{s}.png"));
+    frames
+        .iter()
+        .enumerate()
+        .filter(|(i, d)| *i < 8 || named(&d.file))
+        .collect::<Vec<_>>()
+        .par_iter()
+        .for_each(|(_, d)| {
+            side_by_side(&open(&a.join(&d.file)), &open(&b.join(&d.file)))
+                .save(out.join(&d.file))
+                .expect("could not write the comparison");
+        });
+
+    println!("{:>24} {:>8} {:>11} {:>9}", "picture", "mean", "worst spot", "changed");
+    for d in frames.iter().take(12) {
+        println!("{:>24} {:>8.2} {:>11.1} {:>8.1}%", d.file, d.mean, d.worst_block, d.changed * 100.0);
+    }
+    let missing = |x: &[String], y: &[String]| x.iter().filter(|f| !y.contains(f)).cloned().collect();
+    let report = Comparison {
+        a: a.display().to_string(),
+        b: b.display().to_string(),
+        identical: frames.iter().filter(|d| d.mean == 0.0).count(),
+        only_in_a: missing(&in_a, &in_b),
+        only_in_b: missing(&in_b, &in_a),
+        frames,
+    };
+    println!("{} of {} pictures are identical", report.identical, report.frames.len());
+    write_json(&out.join("comparison.json"), &report);
+}
+
+fn pictures(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap_or_else(|e| fail(&format!("could not read {}: {e}", folder.display())))
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".png") && n != "sheet.png")
+        .collect();
+    names.sort();
+    names
+}
+
+fn difference(file: &str, a: &RgbaImage, b: &RgbaImage) -> Difference {
+    if a.dimensions() != b.dimensions() {
+        fail(&format!("{file} has a different size in each folder"));
+    }
+    const BLOCK: u32 = 16;
+    let (w, h) = a.dimensions();
+    let columns = w.div_ceil(BLOCK);
+    let mut blocks = vec![(0u32, 0u32); (columns * h.div_ceil(BLOCK)) as usize];
+    let (mut total, mut changed) = (0u64, 0u64);
+    for ((x, y, p), q) in a.enumerate_pixels().zip(b.pixels()) {
+        let d: u32 = (0..3).map(|c| p.0[c].abs_diff(q.0[c]) as u32).sum();
+        total += d as u64;
+        changed += (d > 24) as u64;
+        let block = &mut blocks[(y / BLOCK * columns + x / BLOCK) as usize];
+        block.0 += d;
+        block.1 += 3;
+    }
+    let mean = |b: &(u32, u32)| b.0 as f64 / b.1.max(1) as f64;
+    let (i, worst) = blocks.iter().enumerate().max_by(|x, y| mean(x.1).total_cmp(&mean(y.1))).unwrap();
+    Difference {
+        file: file.into(),
+        mean: total as f64 / (w * h * 3) as f64,
+        worst_block: mean(worst),
+        worst_block_at: (i as u32 % columns * BLOCK, i as u32 / columns * BLOCK),
+        changed: changed as f64 / (w * h) as f64,
+    }
+}
+
+/// First, second, and the difference four times brighter.
+fn side_by_side(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
+    let (w, h) = a.dimensions();
+    let mut page = RgbaImage::new(w * 3, h);
+    imageops::replace(&mut page, a, 0, 0);
+    imageops::replace(&mut page, b, w as i64, 0);
+    for ((x, y, p), q) in a.enumerate_pixels().zip(b.pixels()) {
+        let d = |c: usize| p.0[c].abs_diff(q.0[c]).saturating_mul(4);
+        page.put_pixel(w * 2 + x, y, Rgba([d(0), d(1), d(2), 255]));
+    }
+    page
+}
+
+fn open(path: &Path) -> RgbaImage {
+    image::open(path).unwrap_or_else(|e| fail(&format!("could not open {}: {e}", path.display()))).to_rgba8()
+}
+
+fn write_json(path: &Path, value: &impl Serialize) {
+    let text = serde_json::to_string_pretty(value).unwrap();
+    std::fs::write(path, text).expect("could not write the report");
+}
+
+fn ms(d: Duration) -> f64 {
+    (d.as_secs_f64() * 10_000.0).round() / 10.0
 }
