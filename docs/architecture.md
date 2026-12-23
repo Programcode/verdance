@@ -25,7 +25,7 @@ pub struct Surface { pub height: f64, pub water: f64 /* water surface height, or
 pub struct Site { pub landmark: DVec3 /* unit dir of the summit */, pub landing: DVec3, pub valley: DVec3 }
 ```
 
-Big shapes come from grids that rivers have cut: the globe at 10 km a cell, the country around the landmark at 400 m, the valley at 28 m. Finer grids are written back into coarser ones, so every distance shows the same place. Smaller shapes are computed per point. The grids are grown on first run and kept in the user's cache folder (`VERDANCE_CACHE` overrides it), under a name made from the code that shapes them. `cargo run --profile fast --example relief -- OUT_DIR` draws maps, views, silhouettes and timings without a graphics card.
+Big shapes come from grids that rivers have cut: the globe at 10 km a cell, the country around the landmark at 400 m, the valley at 28 m. Finer grids are written back into coarser ones, so every distance shows the same place. Two more grids hold how wet the streams keep the ground beside them, which decides where forest gives way to grass. Smaller shapes are computed per point. The grids are grown on first run and kept in the user's cache folder (`VERDANCE_CACHE` overrides it), under a name made from the code that shapes them. `cargo run --profile fast --example relief -- OUT_DIR` draws maps, views, silhouettes and timings without a graphics card.
 
 ## Precision
 
