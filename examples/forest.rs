@@ -1,5 +1,7 @@
 //! Look at the forest from fixed places around the landing spot.
 //!
+//! NAME is one of PLACES below, or `t105` for second 105 of the scripted trip.
+//!
 //! cargo run --profile fast --example forest -- OUT [NAME ...] [--size 1280x720] [--census]
 
 use std::sync::Arc;
@@ -8,6 +10,7 @@ use verdance::capture::{Readback, FORMAT};
 use verdance::gpu::Gpu;
 use verdance::planet::{PLANET_RADIUS, Planet, east_north_up};
 use verdance::renderer::Renderer;
+use verdance::trip::Trip;
 use verdance::view::View;
 
 /// Name, metres towards the ridge, metres to its right, metres above ground, degrees turned from
@@ -54,28 +57,43 @@ fn main() {
     }
     let camera = Readback::new(&gpu, size);
     let mut all = Vec::new();
-    for (name, ahead, aside, above, turn, tilt) in PLACES {
-        if !names.is_empty() && !names.iter().any(|n| n == name) {
-            continue;
-        }
-        let site = planet.site();
-        let (_, _, up) = east_north_up(site.landing);
-        let to = site.landmark - site.landing;
-        let ahead_dir = (to - up * to.dot(up)).normalize();
-        let right = ahead_dir.cross(up);
-        let dir = (up * PLANET_RADIUS + ahead_dir * *ahead + right * *aside).normalize();
-        let eye = dir * (PLANET_RADIUS + planet.height(dir, 0.0).max(0.0) + above);
-        let (s, c) = turn.to_radians().sin_cos();
-        let (ts, tc) = tilt.to_radians().sin_cos();
-        let look = (ahead_dir * c + right * s) * tc + up * ts;
-        let sun_dir = (up * 0.62 + right * 0.7 + ahead_dir * 0.35).normalize().as_vec3();
-        let view = View { eye, rotation: View::look_at(eye, eye + look, dir), fov_y: 0.9, sun_dir, time: 20.0 };
+    let site = planet.site();
+    let (_, _, up) = east_north_up(site.landing);
+    let to = site.landmark - site.landing;
+    let onward = (to - up * to.dot(up)).normalize();
+    let right = onward.cross(up);
+    let trip = Trip::new(&planet);
+    if names.is_empty() {
+        names = PLACES.iter().map(|p| p.0.to_string()).collect();
+    }
+    for name in names {
+        let view = if let Some(p) = PLACES.iter().find(|p| p.0 == name) {
+            let (_, ahead, aside, above, turn, tilt) = *p;
+            let dir = (up * PLANET_RADIUS + onward * ahead + right * aside).normalize();
+            let eye = dir * (PLANET_RADIUS + planet.height(dir, 0.0).max(0.0) + above);
+            let (s, c) = turn.to_radians().sin_cos();
+            let (ts, tc) = tilt.to_radians().sin_cos();
+            let look = (onward * c + right * s) * tc + up * ts;
+            let sun_dir = (up * 0.62 + right * 0.7 + onward * 0.35).normalize().as_vec3();
+            View { eye, rotation: View::look_at(eye, eye + look, dir), fov_y: 0.9, sun_dir, time: 20.0 }
+        } else {
+            let seconds = name.strip_prefix('t').and_then(|t| t.parse().ok());
+            trip.view(seconds.unwrap_or_else(|| panic!("no place called {name}")))
+        };
+        let from = view.eye - site.landing * (PLANET_RADIUS + planet.height(site.landing, 0.0));
+        let (f, s) = (view.forward(), view.sun_dir.as_dvec3());
+        println!(
+            "{name}: {:.1} m ahead, {:.1} right, {:.1} up, looking {:.0} degrees right and {:.0} up, sun {:.0} right and {:.0} up",
+            from.dot(onward), from.dot(right), from.dot(up),
+            f.dot(right).atan2(f.dot(onward)).to_degrees(), f.dot(up).asin().to_degrees(),
+            s.dot(right).atan2(s.dot(onward)).to_degrees(), s.dot(up).asin().to_degrees(),
+        );
         let start = std::time::Instant::now();
         while !renderer.stream(&gpu, &view) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let loaded = start.elapsed();
-        let image = camera.draw(&gpu, &mut renderer, &view, 8);
+        let image = camera.draw(&gpu, &mut renderer, &view, 4);
         image.save(out.join(format!("{name}.png"))).unwrap();
         let stats = renderer.forest.stats(&gpu);
         println!(

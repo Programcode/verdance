@@ -255,8 +255,34 @@ pub fn plants(flora: &Flora) -> Vec<Plant> {
     flora.species.iter().flat_map(of).collect()
 }
 
+/// A giant with a chosen place, to frame the view from the landing spot.
+struct Hero {
+    dir: DVec3,
+    face: u8,
+    square: (u32, u32),
+    shape: usize,
+    scale: f32,
+    yaw: f32,
+}
+
+/// Metres towards the landmark and to the right of the landing spot, which canopy shape, scale.
+/// Two dark trunks close by hold the summit between them, and the rows behind step back
+/// towards the river so the eye has something to travel along.
+const HEROES: [(f64, f64, usize, f32); 7] = [
+    (25.0, -15.5, 1, 1.12),
+    (33.0, 21.0, 4, 1.05),
+    (47.0, -27.0, 4, 1.0),
+    (58.0, 36.0, 0, 1.1),
+    (9.0, 38.0, 2, 1.05),
+    (-6.0, -31.0, 0, 1.08),
+    (-30.0, 16.0, 4, 1.1),
+];
+/// Metres other giants keep away from a chosen one.
+const HERO_ROOM: f64 = 15.0;
+
 pub struct Placement {
     pub plants: Vec<Plant>,
+    heroes: Vec<Hero>,
     by_kind: Vec<(Kind, Vec<usize>)>,
     landing: DVec3,
     to_landmark: DVec3,
@@ -312,7 +338,17 @@ impl Placement {
         let landing = site.landing.normalize();
         let to = site.landmark.normalize() - landing;
         let to_landmark = (to - landing * to.dot(landing)).normalize_or_zero();
-        Placement { plants, by_kind, landing, to_landmark }
+        let right = to_landmark.cross(landing);
+        let shapes = by_kind.iter().find(|(k, _)| *k == Kind::Canopy).map_or(&[][..], |(_, l)| l);
+        let heroes = (HEROES.iter().enumerate())
+            .filter(|_| !shapes.is_empty())
+            .map(|(i, &(ahead, aside, shape, scale))| {
+                let dir = (landing + (to_landmark * ahead + right * aside) / PLANET_RADIUS).normalize();
+                let (face, u, v) = cube_uv(dir, LAYERS[CANOPY].lattice);
+                Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw: i as f32 * 2.4 }
+            })
+            .collect();
+        Placement { plants, heroes, by_kind, landing, to_landmark }
     }
 
     fn shapes(&self, kind: Kind) -> &[usize] {
@@ -361,19 +397,20 @@ impl Placement {
     }
 
     /// How open the landing spot keeps this point: 0 is clear ground, 1 is untouched forest.
-    fn wild(&self, dir: DVec3, clear: f64, grown: f64, view: bool) -> f32 {
+    /// `view` is half the width of the gap towards the ridge, 0 for none.
+    fn wild(&self, dir: DVec3, clear: f64, grown: f64, view: f64) -> f32 {
         let off = (dir - self.landing) * PLANET_RADIUS;
         let d = off.length();
         if d > 900.0 {
             return 1.0;
         }
         let mut wild = smooth(clear as f32, grown as f32, d as f32);
-        if view {
+        if view > 0.0 {
             // Keep a view of the ridge through the trees from the landing spot.
             let along = off.dot(self.to_landmark);
             let across = (off - self.to_landmark * along).length();
             if along > 0.0 && along < 420.0 {
-                let half = 7.0 + along * 0.09;
+                let half = view + along * 0.07;
                 let closed = smooth(half as f32 * 0.75, half as f32 * 1.25, across as f32);
                 wild *= closed.max(smooth(280.0, 420.0, along as f32));
             }
@@ -384,6 +421,21 @@ impl Placement {
     fn giant(&self, planet: &Planet, face: u8, x: u32, y: u32) -> Option<Giant> {
         let level = LAYERS[CANOPY].lattice;
         let mut rng = Rng::at(1, face, level, x, y);
+        if let Some(h) = self.heroes.iter().find(|h| h.face == face && h.square == (x, y)) {
+            let s = planet.surface(h.dir, 0.0);
+            let slope = slope_at(planet, h.dir, 6.0).1;
+            let sink = (self.plants[h.shape].trunk_radius * h.scale * slope).min(2.5) as f64 + 0.15;
+            return (s.height > s.water.max(0.0) + 0.4).then(|| Giant {
+                base: h.dir * (PLANET_RADIUS + s.height - sink),
+                dir: h.dir,
+                shape: h.shape,
+                scale: h.scale,
+                yaw: h.yaw,
+                hash: rng.bits(),
+                slope,
+                up: h.dir.as_vec3(),
+            });
+        }
         // Stay off the square's edges, so two giants never share a trunk.
         let (ju, jv) = (rng.range(0.14, 0.86), rng.range(0.14, 0.86));
         let dir = cube_dir(face, level, x as f64 + ju as f64, y as f64 + jv as f64);
@@ -391,10 +443,14 @@ impl Placement {
         if shapes.is_empty() {
             return None;
         }
-        // Fallen giants leave gaps where light reaches the ground.
-        let gap = smooth(0.16, 0.34, patches(dir, 85.0, 11));
+        if self.heroes.iter().any(|h| (h.dir - dir).length() * PLANET_RADIUS < HERO_ROOM) {
+            return None;
+        }
+        // Dense stands, thin places between them, and gaps where a giant fell and light comes in.
+        let stand = 0.42 + 0.58 * smooth(0.36, 0.56, patches(dir, 130.0, 13));
+        let gap = smooth(0.24, 0.36, patches(dir, 62.0, 11));
         let chance = rng.unit();
-        let keep = gap * self.wild(dir, 24.0, 44.0, true) * 0.86;
+        let keep = gap * stand * self.wild(dir, 30.0, 46.0, 15.0) * 0.98;
         if chance >= keep {
             return None;
         }
@@ -563,10 +619,10 @@ impl Placement {
         let mut rng = Rng::at(100 + layer as u64, face, level, at.0, at.1);
         let dir = cube_dir(face, level, at.0 as f64 + rng.unit() as f64, at.1 as f64 + rng.unit() as f64);
         let (clear, grown, view) = match layer {
-            MID => (17.0, 34.0, true),
-            SHRUB => (8.0, 18.0, false),
-            HERB => (4.5, 13.0, false),
-            _ => (0.0, 3.5, false),
+            MID => (19.0, 36.0, 9.0),
+            SHRUB => (8.0, 18.0, 0.0),
+            HERB => (4.5, 13.0, 0.0),
+            _ => (0.0, 3.5, 0.0),
         };
         let wild = self.wild(dir, clear, grown, view);
         if wild <= 0.0 {
