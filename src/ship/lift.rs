@@ -79,12 +79,12 @@ fn ride(line: usize) -> Ride {
     let mut places = vec![DVec3::ZERO; (GATE / TICK) as usize];
     let (mut at, mut i) = (0.0, 0);
     // How hard it pulls, and what it gets to outside. The car has twice as far to go.
-    let (pull, outside, from) = [(1.3, 8.0, 60.0), (1.9, 26.0, 160.0)][line];
+    let (pull, shaft, outside, from) = [(1.3, 6.0, 8.0, 60.0), (2.8, 10.0, 28.0, 80.0)][line];
     while at < whole - 0.01 {
         // Gently off and gently to a stop. Slow in the shaft, quicker outside.
         let ease = |left: f64| (2.0 * pull * left).sqrt() + 0.04;
         let t = ((at - 40.0) / from).clamp(0.0, 1.0);
-        let most = 6.0 + outside * t * t * (3.0 - 2.0 * t);
+        let most = shaft + outside * t * t * (3.0 - 2.0 * t);
         at = (at + most.min(ease(at)).min(ease(whole - at)) * TICK).min(whole);
         while far[i + 1] < at {
             i += 1;

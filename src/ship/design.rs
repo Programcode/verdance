@@ -1664,6 +1664,8 @@ fn cabin(b: &mut Build, line: usize) {
 pub const HELM_FLOOR: f32 = LINE + 26.0;
 const HELM_TALL: f32 = 4.2;
 const HELM_BACK: f32 = 14.5;
+/// The window in the back wall: x and height over the floor of one corner, then of the other.
+const ASTERN: [f32; 4] = [-2.0, 0.98, 8.4, 3.75];
 const HELM: [[f32; 2]; 6] = [[9.5, HELM_BACK], [9.5, -5.5], [5.4, -13.0], [-5.4, -13.0], [-9.5, -5.5], [-9.5, HELM_BACK]];
 /// Middle of the table on the floor, the hub of the wheel, and the three globes over the table with their sizes: the
 /// worlds as they stand in `Bodies::list`. From the door none stands before another.
@@ -1803,24 +1805,50 @@ fn helm(b: &mut Build) {
         if normal.dot(out) > 0.0 { b.face(&band, lit) } else { b.face(&[band[3], band[2], band[1], band[0]], lit) }
     }
 
-    // The back wall: panels, two lamps, a bench at one end and a desk at the other.
+    // The back wall: panels, two lamps, a desk at one end and a bench at the other. Over the bench a window looks back
+    // along the whole ship.
     b.room = HELM_ROOM;
     b.size = Size::Inside;
     let back = Wall { at: vec3(-9.5, f, TABLE.z + HELM_BACK), along: Vec3::X, out: Vec3::NEG_Z };
-    b.sheet(vec3(11.0, f, back.at.z), Vec3::NEG_X * 22.0, Vec3::Y * HELM_TALL, &[], 0.9, Paint::new([0.20, 0.115, 0.055], 0.5, 0.0, Skin::Panels));
+    let [wx0, wy0, wx1, wy1] = ASTERN;
+    b.sheet(vec3(11.0, f, back.at.z), Vec3::NEG_X * 22.0, Vec3::Y * HELM_TALL, &[[11.0 - wx1, wy0, 11.0 - wx0, wy1]], 0.9, Paint::new([0.20, 0.115, 0.055], 0.5, 0.0, Skin::Panels));
     for k in 0..11 {
         let u = k as f32 * 1.9;
-        back.put(b, [u + 0.06, 0.2, 0.0], [(u + 1.84).min(18.9), 1.5, 0.08], green);
-        back.put(b, [u - 0.05, 0.0, 0.0], [u + 0.05, HELM_TALL, 0.14], RIB);
+        let x = back.at.x + u;
+        // Panels, posts and the line on top of them stop below the window.
+        let edges = [u, (wx0 - 0.12 - back.at.x).clamp(u, u + 1.9), (wx1 + 0.12 - back.at.x).clamp(u, u + 1.9), (u + 1.9).min(19.0)];
+        for w in edges.windows(2).filter(|w| w[1] - w[0] > 0.02) {
+            let middle = back.at.x + (w[0] + w[1]) * 0.5;
+            let below = middle > wx0 - 0.12 && middle < wx1 + 0.12;
+            let (from, to) = (if w[0] == u { u + 0.06 } else { w[0] }, if w[1] == u + 1.9 { u + 1.84 } else { w[1] });
+            back.put(b, [from, 0.2, 0.0], [to, if below { wy0 - 0.08 } else { 1.5 }, 0.08], green);
+            if !below {
+                back.put(b, [w[0], 1.52, 0.0], [w[1], 1.60, 0.13], BRASS);
+            }
+        }
+        let inside = x > wx0 + 0.05 && x < wx1 - 0.05;
+        back.put(b, [u - 0.05, 0.0, 0.0], [u + 0.05, if inside { wy0 - 0.08 } else { HELM_TALL }, 0.14], RIB);
     }
     back.put(b, [0.0, 0.0, 0.0], [19.0, 0.18, 0.12], RIB);
-    back.put(b, [0.0, 1.52, 0.0], [19.0, 1.60, 0.13], BRASS);
-    for u in [9.0f32, 14.4] {
+    for (a, e) in [
+        ([wx0 - 0.12, wy0 - 0.08], [wx1 + 0.12, wy0]), ([wx0 - 0.12, wy1], [wx1 + 0.12, wy1 + 0.12]),
+        ([wx0 - 0.12, wy0], [wx0, wy1]), ([wx1, wy0], [wx1 + 0.12, wy1]),
+        ([wx0 + (wx1 - wx0) / 3.0 - 0.04, wy0], [wx0 + (wx1 - wx0) / 3.0 + 0.04, wy1]),
+        ([wx0 + (wx1 - wx0) / 1.5 - 0.04, wy0], [wx0 + (wx1 - wx0) / 1.5 + 0.04, wy1]),
+    ] {
+        b.block(vec3(a[0], f + a[1], back.at.z - 0.16), vec3(e[0], f + e[1], back.at.z + 0.72), RIB);
+    }
+    for u in [6.95f32, 18.75] {
         back.put(b, [u - 0.07, 2.0, 0.0], [u + 0.07, 2.34, 0.1], Paint::lamp(WARM, 6.0));
         let m = back.at + vec3(u, 2.2, -0.45);
         b.lamps.push(Lamp { pos: m, color: Vec3::from(WARM) * 16.0, facing: Vec3::ZERO, shines_on_all: false });
     }
-    b.block(vec3(-11.4, f - 0.5, back.at.z + 0.06), vec3(11.4, f + HELM_TALL + 0.1, back.at.z + 0.7), Paint { skin: Skin::Plates, ..HULL });
+    for (a, e) in [
+        ([-11.4, -0.5], [wx0, HELM_TALL + 0.1]), ([wx1, -0.5], [11.4, HELM_TALL + 0.1]),
+        ([wx0, -0.5], [wx1, wy0]), ([wx0, wy1], [wx1, HELM_TALL + 0.1]),
+    ] {
+        b.block(vec3(a[0], f + a[1], back.at.z + 0.06), vec3(e[0], f + e[1], back.at.z + 0.7), Paint { skin: Skin::Plates, ..HULL });
+    }
     helm_corner(b, back, wood);
     // Beams that run in from the bars to a ring over the table.
     let top = f + HELM_TALL - 0.14;

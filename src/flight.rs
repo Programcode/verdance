@@ -606,6 +606,7 @@ impl Player {
     #[cfg(test)]
     pub fn moor(&mut self, bodies: &Bodies, port: usize) {
         self.port = port;
+        self.been.push(Place::Ship);
         self.carry = Some(Carry { home: bodies.ship.berth, now: bodies.anchors[port] });
     }
 
@@ -1046,9 +1047,10 @@ impl Player {
         }
     }
 
-    /// Whether to point a place out: never visited, and near enough to be more than a speck.
+    /// Whether to point a place out: never visited, and near enough to be more than a speck. The ship is that until someone
+    /// has been aboard. From then on it is the way home, from every world it does not hang over.
     fn is_new(&self, place: Place) -> bool {
-        !self.been.contains(&place) && (place != Place::Ship || self.body == self.port)
+        self.been.contains(&place) == (place == Place::Ship && self.body != self.port)
     }
 
     fn sight(&self, bodies: &Bodies, place: Place, eye: DVec3) -> Sight {
@@ -1569,7 +1571,7 @@ impl Player {
         self.sights.iter().find(same).copied()
     }
 
-    /// Named places in sight that the player has not been to, while there is no course.
+    /// Named places in sight that are worth pointing out, while there is no course.
     pub fn unvisited(&self) -> impl Iterator<Item = &Sight> {
         let free = matches!(self.mode, Mode::Fly) && self.course.is_none();
         self.sights.iter().filter(move |s| free && self.is_new(s.place) && s.place != Place::Home)

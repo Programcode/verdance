@@ -52,6 +52,11 @@ pub enum Stage {
     Choose,
     ToWheel(usize),
     Steer,
+    /// To the window in the back wall, to see home grow small behind the ship, and to the wheel again.
+    ToStern(usize),
+    Astern,
+    ToBow(usize),
+    Watch,
     /// To the windows on the side of the new world.
     ToSide(usize),
     Arrive,
@@ -62,7 +67,9 @@ pub enum Stage {
 const TO_CAR: [[f64; 2]; 3] = [[45.3, -33.0], [45.3, -50.4], [48.9, -50.6]];
 const TO_TABLE: [[f64; 2]; 3] = [[9.6, -892.0], [5.8, -897.0], [1.6, -902.1]];
 const TO_WHEEL: [[f64; 2]; 3] = [[2.1, -904.6], [1.2, -907.6], [-1.5, -911.0]];
-const TO_SIDE: [[f64; 2]; 2] = [[3.2, -909.4], [8.5, -906.6]];
+const TO_STERN: [[f64; 2]; 3] = [[2.4, -906.0], [4.6, -899.0], [4.4, -891.3]];
+const TO_BOW: [[f64; 2]; 3] = [[4.6, -899.0], [2.4, -906.0], [-1.5, -911.0]];
+const TO_SIDE: [[f64; 2]; 2] = [[5.6, -910.4], [8.4, -906.8]];
 /// Where it goes.
 const BOUND: usize = EMBER;
 
@@ -127,6 +134,14 @@ impl ShipPilot {
             Some(to(level(x, z, floor + 1.55)).lerp(to(next), share).normalize())
         };
         let globe = GLOBES[BOUND].0.as_dvec3();
+        // Over the middle of that world, as it is seen from aboard right now.
+        let limb = || {
+            let world = &bodies.list()[BOUND];
+            let middle = p.ship().now.map_or(world.center(), |now| berth.outside(now.inside(world.center()))) - eye;
+            let high = (world.radius() / middle.length()).min(1.0).asin() * 0.7;
+            let (way, side) = (middle.normalize(), middle.cross(p.top()).normalize());
+            DQuat::from_axis_angle(side, high) * way
+        };
         // The landmark, seen through the window: the place the trip came from.
         let home = berth.inside(berth.coast);
         let gaze = match self.stage {
@@ -157,18 +172,24 @@ impl ShipPilot {
             Ride => Some(to(dvec3(30.0, 30.0, 40.0 + 120.0 * smooth((here.y - 49.0) / 60.0)))),
             Out(_) | Overlook => Some(to(dvec3(6.0, 66.0, 90.0))),
             ToCar(i) => ahead(&TO_CAR, i, dvec3(30.0, 1.7, -50.6)),
-            // Out over the side, then ahead to the helm, and round to the door.
-            Drive if here.y < 46.0 => Some(berth.rotation * dvec3(0.30, 0.90, -0.45).normalize()),
-            Drive if here.z > -520.0 => Some(berth.rotation * dvec3(0.62, -0.12, -0.80).normalize()),
-            Drive if here.z > -850.0 => Some(to(dvec3(12.0, 86.0, -893.0))),
+            // Up the shaft, down at the planet, up at the tower as it comes past and back at it, then to the helm.
+            Drive if here.y < 30.0 => Some(berth.rotation * dvec3(0.60, 0.55, -0.58).normalize()),
+            Drive if here.z > -210.0 => Some(berth.rotation * dvec3(0.66, -0.20, -0.72).normalize()),
+            Drive if here.z > -425.0 => Some(to(dvec3(27.0, 165.0, -432.0))),
+            Drive if here.z > -640.0 => Some(berth.rotation * dvec3(0.80, 0.16, 0.58).normalize()),
+            Drive if here.z > -872.0 => Some(to(dvec3(10.0, 87.0, -905.0))),
             Drive => Some(to(dvec3(4.0, 87.0, -896.0))),
             ToTable(i) => ahead(&TO_TABLE, i, globe),
             Choose => Some(to(globe)),
             ToWheel(i) => ahead(&TO_WHEEL, i, dvec3(0.0, 86.5, -960.0)),
             // At the wheel while the bow swings round, then up to what grows ahead of it.
-            Steer => Some(to(dvec3(5.0, 86.5 + 1.5 * smooth((t - 18.0) / 12.0), -960.0))),
-            ToSide(i) => ahead(&TO_SIDE, i, home),
-            Arrive => Some(to(home)),
+            Steer | Watch => Some(to(dvec3(5.0, 87.5, -960.0))),
+            ToStern(i) => ahead(&TO_STERN, i, dvec3(0.0, 98.0, -430.0)),
+            Astern => Some(to(dvec3(0.0, 104.0, -430.0))),
+            ToBow(i) => ahead(&TO_BOW, i, dvec3(5.0, 87.5, -960.0)),
+            // The other world, as it goes from the bow round to the side. Then its landmark.
+            ToSide(_) => Some(limb()),
+            Arrive => Some(limb().lerp(to(home), smooth((p.sailing_for() - 58.0) / 8.0).max(if p.sailing() { 0.0 } else { 1.0 })).normalize()),
             _ => None,
         };
         let quick = if matches!(self.stage, Fly(_)) { 1.1 } else { 0.8 };
@@ -241,7 +262,12 @@ impl ShipPilot {
             // The button is held until the ship is on its way.
             Choose => (p.sailing(), Controls { act: t > 2.5, ..idle }),
             ToWheel(i) => walk(&TO_WHEEL, i),
-            Steer => (p.sailing_for() > 68.0, idle),
+            // The bow swings round. Then a look back, and to the wheel again before the other world is large.
+            Steer => (p.sailing_for() > 11.0, idle),
+            ToStern(i) => walk(&TO_STERN, i),
+            Astern => (p.sailing_for() > 28.0, idle),
+            ToBow(i) => walk(&TO_BOW, i),
+            Watch => (p.sailing_for() > 50.0, idle),
             ToSide(i) => walk(&TO_SIDE, i),
             Arrive => (!p.sailing() && t > 16.0, idle),
             Done => (false, idle),
@@ -273,7 +299,13 @@ impl ShipPilot {
                 Choose => ToWheel(0),
                 ToWheel(i) if i + 1 < TO_WHEEL.len() => ToWheel(i + 1),
                 ToWheel(_) => Steer,
-                Steer => ToSide(0),
+                Steer => ToStern(0),
+                ToStern(i) if i + 1 < TO_STERN.len() => ToStern(i + 1),
+                ToStern(_) => Astern,
+                Astern => ToBow(0),
+                ToBow(i) if i + 1 < TO_BOW.len() => ToBow(i + 1),
+                ToBow(_) => Watch,
+                Watch => ToSide(0),
                 ToSide(i) if i + 1 < TO_SIDE.len() => ToSide(i + 1),
                 ToSide(_) => Arrive,
                 Overlook | Arrive | Done => Done,
@@ -376,9 +408,9 @@ impl Script for ShipTrip {
             "car" => first(&|m| m.stage == Stage::Drive && place(m).z < -300.0),
             "helm" => first(&|m| m.stage == Stage::ToTable(1)),
             "globes" => first(&|m| m.stage == Stage::Choose).map(|t| t + 2.4),
-            "castoff" => sailing(14.0),
-            "halfway" => sailing(voyage::MIDDLE),
-            "arriving" => sailing(65.0),
+            "castoff" => sailing(9.0),
+            "halfway" => sailing(voyage::MIDDLE - 2.0),
+            "arriving" => sailing(49.0),
             "arrived" => first(&|m| m.stage == Stage::Arrive).map(|t| t + 14.0),
             "window" => first(&|m| m.stage == Stage::Stand).map(|t| t + 6.0),
             _ => None,
@@ -415,7 +447,7 @@ impl Script for ShipTrip {
             Stage::Ride | Stage::Out(_) | Stage::Overlook => "up the cable",
             Stage::Drive => "along the bridge",
             Stage::ToTable(_) | Stage::Choose | Stage::ToWheel(_) => "at the helm",
-            Stage::Steer | Stage::ToSide(_) | Stage::Arrive => "under way",
+            Stage::Steer | Stage::ToStern(_) | Stage::Astern | Stage::ToBow(_) | Stage::Watch | Stage::ToSide(_) | Stage::Arrive => "under way",
             _ => "on board",
         }
     }

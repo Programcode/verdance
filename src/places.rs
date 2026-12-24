@@ -226,6 +226,29 @@ mod tests {
         assert_ne!(p.aimed_at(), Some(Place::Ship));
     }
 
+    /// Taken to the moon, it is pointed out from the planet as the way back, and no longer once the player is there.
+    #[test]
+    fn the_ship_calls_from_afar() {
+        let bodies = test_bodies();
+        let calls = |mut p: Player, ship: Option<usize>| {
+            if let Some(port) = ship {
+                p.moor(bodies, port);
+            }
+            let at = p.ship().now.map_or(bodies.ship.berth.position, |now| now.position);
+            look_at(&mut p, at);
+            p.sees(Place::Ship).then(|| p.unvisited().any(|s| s.place == Place::Ship))
+        };
+        let toward = |from: usize, port: usize| {
+            let (center, ship) = (bodies.list()[from].center(), bodies.anchors[port].position);
+            let up = (ship - center).normalize();
+            Player::flying(bodies, center + up * (bodies.list()[from].radius() + 90_000.0), up)
+        };
+        assert_eq!(calls(toward(PLANET, MOON), Some(MOON)), Some(true));
+        assert_eq!(calls(toward(EMBER, MOON), Some(MOON)), Some(true));
+        assert_eq!(calls(toward(MOON, MOON), Some(MOON)), Some(false), "it hangs right there");
+        assert_eq!(calls(toward(PLANET, PLANET), None), Some(true), "never been aboard");
+    }
+
     /// From in front of the bay to the burning world and the horn, and from behind the ship to the moon, without touching
     /// the ship.
     #[test]
