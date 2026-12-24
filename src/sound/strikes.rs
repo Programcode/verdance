@@ -206,7 +206,7 @@ impl Craft {
             self.wait = rng.between(2.5, 4.0);
         }
         self.landings = Some(s.landings);
-        if self.doors.is_some_and(|n| n != s.doors) {
+        if self.doors.is_some_and(|n| n % 2 != s.doors % 2) {
             self.door = 0.0;
             self.opening = s.doors % 2 == 1;
             self.latched = false;
@@ -393,7 +393,7 @@ impl Drops {
         if s.rain < 0.002 {
             return;
         }
-        let rain = s.rain * (1.0 + 0.25 * beat);
+        let rain = s.rain * s.air * (1.0 + 0.25 * beat);
         // Big leaves drum, open ground patters.
         let leaf = [Tuning::new(mix(3_600.0, 1_700.0, s.trees), 0.9, rate), Tuning::new(mix(6_800.0, 4_400.0, s.trees), 0.8, rate)];
         let hull = [Tuning::new(255.0, 5.0, rate), Tuning::new(470.0, 6.0, rate), Tuning::new(815.0, 7.0, rate)];

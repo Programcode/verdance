@@ -225,7 +225,10 @@ impl Ear {
         toward(&mut s.bare, bare, slow);
         for (ear, side) in [-1.0, 1.0].into_iter().enumerate() {
             let gust = gust(place + right * side * 18.0, here.view.time) * gale * (1.0 + 0.5 * bare);
-            toward(&mut s.gusts[ear], gust * (body == PLANET) as u32 as f64, ease(dt, 0.15));
+            // High up it never quite rests. Everywhere it comes quicker than it goes.
+            let gust = gust.max(0.12 + 0.20 * bare) * (body == PLANET) as u32 as f64;
+            let rises = gust > s.gusts[ear] as f64;
+            toward(&mut s.gusts[ear], gust, ease(dt, if rises { 0.35 } else { 1.5 }));
         }
         toward(&mut s.rain, storm[1] as f64, ease(dt, 0.8));
 

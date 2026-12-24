@@ -145,7 +145,7 @@ impl Caller {
                     let hz = 520.0 * mix(1.0, 0.93, i as f32 / count as f32);
                     say(n, rng.between(0.19, 0.25), [hz * 0.93, hz * 1.04, hz * 0.94], if i == 0 { 0.6 } else { 1.0 }, rng.between(0.32, 0.38));
                 }
-                (12.0, 44.0)
+                (18.0, 60.0)
             }
             Kind::Chipper => {
                 for _ in 0..2 + (rng.unit() * 4.0) as usize {
@@ -220,7 +220,7 @@ impl Caller {
         let (own, [second, third], tremble, reach) = match self.kind {
             Kind::Whistler => (0.11, [0.03, 0.01], 0.45, 60.0),
             Kind::Runner => (0.075, [0.06, 0.02], 0.0, 40.0),
-            Kind::Cooer => (0.12, [0.16, 0.05], 0.0, 50.0),
+            Kind::Cooer => (0.085, [0.16, 0.05], 0.0, 50.0),
             Kind::Chipper => (0.036, [0.02, 0.0], 0.0, 25.0),
             Kind::Fluter => (0.088, [0.09, 0.03], 0.12, 40.0),
             Kind::Popper => (0.05, [0.12, 0.0], 0.0, 25.0),

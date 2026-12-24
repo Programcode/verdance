@@ -62,7 +62,9 @@ fn places_change_without_a_click() {
 fn space_is_silent() {
     let there = State { out: 1.0, air: 0.0, rush: 0.0, engine: 0.0, room: 0.0, fire: 0.0, ride: 0.0, thrust: 0.0, heat: 0.0, above: 1.7, ..din() };
     let suit = loudness(&play(&mut Mixer::new(RATE as f32), &State { on: 1.0, out: 1.0, ..Default::default() }, 6.0));
-    let loud = loudness(&play(&mut Mixer::new(RATE as f32), &there, 6.0));
+    let mut mixer = Mixer::new(RATE as f32);
+    play(&mut mixer, &there, 1.0);
+    let loud = loudness(&play(&mut mixer, &State { thunders: 1, ..there }, 6.0));
     println!("the suit alone {suit:.1} dB, with a storm behind it {loud:.1} dB");
     assert!(suit < -45.0 && loud < suit + 1.0);
 }

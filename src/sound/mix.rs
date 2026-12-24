@@ -288,6 +288,11 @@ impl Mixer {
         self.travel(&s, &mut inside);
         self.drops.next(&s, gust, &mut self.rng, rate, &mut outside, &mut inside);
         self.thunder.next(&s, &mut self.rng, rate, &mut outside, &mut woods);
+        // Nothing out there is heard without air.
+        let carried = smooth(0.0, 0.3, s.air);
+        for x in [&mut outside.left, &mut outside.right, &mut woods.left, &mut woods.right].into_iter().flatten() {
+            *x *= carried;
+        }
         let mut steps = Ears::default();
         let mut bones = Ears::default();
         self.feet.next(&s, &mut self.rng, rate, &mut steps, &mut bones);
@@ -355,7 +360,7 @@ impl Mixer {
             let tunings = [Tuning::new(mix(620.0, 980.0, gust.min(1.0)), 0.5, self.rate), Tuning::new(mix(2_500.0, 3_900.0, gust.min(1.0)), 0.55, self.rate)];
             let past = 0.60 * gust.powf(1.7) * s.air * high * mix(1.0, 0.22, s.trees) * flutter;
             let deep = Tuning::new(70.0 + 130.0 * gust.min(1.5), 0.6, self.rate);
-            let howl = 0.34 * smooth(0.25, 0.9, gust) * s.bare * s.air.max(0.3 * s.bare) * high;
+            let howl = 0.34 * smooth(0.25, 0.9, gust) * s.bare * s.air.sqrt() * high;
             let pipes: [Tuning; 3] = std::array::from_fn(|i| Tuning::new([270.0, 431.0, 688.0][i] * (0.32 * bends[i] + 0.25 * (gust - 0.4)).exp(), [7.0, 9.0, 10.0][i], self.rate));
             let out = if ear == 0 { &mut out.left } else { &mut out.right };
             let mut white = [0.0; BLOCK];
@@ -383,8 +388,8 @@ impl Mixer {
         for ear in 0..2 {
             let side = if ear == 0 { 1.0 } else { -1.0 };
             let buffet = 1.0 + 0.16 * shakes[0] + s.rough * (0.40 * shakes[1] + 0.22 * shakes[2] * side);
-            let deep = 1.55 * r.min(0.90).powf(3.6) * buffet.max(0.1);
-            let levels = [2.1 * deep, 0.62 * r.min(0.90).powf(3.0) * (1.0 + 0.1 * shakes[1] * s.rough), 0.060 * r.powf(1.25) * (1.0 - 0.35 * r)];
+            let deep = 1.25 * r.min(0.90).powf(3.6) * buffet.max(0.1);
+            let levels = [2.1 * deep, 0.50 * r.min(0.90).powf(3.0) * (1.0 + 0.1 * shakes[1] * s.rough), 0.060 * r.powf(1.25) * (1.0 - 0.35 * r)];
             let low = Tuning::new(48.0 + 95.0 * r, 0.7, self.rate);
             let body = Tuning::new((165.0f32.ln() + 0.95 * r + 0.07 * shakes[0]).exp(), 0.55, self.rate);
             let hiss = [Tuning::new(900.0 + 500.0 * r, 0.6, self.rate), Tuning::new(1_900.0 + 1_300.0 * r, 0.6, self.rate)];
@@ -473,7 +478,7 @@ impl Mixer {
             out.left[i] += x * g;
             out.right[i] += x * g;
         });
-        let vent = 0.019 * cabin + 0.010 * suit + ship * (0.030 + 0.03 * s.hall + 0.10 * s.thrust) * (1.0 + 0.2 * drift[0]);
+        let vent = 0.019 * cabin + 0.010 * suit + ship * (0.030 + 0.03 * s.hall + 0.17 * s.thrust) * (1.0 + 0.2 * drift[0]);
         let tuning = [Tuning::new(mix(340.0, 190.0, ship) * (1.0 + 0.08 * drift[1]), 0.6, self.rate), Tuning::new(mix(900.0, 620.0, s.hall * ship), 0.6, self.rate)];
         for ear in 0..2 {
             let out = if ear == 0 { &mut out.left } else { &mut out.right };
@@ -587,7 +592,7 @@ impl Mixer {
         let dt = BLOCK as f32 / self.rate;
         let rng = &mut self.rng;
         let swell = [self.fire_swell[0].on(dt * 0.23, rng), self.fire_swell[1].on(dt * 1.7, rng)];
-        let loud = s.fire * 1.5 * (0.55 + 0.45 * swell[0]).max(0.05) * (1.0 + 0.3 * swell[1]);
+        let loud = s.fire * 1.5 * (0.68 + 0.32 * swell[0]).max(0.05) * (1.0 + 0.3 * swell[1]);
         let tuning = Tuning::new(44.0 + 16.0 * swell[0], 0.8, self.rate);
         for ear in 0..2 {
             let out = if ear == 0 { &mut out.left } else { &mut out.right };
@@ -604,7 +609,7 @@ impl Mixer {
         let tuning = Tuning::new(180.0 + 22.0 * speed, 0.7, self.rate);
         let phase = &mut self.lift_phase;
         let (filters, rng) = (&mut self.lift, &mut self.rng);
-        self.lift_loud.over(smooth(0.0, 5.0, speed) * 0.06 + 0.0012 * speed, |i, g| {
+        self.lift_loud.over(smooth(0.0, 5.0, speed) * 0.036 + 0.0008 * speed, |i, g| {
             *phase = (*phase + step) % 1.0;
             let p = *phase * TAU;
             let x = p.sin() + 0.45 * (2.0 * p).sin() + 0.16 * (3.0 * p).sin() + 0.05 * (6.0 * p).sin();
