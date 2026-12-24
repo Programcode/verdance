@@ -1032,6 +1032,16 @@ impl Placement {
                 // Crests carry no giants, and forests end somewhere. Good enough by the cell.
                 let treeless = on_sharp_crest(planet, mid, ground.height) as u32 as f32;
                 let sparse = 1.0 - smooth(0.35, 0.75, ground.forest) * smooth(0.12, 0.05, climb);
+                // Rain runs off the tops of dry country and gathers at the foot of walls and in gorges: metres that the
+                // corners of this cell lie below the land around.
+                let low = if ground.dry > 0.0 {
+                    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| {
+                        let corner = cube_dir(id.face, l.cell, (id.x + x) as f64, (id.y + y) as f64);
+                        (planet.height(corner, 900.0) - planet.height(corner, 40.0)) as f32
+                    })
+                } else {
+                    [0.0; 4]
+                };
                 let block = steps.min(8);
                 for by in (0..steps).step_by(block as usize) {
                     for bx in (0..steps).step_by(block as usize) {
@@ -1039,7 +1049,7 @@ impl Placement {
                             for x in bx..bx + block {
                                 let at = (lo.0 + x, lo.1 + y);
                                 // Few plants of the forest last here. Some places have neither kind.
-                                if ground.dry > 0.0 && let Some(own) = self.arid(planet, layer, ground.dry, id.face, at, origin, wet) {
+                                if ground.dry > 0.0 && let Some(own) = self.arid(planet, layer, ground.dry, low_at(low, x, y, steps), id.face, at, origin, wet) {
                                     plants.extend(own);
                                     continue;
                                 }
@@ -1281,7 +1291,7 @@ impl Placement {
     /// What stands in a square of dry country, or `None` where the forest's own rules hold: along rivers, and here and
     /// there where the forest thins out. Everything keeps to clumps with open ground between.
     #[allow(clippy::too_many_arguments)]
-    fn arid(&self, planet: &Planet, layer: usize, dry: f32, face: u8, at: (u32, u32), origin: DVec3, wet: bool) -> Option<Option<Instance>> {
+    fn arid(&self, planet: &Planet, layer: usize, dry: f32, low: f32, face: u8, at: (u32, u32), origin: DVec3, wet: bool) -> Option<Option<Instance>> {
         let level = LAYERS[layer].lattice;
         let mut rng = Rng::at(500 + layer as u64, face, level, at.0, at.1);
         if rng.unit() >= smooth(0.0, 0.25, dry) {
@@ -1295,7 +1305,7 @@ impl Placement {
         let tufts = within(9.0, 503, 0.46) * within(70.0, 504, 0.40);
         let fat = within(24.0, 505, 0.56);
         // Deserts have less of everything that grows.
-        let lush = 1.0 - 0.5 * smooth(0.6, 1.0, dry);
+        let lush = (1.0 - 0.5 * smooth(0.6, 1.0, dry)) * (0.2 + 0.8 * smooth(-14.0, -1.0, low) + 1.1 * smooth(3.0, 24.0, low));
         // Kind, chance, and smallest and largest scale.
         let mut some = [(Kind::Stone, 0.0, 0.0, 0.0); 4];
         match layer {
@@ -1622,6 +1632,13 @@ fn on_sharp_crest(planet: &Planet, dir: DVec3, height: f64) -> bool {
         })
         .sum();
     height - around / 6.0 > PROUD
+}
+
+/// Between the corners of a cell, for one of its `steps` x `steps` squares.
+fn low_at(corners: [f32; 4], x: u32, y: u32, steps: u32) -> f32 {
+    let (u, v) = ((x as f32 + 0.5) / steps as f32, (y as f32 + 0.5) / steps as f32);
+    let [a, b, c, d] = corners;
+    (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
 }
 
 /// Level direction in which the ground falls away.
