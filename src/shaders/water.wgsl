@@ -31,7 +31,7 @@ fn vs(v: Vertex, tile: Tile) -> Out {
         let dist = length(pos);
         let sea = surf(out.depth, out.place);
         // Further out it is only shaded, and ashore it keeps clear of the ground by more than a rounding error.
-        let lift = select(sea.level * (1.0 - smoothstep(900.0, 1800.0, dist)), sea.level + 0.0004 * dist * step(0.0, sea.inside), out.depth < 0.0);
+        let lift = select(sea.level * (1.0 - smoothstep(900.0, 1800.0, dist)), sea.level + 0.0004 * dist * step(-4.0, sea.inside), out.depth < 0.0);
         pos += up_at(pos) * lift;
     }
     out.clip = frame.view_proj * vec4f(pos, 1.0);
@@ -135,19 +135,21 @@ fn mirror(pos: vec3f, dir: vec3f, noise: f32) -> Mirror {
 }
 
 // White water, and light coming through the back of a wave.
-fn whiten(color: vec3f, in: Out, shore: Surf, fall: vec2f, thick: f32, dx: vec2f, dy: vec2f, sunlight: vec3f, sky: vec3f, v: vec3f, down: f32) -> vec3f {
+fn whiten(color: vec3f, in: Out, shore: Surf, fall: vec2f, thick: f32, dx: vec2f, dy: vec2f, sunlight: vec3f, sky: vec3f, v: vec3f, n: vec3f) -> vec3f {
     let e = shore.since;
     let seaward = fall / max(length(fall), 1e-5);
     // Foam rides on its wave.
     let at = in.place + seaward * e * surf_pace(shore.off) * 0.8;
-    let k = vec2f(1.0 / 3.1, 1.0 / 11.0);
+    let k = vec3f(1.0 / 3.1, 1.0 / 11.0, 1.0 / 0.83);
+    let bubbles = textureSampleGrad(ground_color, ripple_sampler, at.yx * k.z, SNOW, dx.yx * k.z, dy.yx * k.z).a;
     let fine = textureSampleGrad(ground_color, ripple_sampler, at * k.x, SNOW, dx * k.x, dy * k.x).a;
     let wide = textureSampleGrad(ground_color, ripple_sampler, (at.yx + 5.0) * k.y, SNOW, dx.yx * k.y, dy.yx * k.y).a;
-    let lace = fine * 0.55 + wide * 0.45;
+    let lace = fine * 0.42 + wide * 0.36 + bubbles * 0.22;
     // Solid on the face, torn into streaks behind it.
-    let face = smoothstep(-0.55, -0.15, e) * (1.0 - smoothstep(0.25, 1.3, e));
+    // Foam tumbles down from the crest and leaves the foot of the wave dark.
+    let face = smoothstep(-0.42 + 0.30 * lace, -0.10 + 0.10 * lace, e) * (1.0 - smoothstep(0.10, 1.1, e));
     let trail = select(0.0, exp(-e * 0.55), e > 0.0) + 0.16;
-    var foam = shore.broken * max(face * smoothstep(0.30, 0.44, lace + 0.12 * face), smoothstep(0.66 - 0.36 * trail, 0.84 - 0.36 * trail, lace) * 0.85);
+    var foam = shore.broken * max(face * smoothstep(0.24, 0.42, lace + 0.10 * face), smoothstep(0.66 - 0.36 * trail, 0.84 - 0.36 * trail, lace) * 0.85);
     // The tongue of water on the sand carries its foam at the tip and leaves the rest in a net.
     let tip = 1.0 - smoothstep(0.15, 0.9 + 1.6 * wide, shore.inside);
     let net = smoothstep(0.50, 0.66, lace) * (1.0 - smoothstep(3.0, 14.0, shore.inside)) * 0.7;
@@ -159,7 +161,10 @@ fn whiten(color: vec3f, in: Out, shore: Surf, fall: vec2f, thick: f32, dx: vec2f
     // Thin crests glow when the sun stands behind them.
     let through = pow(saturate(dot(-v, frame.sun_dir) * 0.6 + 0.4), 3.0) * smoothstep(0.25, 0.7, shore.tall) * smoothstep(-0.9, -0.1, e) * (1.0 - smoothstep(0.1, 1.2, e));
     let glow = vec3f(0.05, 0.20, 0.15) * sunlight * through * 0.35;
-    return mix(color + glow, vec3f(0.86, 0.88, 0.88) / PI * (sunlight * (down * 0.8 + 0.22) + sky), saturate(foam));
+    // A heap of bubbles: bright where it stands up, and see-through where it thins.
+    let heap = 0.42 + 0.75 * smoothstep(0.30, 0.68, bubbles * 0.6 + fine * 0.4);
+    let lit = sunlight * (saturate(dot(n, frame.sun_dir)) * 0.85 + 0.14) + sky;
+    return mix(color + glow, vec3f(0.86, 0.89, 0.90) * heap / PI * lit, saturate(foam) * mix(0.72, 1.0, smoothstep(0.35, 0.6, lace)));
 }
 
 @fragment
@@ -274,7 +279,7 @@ fn fs(in: Out) -> @location(0) vec4f {
 
     var color = mix(body, reflected, fresnel) + sun;
     if surfing && shore.off < 420.0 {
-        color = whiten(color, in, shore, fall, thick, dx, dy, sunlight, sky, v, down);
+        color = whiten(color, in, shore, fall, thick, dx, dy, sunlight, sky, v, n);
     }
     // Leaves drift on still water, thickest by the bank.
     let near = 1.0 - smoothstep(60.0, 160.0, dist);

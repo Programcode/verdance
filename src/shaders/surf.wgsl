@@ -50,7 +50,7 @@ fn surf_bend(p: vec2f) -> f32 {
 fn surf_size(wave: f32, p: vec2f) -> f32 {
     let q = p * (6.2831853 / 4096.0);
     let own = hash12(vec2f(wave + 7.0, 3.0));
-    return (0.50 + 0.50 * own) * (0.82 + 0.18 * sin(dot(q, vec2f(-23.0, 14.0)) + wave * 1.9) + 0.10 * sin(dot(q, vec2f(83.0, 51.0)) + wave * 4.1));
+    return (0.55 + 0.45 * own) * (0.76 + 0.24 * sin(dot(q, vec2f(-23.0, 14.0)) + wave * 1.9) + 0.13 * sin(dot(q, vec2f(83.0, 51.0)) + wave * 4.1));
 }
 
 // How far up the sand a wave stands `age` seconds after it broke on the edge, metres.
@@ -69,15 +69,16 @@ fn surf(depth: f32, p: vec2f) -> Surf {
     let size = surf_size(wave, p);
     let near = 1.0 - smoothstep(30.0, 125.0, off);
     // It rises as the ground comes up, breaks, and rolls in ever lower.
-    let swell = 0.34 + 0.62 * (1.0 - smoothstep(95.0, 260.0, off));
-    let tall = size * min(swell, 0.20 + 0.0085 * max(off, 0.0)) * (1.0 - 0.8 * smoothstep(500.0, 1500.0, off)) * smoothstep(-1.0, 9.0, off);
+    let swell = 0.45 + 1.15 * (1.0 - smoothstep(80.0, 260.0, off));
+    let tall = size * min(swell, 0.26 + 0.0165 * max(off, 0.0)) * (1.0 - 0.8 * smoothstep(500.0, 1500.0, off)) * smoothstep(-1.0, 9.0, off);
     let front = mix(2.7, 0.42, near);
     let back = mix(3.4, 4.4, near);
     let shape = select(pow(1.0 - min(e / back, 1.0), 1.7), smoothstep(-front, 0.0, e), e < 0.0);
     out.since = e;
     out.off = off;
     out.tall = tall;
-    out.broken = (1.0 - smoothstep(85.0, 135.0, off + 50.0 * (0.7 - size))) * smoothstep(-4.0, 6.0, off);
+    // High parts break first, far out, and the wave peels from there to both sides.
+    out.broken = (1.0 - smoothstep(-22.0, 14.0, off - 150.0 * (size - 0.22))) * smoothstep(-4.0, 6.0, off);
     // The last wave to break on the edge, on its way up the sand or back down.
     let last = (frame.time + bend) / SURF_BEAT;
     let age = fract(last) * SURF_BEAT;
@@ -88,8 +89,8 @@ fn surf(depth: f32, p: vec2f) -> Surf {
     if depth > 0.0 {
         out.level = tall * (shape - 0.28) + out.film * exp(-off / 4.0);
     } else {
-        // Under the sand where there is no water.
-        out.level = select(-0.07, out.film, out.inside > 0.0) - depth;
+        // Just clear of the sand a little beyond its edge, so that the edge is not cut by the mesh. Below it elsewhere.
+        out.level = select(-0.07, max(out.film, 0.012), out.inside > -4.0) - depth;
     }
     return out;
 }
