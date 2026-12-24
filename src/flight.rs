@@ -22,6 +22,8 @@ const COCKPIT: f64 = 2.6;
 const SKIDS: f64 = 1.9;
 /// Steepest ground the lander rests on, as rise over run. It leans with it.
 const LANDABLE: f64 = 0.6;
+/// How far the engines stand out from the middle, with room to spare, and how high they are.
+const PODS: (f64, f64) = (3.4, 1.2);
 /// Steepest ground anyone walks up, as rise over run.
 const STEEP: f64 = 1.5;
 /// The same where everyone is light.
@@ -927,7 +929,7 @@ impl Player {
         let slope = (1.0 - normal.dot(up).powi(2)).max(0.0).sqrt() / normal.dot(up);
         self.blocked = if ground.depth(up) > 0.3 {
             Some(Hint::Water)
-        } else if slope > LANDABLE {
+        } else if slope > LANDABLE || beside_wall(ground, up) {
             Some(Hint::TooSteep)
         } else {
             None
@@ -962,7 +964,7 @@ impl Player {
         let good = |dir: &DVec3| {
             let level = |reach| ground_normal(ground, *dir, reach).dot(*dir) > 0.93;
             let stands = *dir * (ground.radius() + ground.height(*dir));
-            ground.depth(*dir) < 0.3 && level(SKIDS) && level(4.0) && ground.keep_off(stands).distance(stands) < 0.01
+            ground.depth(*dir) < 0.3 && level(SKIDS) && level(4.0) && !beside_wall(ground, *dir) && ground.keep_off(stands).distance(stands) < 0.01
         };
         let spots = (0..312).map(|i| {
             let turn = i as f64 * 2.399_963;
@@ -2006,6 +2008,20 @@ fn ground_normal(ground: &Ground, dir: DVec3, reach: f64) -> DVec3 {
     (dir - a * slope(a) - b * slope(b)).normalize()
 }
 
+/// Whether rock rises next to a lander standing here, where its engines would touch it.
+fn beside_wall(ground: &Ground, dir: DVec3) -> bool {
+    let (a, b) = (dir.any_orthonormal_vector(), dir.cross(dir.any_orthonormal_vector()));
+    let normal = ground_normal(ground, dir, SKIDS);
+    let base = ground.height(dir);
+    (0..8).any(|k| {
+        let turn = k as f64 * std::f64::consts::TAU / 8.0;
+        let way = a * turn.cos() + b * turn.sin();
+        // Against the slope it stands on.
+        let level = base - way.dot(normal) / dir.dot(normal) * PODS.0;
+        ground.height(ground.over(dir, way, PODS.0)) - level > PODS.1
+    })
+}
+
 /// Average ground under the four skids.
 fn seat(ground: &Ground, dir: DVec3, heading: DVec3) -> f64 {
     let ahead = tangent(heading, dir);
@@ -2397,6 +2413,7 @@ mod tests {
                     assert!(stuck < 4.0 && time < 180.0, "{name}: hangs over spot {i} after {time:.0} s, {:?}", p.blocked);
                 }
                 let up = p.lander.position.normalize();
+                assert!(!beside_wall(g, up), "{name}: against a wall at spot {i}");
                 p.step(&world, &Controls { act: true, ..Default::default() }, DT);
                 for _ in 0..60 {
                     p.step(&world, &Controls::default(), DT);
