@@ -51,29 +51,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
     let rough = clamp(mix(in.paint.a, 0.9, max(mud, worn * 0.5)), 0.05, 1.0);
     let metal = in.finish.x * (1.0 - mud);
 
-    let l = frame.sun_dir;
-    let h = normalize(l + v);
-    let nl = saturate(dot(n, l));
-    let nv = saturate(dot(n, v)) + 1e-3;
-    let nh = saturate(dot(n, h));
-    let a2 = pow(rough, 4.0);
-    let d = a2 / (3.14159 * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0));
-    let k = rough * rough * 0.5;
-    let vis = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
-    let f0 = mix(vec3f(0.04), color, metal);
-    let fresnel = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(h, v)), 5.0);
-    let sun = frame.sun_illuminance * sun_transmittance(in.pos) * shadow_at(in.pos, n) * cloud_shadow(in.pos);
-    let direct = sun * nl * (color * (1.0 - metal) / 3.14159 + fresnel * d * vis);
-
-    let mirror = reflect(-v, n);
-    let rim = f0 + (max(vec3f(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
     // Undersides sit in their own shade.
     let open = 0.45 + 0.55 * saturate(dot(n, up) * 0.5 + 0.5 + in.own.y * 0.12);
-    let around = open * (color * (1.0 - metal) * sky_irradiance(in.pos, n) + rim * sky_irradiance(in.pos, mirror)) / 3.14159;
-    // Glass and clean paint mirror the sky itself.
-    let above = smoothstep(-0.05, 0.1, dot(mirror, up));
-    let shine = rim * (sky_radiance(mirror) - sky_irradiance(in.pos, mirror) / 3.14159) * above * (1.0 - smoothstep(0.05, 0.35, rough));
-    let total = direct + around + shine + in.paint.rgb * in.finish.z;
-    let luma = vec3f(0.3, 0.6, 0.1);
-    return vec4f(total, dot(around, luma) / max(dot(total, luma), 1e-6));
+    return solid_light(in.pos, n, v, color, rough, metal, in.paint.rgb * in.finish.z, open, 1.0, vec3f(0.0));
 }

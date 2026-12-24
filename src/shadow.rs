@@ -41,6 +41,8 @@ pub struct Cascade {
     pub sun: DVec3,
     /// Eye-relative position to clip space, for culling on the CPU.
     pub view_proj: Mat4,
+    /// This is the map that looks down on the canopy. It is seldom drawn, so leave out what moves.
+    pub canopy: bool,
 }
 
 impl Cascade {
@@ -52,7 +54,7 @@ impl Cascade {
     }
 }
 
-/// A small light: a luminous plant or animal.
+/// A small light: a luminous plant, animal or prop.
 #[derive(Clone, Copy, Debug)]
 pub struct Glow {
     pub pos: DVec3,
@@ -78,6 +80,8 @@ struct Placement {
 
 struct Level {
     at: Placement,
+    /// What `props_in` said when this was drawn.
+    props: u64,
     target: wgpu::TextureView,
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -111,6 +115,8 @@ pub struct Shadow {
     zenith: Level,
     /// Every luminous thing nearby, set before `update`. The strongest at the eye are used.
     pub glows: Vec<Glow>,
+    /// Middle and radius of every prop, set before `update`. A map is drawn again after one has moved.
+    pub props: Vec<(DVec3, f64)>,
     resolution: u32,
     taps: u32,
     turn: usize,
@@ -125,6 +131,8 @@ pub struct Shadow {
 
 /// `shadow_at`, `shadow_fast` and `cloud_shadow`, for shaders that bind `Shadow::bind_group` as group 1.
 pub const WGSL: &str = concat!(include_str!("shaders/shadow.wgsl"), "\n", include_str!("shaders/clouds_shadow_map.wgsl"));
+/// `solid_light`, for the lander and props. Goes after `WGSL`.
+pub const SOLID_WGSL: &str = include_str!("shaders/solid.wgsl");
 /// Prepend to a caster's vertex shader.
 pub const CASTER_WGSL: &str = "struct Caster { view_proj: mat4x4f };\n@group(1) @binding(0) var<uniform> caster: Caster;\n";
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -208,6 +216,7 @@ impl Shadow {
                         ahead: 1.0,
                         behind: 1.0,
                     },
+                    props: 0,
                     target: texture.create_view(&wgpu::TextureViewDescriptor {
                         dimension: Some(wgpu::TextureViewDimension::D2),
                         base_array_layer: i as u32,
@@ -243,7 +252,7 @@ impl Shadow {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&point) },
             ], &clouds.entries()[..]].concat(),
         });
-        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), resolution, taps, turn: 0, sun: DVec3::ZERO, up: DVec3::ZERO, redraw_all: false }
+        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), props: Vec::new(), resolution, taps, turn: 0, sun: DVec3::ZERO, up: DVec3::ZERO, redraw_all: false }
     }
 
     /// Place the maps for this frame. Returns the ones that need drawing: the finest
@@ -280,6 +289,7 @@ impl Shadow {
             let level = &mut self.levels[slot];
             let drift = (level.at.center - wanted).length() / radius;
             let turned = level.at.axes.z_axis.dot(sun) < 1.0 - 1e-9;
+            let moved = level.props != props_in(&self.props, &level.at, texel);
             // Leaves near the eye sway in the wind. From the air nothing seems to move, so a map lasts
             // until the eye has left its middle, or a while, because trees still arrive. No two of
             // these fall on the same frame.
@@ -291,7 +301,7 @@ impl Shadow {
                     (0, 0) => true,
                     (_, 1) if step < 2 => turn % 2 == 0,
                     (0 | 1, _) => turn == step * 6 || (drift > 0.08 && turn % 6 == step * 3),
-                    _ => (turned || drift > 0.04) && turn % 6 == [1, 5][step % 2] && turn / 6 == (step / 2) % 2,
+                    _ => (turned || moved || drift > 0.04) && turn % 6 == [1, 5][step % 2] && turn / 6 == (step / 2) % 2,
                 };
             if due {
                 // Snap to whole texels so edges hold still while the camera moves.
@@ -306,6 +316,7 @@ impl Shadow {
                     ahead: (radius * 3.0).max(400.0),
                     behind: radius * 1.6,
                 };
+                level.props = props_in(&self.props, &level.at, texel);
             }
             let to_clip = level.at.to_clip(view.eye);
             if due {
@@ -317,6 +328,7 @@ impl Shadow {
                     texel,
                     sun,
                     view_proj: to_clip,
+                    canopy: false,
                 });
             }
         }
@@ -343,6 +355,7 @@ impl Shadow {
                 texel: 2.0 * ZENITH_RADIUS / self.resolution as f64,
                 sun: up,
                 view_proj,
+                canopy: true,
             });
         } else if !canopy {
             z.at.rung = -1;
@@ -414,6 +427,17 @@ impl Shadow {
         pass.set_bind_group(1, &level.bind_group, &[]);
         pass
     }
+}
+
+/// A number that changes when a prop big enough to show in a map moves by a texel, comes or goes. 0 without props.
+fn props_in(props: &[(DVec3, f64)], at: &Placement, texel: f64) -> u64 {
+    let seen = props.iter().filter(|(middle, radius)| *radius > texel && middle.distance(at.center) < at.radius * 3.0);
+    // Added up, so their order doesn't matter.
+    seen.fold(0, |sum, (middle, _)| {
+        let cell = (*middle / texel).round().as_i64vec3();
+        let mix = |h: u64, v: i64| (h ^ v as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(29);
+        sum.wrapping_add(mix(mix(mix(1, cell.x), cell.y), cell.z))
+    })
 }
 
 impl Placement {

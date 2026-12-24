@@ -35,8 +35,8 @@ The GPU never sees world coordinates. Every object is uploaded as f32 relative t
 
 `renderer::Renderer` owns the passes and calls them in this order:
 
-1. `shadow`: sun cascades, drawn by terrain and forest
-2. opaque HDR (`Rgba16Float` + depth): terrain, forest. Alpha is the ambient share of a pixel's light
+1. `shadow`: sun cascades, drawn by terrain, forest, lander and props
+2. opaque HDR (`Rgba16Float` + depth): terrain, forest, lander, props. Alpha is the ambient share of a pixel's light
 3. `light.draw_occlusion`: darkens the ambient share in crevices
 4. `water`
 5. `sky`: atmosphere and haze over the opaque image, using depth
@@ -53,6 +53,10 @@ Shadow maps are squares of fixed world size around the eye: 14 m, 70 m, 350 m an
 Every frame is drawn with a subpixel shift, already part of `view_proj`, and gathered in `post`. The scene may be drawn smaller than the output (`src/quality.rs`, `VERDANCE_QUALITY=laptop|high`). `Renderer::render_still` averages several frames of one instant for clean pictures.
 
 All light uses one scale: linear HDR where the sun at the top of the atmosphere has illuminance `SUN_ILLUMINANCE = 20.0` and exposure is applied only in `post`. Atmosphere functions used by other passes (`sun_transmittance`, `sky_irradiance`, `apply_haze`) live in `shaders/atmosphere.wgsl`.
+
+## Your own objects
+
+A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on both bodies. All instances of a mesh in view go in one draw call, and an empty list costs nothing. `examples/props.rs` is a complete program.
 
 ## Running
 
@@ -88,6 +92,6 @@ A capture waits for terrain and plants to finish loading unless `--live-streamin
 | `src/flora/` | flora: plant meshes and leaf textures |
 | `src/forest.rs`, `shaders/forest*.wgsl` | forest: placing and drawing plants |
 | `src/life.rs`, `shaders/life.wgsl` | life: flocks, and motes, leaves and fireflies near the eye |
-| `src/shadow.rs`, `src/light.rs`, `src/post.rs` and their shaders | light |
+| `src/shadow.rs`, `src/light.rs`, `src/post.rs` and their shaders, `shaders/solid.wgsl` | light |
 | `src/flight.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/moon_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
-| `src/gpu.rs`, `src/renderer.rs`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |
+| `src/gpu.rs`, `src/renderer.rs`, `src/props.rs`, `shaders/props*.wgsl`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |

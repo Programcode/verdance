@@ -958,7 +958,7 @@ fn quarter_indices(folds: &[bool]) -> Vec<u16> {
 }
 
 /// Left, right, bottom and top planes of a clip matrix, facing in, with unit normals.
-fn side_planes(m: &Mat4) -> [Vec4; 4] {
+pub(crate) fn side_planes(m: &Mat4) -> [Vec4; 4] {
     let (x, y, w) = (m.row(0), m.row(1), m.row(3));
     [w + x, w - x, w + y, w - y].map(|p| p / p.xyz().length())
 }

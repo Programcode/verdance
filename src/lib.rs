@@ -22,6 +22,7 @@ pub mod moon_trip;
 pub mod pilot;
 pub mod planet;
 pub mod post;
+pub mod props;
 pub mod quality;
 pub mod renderer;
 pub mod shadow;

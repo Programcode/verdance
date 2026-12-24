@@ -15,6 +15,7 @@ use crate::light::Light;
 use crate::moon::Moon;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::post::Post;
+use crate::props::Props;
 use crate::quality::Quality;
 use crate::shadow::Shadow;
 use crate::sky::{Haze, Sky, Tables};
@@ -80,6 +81,8 @@ pub struct Renderer {
     pub targets: Targets,
     pub terrain: Terrain,
     pub lander: Lander,
+    /// Objects of the program that uses this crate.
+    pub props: Props,
     pub shadow: Shadow,
     pub forest: Forest,
     /// Leave plants out, for quick looks at the ground.
@@ -139,7 +142,7 @@ impl Renderer {
         let shadow = Shadow::new(gpu, &quality, &shade);
         let (g, t, s) = (&globals, &targets, &shadow);
         // Most of the wait is for the graphics driver to translate shaders, one thread each.
-        let (clouds, terrain, lander, forest, sky, life, light, post) = std::thread::scope(|threads| {
+        let (clouds, terrain, lander, props, forest, sky, life, light, post) = std::thread::scope(|threads| {
             let clouds = threads.spawn(|| timed("clouds", || Clouds::new(gpu, g, t, shade, planet.site())));
             let terrain = threads.spawn(|| timed("terrain", || {
                 let mut terrain = Terrain::new(gpu, g, s, planet.clone());
@@ -148,6 +151,7 @@ impl Renderer {
                 (terrain, water)
             }));
             let lander = threads.spawn(|| timed("lander", || Lander::new(gpu, g, s)));
+            let props = threads.spawn(|| timed("props", || Props::new(gpu, g, s)));
             let forest = threads.spawn(|| timed("forest", || Forest::new(gpu, g, s, planet.clone())));
             let sky = threads.spawn(|| timed("sky", || Sky::new(gpu, g, t, s)));
             let life = threads.spawn(|| timed("life", || Life::new(gpu, g, s, &planet)));
@@ -156,11 +160,12 @@ impl Renderer {
             macro_rules! join {
                 ($($part:ident),*) => { ($($part.join().expect("a part of the scene could not be made")),*) };
             }
-            join!(clouds, terrain, lander, forest, sky, life, light, post)
+            join!(clouds, terrain, lander, props, forest, sky, life, light, post)
         });
         let (terrain, water) = terrain;
         let mut new = Self {
             lander,
+            props,
             bare: false,
             forest,
             water,
@@ -271,9 +276,11 @@ impl Renderer {
         self.update_globals(gpu, view);
         let (ground, up) = self.terrain.clearance(view.eye);
         self.shadow.glows = self.forest.glows(view.eye);
+        self.props.place(&mut self.shadow);
         let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0), up);
         self.light.update(gpu, &self.globals, &self.planet);
         self.lander.update(gpu, view);
+        self.props.update(gpu, &self.globals, &cascades);
         self.life.update(gpu, &self.globals, &self.planet);
         Probe::cpu(&mut probe, "update");
         let (g, t) = (&self.globals, &self.targets);
@@ -291,6 +298,7 @@ impl Renderer {
             let mut pass = self.shadow.begin(g, &mut encoder, cascade, true);
             self.terrain.draw_shadow(&mut pass, cascade);
             self.lander.draw_shadow(&mut pass, cascade);
+            self.props.draw_shadow(&mut pass, cascade);
             if probe.is_some() {
                 drop(pass);
                 Probe::gpu(&mut probe, gpu, &mut encoder, &format!("ground shadow {:.0} m", cascade.radius));
@@ -322,6 +330,7 @@ impl Renderer {
             }
             self.terrain.draw(g, &self.shadow, &mut pass);
             self.lander.draw(&self.shadow, g, &mut pass);
+            self.props.draw(&self.shadow, g, &mut pass);
             self.life.draw(g, &self.shadow, &mut pass);
         }
         Probe::gpu(&mut probe, gpu, &mut encoder, "ground");
@@ -436,7 +445,7 @@ impl Globals {
     }
 }
 
-/// Trees, ground and lander go here, into an empty picture or on top of what is there.
+/// Trees, ground, lander and props go here, into an empty picture or on top of what is there.
 fn opaque_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, t: &Targets, clear: bool) -> wgpu::RenderPass<'e> {
     let store = wgpu::StoreOp::Store;
     let (color, depth) = if clear {
