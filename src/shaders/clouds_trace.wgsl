@@ -7,6 +7,8 @@
 // Metres to the middle of the cloud
 @group(2) @binding(3) var distance_out: texture_storage_2d<r32float, write>;
 
+const SHADED_SIDES: f32 = 1.2;
+
 fn cloud_lobe(mu: f32, g: f32) -> f32 {
     let k = 1.0 + g * g - 2.0 * g * mu;
     return (1.0 - g * g) / (12.566 * k * sqrt(k));
@@ -33,7 +35,12 @@ fn depth_to_sun(p: vec3f, h: f32, w: vec4f, d: f32, blur: f32, jitter: f32) -> f
     var sum = 0.0;
     var start = 0.0;
     var width = 45.0 + blur * 0.3;
-    let count = i32(field.steps.y);
+    var count = i32(field.steps.y);
+    // Small steps can't be told apart from far away. Two wide ones reach further for less.
+    if blur > 90.0 {
+        width = 120.0 + blur * 0.5;
+        count = min(count, 2);
+    }
     for (var i = 0; i < count; i++) {
         let at = start + width * (0.3 + 0.4 * jitter);
         let q = p + frame.sun_dir * at;
@@ -43,13 +50,9 @@ fn depth_to_sun(p: vec3f, h: f32, w: vec4f, d: f32, blur: f32, jitter: f32) -> f
         if at > 400.0 { wq = weather_at(q); }
         let cover = envelope(wq, hq);
         if cover > 0.0 {
-            var e = body(q, wq, cover, max(blur, width * 0.5));
-            if i < 2 && blur < 60.0 {
-                let l = layer_of(wq);
-                e = carve(e, q, wq, (hq - l.base) / (l.top - l.base), max(blur, 25.0));
-            } else {
-                e = clamp(e * 1.15 - 0.15, 0.0, 1.0);
-            }
+            let l = layer_of(wq);
+            let close = i < 2 && blur < 60.0;
+            let e = density(q, wq, cover, (hq - l.base) / (l.top - l.base), select(max(blur, width * 0.5), max(blur, 25.0), close), close);
             sum += e * width;
         }
         start += width;
@@ -125,9 +128,11 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         var t = max(start, 4.0);
         var i = 0.0;
         var skipping = false;
+        var deep = 0.0;
+        var fresh = true;
         t += jitter * min(t * (pow(max(to / t, 1.0), 1.0 / count) - 1.0), (to - t) / count);
         loop {
-            if i >= count || t >= to || left < 0.01 { break; }
+            if i >= count || t >= to || left < 0.03 { break; }
             // Even steps from far away, growing steps when the eye is near or inside.
             let remaining = count - i;
             let even = (to - t) / remaining;
@@ -147,31 +152,33 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
             if skipping {
                 // Step back to where the cloud could have begun.
                 skipping = false;
+                fresh = true;
                 t -= dt * 0.8 * jitter;
                 continue;
             }
             let blur = max(t * field.pick.w, 0.2);
             steepness = clamp(abs(dot(ray, up_at(p))), 0.1, 1.0);
-            var d = body(p, w, cover, blur);
+            let l = layer_of(w);
+            let y = (h - l.base) / (l.top - l.base);
+            let d = density(p, w, cover, y, blur, true);
+            let blurred = merged;
             if d > 0.0 {
-                let l = layer_of(w);
-                let y = (h - l.base) / (l.top - l.base);
-                d = carve(d, p, w, y, blur);
-                if d > 0.0 {
-                    let extinction = d * THICKNESS;
-                    let through = exp(-extinction * dt);
-                    let share = left * (1.0 - through);
-                    let deep = depth_to_sun(p, h, w, d, blur, jitter);
-                    // Freshly lit edges look dark from the sun's side.
-                    let powder = mix(1.0, 1.0 - exp(-(deep * 1.4 + d * 1.6)), 0.55 * clamp(0.6 - mu * 0.6, 0.0, 1.0));
-                    sunlit += share * scattered(deep, mu) * powder;
-                    let open = 1.0 - 0.55 * d;
-                    above += share * mix(0.2, 0.9, y) * open;
-                    below += share * mix(0.8, 0.1, y) * open;
-                    seen += share;
-                    seen_at += share * t;
-                    left *= through;
-                }
+                let extinction = d * THICKNESS;
+                let through = exp(-extinction * dt);
+                let share = left * (1.0 - through);
+                // An even layer has lost the shaded sides its clouds had: put their average back.
+                // Light changes slowly inside a cloud, so work it out for every other sample.
+                if fresh { deep = depth_to_sun(p, h, w, d, blur, jitter) + blurred * SHADED_SIDES; }
+                fresh = !fresh;
+                // Freshly lit edges look dark from the sun's side.
+                let powder = mix(1.0, 1.0 - exp(-(deep * 1.4 + d * 1.6)), 0.55 * clamp(0.6 - mu * 0.6, 0.0, 1.0));
+                sunlit += share * scattered(deep, mu) * powder;
+                let open = 1.0 - 0.55 * d;
+                above += share * mix(0.2, 0.9, y) * open;
+                below += share * mix(0.8, 0.1, y) * open;
+                seen += share;
+                seen_at += share * t;
+                left *= through;
             }
             t += dt;
         }
@@ -205,7 +212,8 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         left *= 1.0 - high.y;
         if seen < 0.05 { middle = high.x; }
     }
-    if left < 0.012 { left = 0.0; }
+    // What little the march left behind it is cloud too.
+    if left < 0.03 { added /= 1.0 - left; left = 0.0; }
     textureStore(light_out, vec2i(id.xy), vec4f(added, left));
     textureStore(distance_out, vec2i(id.xy), vec4f(select(middle, 1e6, middle <= 0.0), 0.0, 0.0, 0.0));
 }

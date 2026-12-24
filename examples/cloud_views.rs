@@ -3,7 +3,7 @@
 //!
 //! A name is a view below or a shot of the trip, a number is a moment of the trip.
 //! `--moving` flies into the picture at 60 frames a second with a setting meant for play,
-//! so it shows what blending across frames does.
+//! so it shows what blending across frames does, and prints what the clouds cost.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,7 +13,7 @@ use verdance::capture::{Readback, settle};
 use verdance::clouds::Quality;
 use verdance::gpu::Gpu;
 use verdance::planet::{PLANET_RADIUS, Planet, east_north_up};
-use verdance::renderer::Renderer;
+use verdance::renderer::{Probe, Renderer};
 use verdance::trip::{self, Trip};
 use verdance::view::View;
 
@@ -71,6 +71,7 @@ fn main() {
         view.fov_y /= zoom;
         settle(&gpu, &mut renderer, &view);
         if let (Some(_), Some(seconds)) = (moving, seconds) {
+            renderer.probe = Some(Probe::default());
             for i in (1..=24).rev() {
                 target.draw(&gpu, &mut renderer, &trip.view(seconds - i as f64 / 60.0), 0);
             }
@@ -78,6 +79,11 @@ fn main() {
         let picture = target.draw(&gpu, &mut renderer, &view, if moving.is_some() { 0 } else { samples });
         picture.save(out.join(format!("{name}.png"))).unwrap();
         println!("{name} {:.1?}", start.elapsed());
+        // The fastest frame is the one other work on the machine disturbed least.
+        if let Some(probe) = renderer.probe.take() {
+            let best = |part: &str| probe.gpu.iter().filter(|p| p.0 == part).map(|p| p.1).fold(f64::MAX, f64::min);
+            println!("{name} fastest: clouds {:.1} ms, cloud shade {:.1} ms", best("clouds"), best("cloud shade"));
+        }
     }
 }
 

@@ -98,8 +98,12 @@ var<private> steepness: f32 = 1.0;
 // Thin and thick places inside the last cloud looked at, felt when flying through.
 var<private> pocket: f32 = 1.0;
 
-// Density 0..1 without the fine edges. `blur` is the size of the smallest thing worth seeing, in metres.
-fn body(p: vec3f, w: vec4f, cover: f32, blur: f32) -> f32 {
+// How far the last cloud looked at has blurred into its neighbours: 0 single clouds, 1 an even layer.
+var<private> merged: f32 = 0.0;
+
+// Density 0..1. `y` is the height within the layer and `blur` the size of the smallest thing
+// worth seeing, in metres. Without `detail` the edges get their average shape.
+fn density(p: vec3f, w: vec4f, cover: f32, y: f32, blur: f32, detail: bool) -> f32 {
     let lod = log2(max(blur, 1.0) * field.big.w * 128.0);
     let a = textureSampleLevel(big_noise, tiled, field.big.xyz + p * field.big.w, max(lod, 0.0));
     let turned = vec3f(p.y, p.z, p.x);
@@ -108,24 +112,29 @@ fn body(p: vec3f, w: vec4f, cover: f32, blur: f32) -> f32 {
     // Sheets are gentler than heaps.
     n = mix(0.5 + (n - 0.5) * 0.55, n, smoothstep(0.15, 0.55, w.g));
     pocket = mix(0.15, 1.0, smoothstep(0.25, 0.75, a.b * 0.6 + b.b * 0.4));
-    let sharp = clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0);
-    // Too far to see single clouds: thin the layer until it hides as much as they would.
-    let merged = smoothstep(0.7, 2.6, log2(max(blur, 1.0) / 450.0));
-    if merged <= 0.0 { return sharp; }
-    let hidden = clamp((cover - 0.2) / 0.68 + (n - 0.5) * 0.8, 0.0, 1.0);
-    return mix(sharp, -log(1.0 - hidden * hidden * (3.0 - 2.0 * hidden) * 0.985) / (THICKNESS * 1100.0) * steepness, merged);
+    var d = clamp((n - (1.0 - cover)) / max(cover, 0.05) * 1.6, 0.0, 1.0);
+    if d > 0.0 {
+        if detail { d = carve(d, p, w, y, blur); } else { d = clamp(d * 1.15 - 0.15, 0.0, 1.0); }
+    }
+    // Too far to see single clouds: turn them into a layer that hides as much sky as they do.
+    // Patches of sky change over at their own distance, so the change has no edge.
+    merged = smoothstep(0.0, 3.6, log2(max(blur, 1.0) / 320.0) + (b.b - 0.5) * 2.4 + (w.a - 0.5) * 1.2);
+    if merged <= 0.0 { return d; }
+    let layer = clamp((cover - 0.2) / 0.68 + (n - 0.5) * 0.8, 0.0, 1.0);
+    let column = THICKNESS * 1100.0;
+    let hidden = mix(1.0 - exp(-d * column), layer * layer * (3.0 - 2.0 * layer) * 0.985, merged);
+    let even = -log(1.0 - min(hidden, 0.9999)) / column * mix(1.0, steepness, merged);
+    return mix(d, even, smoothstep(0.0, 0.3, merged));
 }
 
 // Carve the edges with finer and finer billows as the eye gets closer.
 fn carve(d: f32, p: vec3f, w: vec4f, y: f32, blur: f32) -> f32 {
     let lod = log2(max(blur, 0.5) * field.fine.w * 64.0);
-    // Already averaged away.
-    if blur > 1500.0 { return d; }
     var bite = 0.42;
     if lod < 4.5 {
         let f = textureSampleLevel(fine_noise, tiled, field.fine.xyz + p * field.fine.w, max(lod, 0.0));
         // Strands underneath, billows on top.
-        bite = mix(f.g * 0.8, 1.0 - f.r, clamp(y * 3.0, 0.0, 1.0));
+        bite = mix(mix(f.g * 0.8, 1.0 - f.r, clamp(y * 3.0, 0.0, 1.0)), bite, smoothstep(3.0, 4.5, lod));
         let near_lod = log2(max(blur, 0.05) * field.near.w * 64.0);
         if near_lod < 3.0 {
             let g = textureSampleLevel(fine_noise, tiled, field.near.xyz + p.zxy * field.near.w, max(near_lod, 0.0));
