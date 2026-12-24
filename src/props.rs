@@ -254,6 +254,17 @@ impl Props {
         gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
     }
 
+    /// Use every mesh without drawing one, listed or not. See `Renderer::keep_at_hand`.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        for mesh in &self.meshes {
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..1, 0, 0..1);
+        }
+    }
+
     pub fn draw(&self, shadow: &Shadow, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
         if self.seen.is_empty() {
             return;

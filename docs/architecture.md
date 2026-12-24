@@ -56,7 +56,7 @@ All light uses one scale: linear HDR where the sun at the top of the atmosphere 
 
 ## Your own objects
 
-A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on both bodies. All instances of a mesh in view go in one draw call, and an empty list costs nothing. `examples/props.rs` is a complete program.
+A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on both bodies. All instances of a mesh in view go in one draw call, and an empty list costs next to nothing. `examples/props.rs` is a complete program.
 
 ## Running
 
@@ -95,7 +95,7 @@ gh workflow run package -f job=bench         the same on a hosted Mac. `base` al
 
 What Metal on the hosted Mac taught us. A real Mac has not been measured.
 
-- **Memory that no frame has used for some seconds is put away.** The first pass that binds it again waits up to 0.3 s, even if it draws nothing. `Renderer::keep_at_hand` uses such things once in every frame. Anything big that can go undrawn for a while belongs there. The meshes in `props` are not in it.
+- **Memory that no frame has used for some seconds is put away.** The first pass that binds it again waits up to 0.3 s, even if it draws nothing. `Renderer::keep_at_hand` uses such things once in every frame. Anything big that can go undrawn for a while belongs there. Every mesh added to `props` is in it, listed or not. A program that draws with buffers or textures of its own has to use them in every frame itself.
 - **A long frame that comes back at the same moment on both flights of `--through` is ours.** One that does not is most likely the shared machine: there even an empty hand-in sometimes waits 40 to 80 ms.
 - **Only 16 bits of a draw's base vertex count.** Bind the buffer at an offset, or add the base to the indices. `examples/draw_offsets.rs` shows it.
 - **Each pipeline takes the driver a while.** Set them up side by side with `gpu::both`.

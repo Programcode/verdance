@@ -365,6 +365,7 @@ impl Renderer {
         self.forest.touch(&mut pass);
         self.life.touch(&mut pass);
         self.lander.touch(&mut pass);
+        self.props.touch(&mut pass);
         self.terrain.touch(&mut pass);
         self.water.touch(&self.terrain, &mut pass);
     }
