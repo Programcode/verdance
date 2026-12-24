@@ -6,7 +6,7 @@
 use super::erosion::{self, Flow, Rock, SquareMesh, Work};
 use super::grid::Square;
 use super::local::Local;
-use super::noise::{at, fbm, hash, lerp, smoothstep};
+use super::noise::{at, fbm, lerp, smoothstep};
 use super::site::{self, Bank, RiverField};
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
@@ -305,59 +305,8 @@ fn tarns(field: Field, height: &mut [f32], seed: u32) -> Vec<Tarn> {
     out
 }
 
-fn at_flat(p: DVec2, wave: f64, seed: u32) -> f64 {
+pub fn at_flat(p: DVec2, wave: f64, seed: u32) -> f64 {
     at(DVec3::new(p.x, p.y, 0.0), wave, seed)
-}
-
-/// Gullies and ribs too small for the grid. They run straight down the slope they lie on, and each finer set runs down the
-/// sides of the one before, so they branch. Takes metres from the middle of the range and the slope there; returns height
-/// and the slope it adds.
-/// `coarse` is 1 where only the country grid holds the shape, which leaves wider ones to be made here.
-pub fn gullies(p: DVec2, slope: DVec2, coarse: f64, min_wavelength: f64, seed: u32) -> (f64, DVec2) {
-    let (mut height, mut lean) = (0.0, DVec2::ZERO);
-    if slope.length_squared() < 0.09 {
-        return (height, lean);
-    }
-    // Some faces are deeply cut, others are bare slabs or lie under their own rubble.
-    let cut = 0.25 + 1.1 * smoothstep(-0.35, 0.55, at_flat(p, 1_900.0, seed + 291));
-    for (k, (wave, tall)) in [(2_300.0, 0.090), (980.0, 0.080), (410.0, 0.060), (170.0, 0.052), (70.0, 0.050), (28.0, 0.042)].into_iter().enumerate() {
-        let here = if k < 2 { coarse } else { 1.0 };
-        if here == 0.0 {
-            continue;
-        }
-        let seen = (wave * 0.5 / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
-        let all = slope + lean;
-        let steep = all.length();
-        let own = seen * smoothstep(0.3, 0.95, steep) * (1.0 + 0.4 * steep.min(1.5)) * if k < 2 { here } else { cut };
-        if own == 0.0 {
-            continue;
-        }
-        let across = all.perp() / steep;
-        // Waves around scattered middles, each lined up with the slope here, melt into one another.
-        let q = p / (wave * 1.15);
-        let c = q.round();
-        let (mut cos, mut sin) = (0.0, 0.0);
-        for y in -1..=1 {
-            for x in -1..=1 {
-                let cell = c + DVec2::new(x as f64, y as f64);
-                let h = hash(cell.x as i32, cell.y as i32, k as i32, seed + 290);
-                let middle = cell + DVec2::new((h & 1023) as f64, (h >> 10 & 1023) as f64) * (0.6 / 1023.0) - 0.3;
-                let away = q - middle;
-                let w = (1.0 - away.length_squared() / 1.44).max(0.0);
-                let turn = std::f64::consts::TAU * (away.dot(across) * 1.15 + (h >> 20) as f64 / 4096.0);
-                let (s, c) = turn.sin_cos();
-                let w = w * w * w;
-                cos += w * c;
-                sin += w * s;
-            }
-        }
-        let size = (cos * cos + sin * sin).sqrt().max(0.12);
-        let (cos, sin) = (cos / size, sin / size);
-        let tall = tall * wave * own;
-        height += tall * cos;
-        lean -= across * (sin * tall * std::f64::consts::TAU / wave);
-    }
-    (height, lean)
 }
 
 /// A saddle high on a ridge to set down on: metres from the middle of the range, and which way the view is.

@@ -47,6 +47,50 @@ fn joints(s: Spot, bed: f32, grain: f32) -> f32 {
     return line * (1.0 - smoothstep(0.8, 3.0, grain)) * smoothstep(0.35, 0.6, hash12(vec2f(layer, 71.0)) + 0.2);
 }
 
+// Walls of the high ranges: long cracks that split the face into slabs, never in rows.
+struct Slabs {
+    // 0..1, dark lines.
+    crack: f32,
+    // Each slab a little lighter or darker, around 0.
+    tone: f32,
+    // Which way it leans: along the wall and up it.
+    lean: vec2f,
+};
+
+// `face` is metres along the wall and up it, `grown` how strongly the largest ones show.
+fn slabs(face: vec2f, grain: f32, grown: f32) -> Slabs {
+    var out = Slabs(0.0, 0.0, vec2f(0.0));
+    var q = face;
+    // Width and height of a slab, and how much its edges show.
+    var sizes = array(vec3f(61.0, 230.0, 1.0), vec3f(18.0, 71.0, 0.8), vec3f(5.3, 17.0, 0.6), vec3f(1.6, 4.1, 0.45));
+    for (var i = 0; i < 4; i++) {
+        let size = sizes[i].xy;
+        let seen = 1.0 - smoothstep(size.x * 0.10, size.x * 0.35, grain);
+        if seen <= 0.0 {
+            break;
+        }
+        let much = seen * select(1.0, grown, i < 2);
+        let o = f32(i) * 431.0;
+        // Long cracks that wander, each at its own distance from the next.
+        let u = q.x / size.x + (wide_noise(vec2f(q.x, q.y * 0.2) + o, size.x * 2.3) - 0.5) * 1.5 + (wide_noise(vec2f(q.x, q.y * 0.4) + o * 2.0, size.x * 8.0) - 0.5) * 5.0;
+        // Ledges lean with the beds and stop at the cracks.
+        let column = floor(u);
+        let v = q.y / size.y + (0.12 + 0.3 * hash12(vec2f(column, 61.0 + o))) * q.x / size.x + 7.0 * hash12(vec2f(column, 17.0 + o)) + (wide_noise(q + o * 3.0, size.y * 1.6) - 0.5) * 1.6;
+        let open = vec2f(wide_noise(vec2f(q.x, q.y * 0.35) + o * 5.0, size.x * 3.1), wide_noise(q + o * 7.0, size.y * 0.8));
+        let edge = vec2f(min(fract(u), 1.0 - fract(u)) * size.x, min(fract(v), 1.0 - fract(v)) * size.y);
+        let wide = vec2f(size.x * 0.014 + grain * 0.6);
+        let line = (1.0 - smoothstep(wide * 0.4, wide * 1.6, edge)) * smoothstep(vec2f(0.45, 0.45), vec2f(0.66, 0.62), open) * vec2f(1.0, 0.7);
+        out.crack = max(out.crack, max(line.x, line.y) * sizes[i].z * much);
+        let slab = vec2f(column, floor(v)) + o;
+        let own = vec2f(hash12(slab), hash12(slab + 190.0)) - 0.5;
+        out.tone += own.x * sizes[i].z * much;
+        out.lean += own * vec2f(1.0, 0.6) * sizes[i].z * much;
+        // The finer ones do not follow the coarser ones.
+        q += vec2f(q.y * 0.07, 0.0);
+    }
+    return out;
+}
+
 // Soft blotches, 0..1, repeating every `period` metres.
 fn blotches(s: Spot, period: f32) -> f32 {
     let k = 1.0 / period;
@@ -267,7 +311,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Moss takes the high spots and leaves the rest bare. Ragged at the edge: a last pattern a hand
     // wide decides each tuft.
     let tuft = blotches(s, 1.0) - 0.5;
-    let bar = river_bank(s, in.rise, edge, patchy - 0.5, step_wide - 0.5, tuft, dist, footprint);
+    // No mud freezes smooth: up here snow and stones reach down to the water.
+    var bar = Bank();
+    if cover.y < 0.12 { bar = river_bank(s, in.rise, edge, patchy - 0.5, step_wide - 0.5, tuft, dist, footprint); }
     let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive - shore * 0.8 - hollow) * 0.9;
     let pebbles = bank * (1.0 - cover.z) * step(depth, 60.0) * (1.0 - bar.here);
     let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17, 0.36, steep)) + uneven * 0.35 * step(0.02, cover.x + steep));
@@ -276,13 +322,13 @@ fn fs(in: Out) -> @location(0) vec4f {
     let painted = smoothstep(CANOPY_NEAR, CANOPY_FAR, dist);
     let crown = saturate((forest * 1.25 - 0.2) * 2.2 - 0.4) * painted;
     // Snow lies where it is cold enough, longer in gullies and on shaded sides, never on steep faces.
+    let corners = vec4f((vec4u(in.ids.x) >> vec4u(16u, 20u, 24u, 28u)) & vec4u(15u)) / 15.0;
+    let high_range = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y);
     var peak = Peaks(vec2f(0.0), 0.0);
     var snow = 0.0;
     if cover.y > 0.004 {
-        let corners = vec4f((vec4u(in.ids.x) >> vec4u(16u, 20u, 24u, 28u)) & vec4u(15u)) / 15.0;
         // Tiles seen from space are too coarse to hold any ridges.
-        let carved = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y)
-            * (1.0 - smoothstep(450.0, 1300.0, soft));
+        let carved = high_range * (1.0 - smoothstep(450.0, 1300.0, soft));
         if carved < 1.0 {
             peak = peaks(whole, footprint);
             peak.lean *= 1.0 - carved;
@@ -413,9 +459,13 @@ fn fs(in: Out) -> @location(0) vec4f {
         let low = strata(bed, grain);
         // Seen face on: along the wall, and up it.
         let facing_u = abs(s.n.x) > abs(s.n.y);
-        let side = select(s.p.xz, s.p.yz, facing_u);
+        var side = select(s.p.xz, s.p.yz, facing_u);
         let side_dx = select(s.dx.xz, s.dx.yz, facing_u);
         let side_dy = select(s.dy.xz, s.dy.yz, facing_u);
+        if high_range >= 0.5 {
+            // Nothing runs quite straight, nor quite upright.
+            side.x += side.y * 0.10 + (wide_noise(side + 700.0, 330.0) - 0.5) * 60.0 + (wide_noise(side + 300.0, 47.0) - 0.5) * 9.0;
+        }
         // Ledges break off and wear away, so none runs on for long.
         let along = vec2f(1.0 / 230.0, 1.0 / 110.0);
         let worn = smoothstep(0.42, 0.66, textureSampleGrad(ground_color, ground_sampler, side * along, SNOW, side_dx * along, side_dy * along).a);
@@ -423,7 +473,19 @@ fn fs(in: Out) -> @location(0) vec4f {
         g.n = normalize(g.n + vec3f(-0.25 * cut * normalize(s.n.xy + 1e-4), -cut) * wall);
         g.color *= mix(vec3f(1.0), mix(vec3f(0.66, 0.60, 0.58), vec3f(1.22, 1.10, 0.98), low.y), wall);
         // Under a ledge it is dark, and joints split the hard beds into blocks.
-        let split = joints(s, bed, grain) * wall;
+        var split = 0.0;
+        if high_range < 0.5 {
+            split = joints(s, bed, grain) * wall;
+        } else {
+            // The higher the wall stands, the bolder its slabs.
+            let slab = slabs(side, grain, mix(0.7, 1.25, smoothstep(3400.0, 5400.0, s.p.z)));
+            // Where a face turns from one side of the map to the next, the pattern starts afresh: let it rest there.
+            let sure = smoothstep(0.0, 0.22, abs(abs(s.n.x) - abs(s.n.y)) / max(length(s.n.xy), 1e-3)) * wall;
+            split = saturate(slab.crack) * sure;
+            let across = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), facing_u);
+            g.n = normalize(g.n + (across * slab.lean.x + vec3f(0.0, 0.0, slab.lean.y)) * 0.5 * sure);
+            g.color *= 1.0 + 0.5 * clamp(slab.tone, -0.9, 0.9) * sure;
+        }
         g.open *= (1.0 - 0.55 * saturate(-cut * 0.9) * wall) * (1.0 - 0.5 * split);
         g.color *= 1.0 - 0.6 * split;
 
@@ -434,6 +496,11 @@ fn fs(in: Out) -> @location(0) vec4f {
         for (var i = 0; i < 3; i++) {
             let k = sizes[i];
             marks[i] = textureSampleGrad(ground_color, ground_sampler, side * k + f32(i) * 0.37, SNOW, side_dx * k, side_dy * k).a;
+        }
+        if high_range >= 0.5 {
+            // A second size, so that the streaks of a wide wall do not repeat.
+            let k = vec2f(1.0 / 83.0, 1.0 / 1100.0);
+            marks.y = mix(marks.y, textureSampleGrad(ground_color, ground_sampler, side * k + 0.61, SNOW, side_dx * k, side_dy * k).a, 0.65);
         }
         // Broken along the beds and streaks, so no scar has a tidy outline.
         let scar = smoothstep(0.56, 0.63, marks.x * 0.62 + marks.y * 0.20 + low.y * 0.22 - split * 0.1) * wall;
@@ -474,11 +541,20 @@ fn fs(in: Out) -> @location(0) vec4f {
     g.rough = mix(g.rough, 0.22, river);
 
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
+    // Here and there a grain of snow throws the sun straight back.
+    var sparkle = 0.0;
+    if snow > 0.4 && high_range > 0.5 && dist < 45.0 && in.rise > 0.03 {
+        let fine = exp2(clamp(ceil(log2(min(length(s.dx), length(s.dy)) * 1.1)), -8.0, -4.0));
+        let grain = floor(s.p.xy / fine);
+        let faces = normalize(vec3f(hash12(grain) - 0.5, hash12(grain + 91.0) - 0.5, 0.45 * hash12(grain + 53.0) + 0.02));
+        let half_way = normalize(s.eye + s.sun);
+        sparkle = smoothstep(0.988, 0.998, dot(faces, half_way)) * snow * (1.0 - smoothstep(12.0, 45.0, dist));
+    }
     let open = saturate(g.open * (1.0 - 0.9 * max(hollow, 0.0)));
     let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, ground) * cloud_shadow(in.pos);
     // The ground's own shape decides whether light arrives at all, the detail how much.
     let facing = saturate(dot(n, frame.sun_dir)) * smoothstep(-0.05, 0.12, dot(ground, frame.sun_dir));
-    let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)));
+    let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)) + sparkle * 1.6);
     var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * sky_open(in.pos) + glow_light(in.pos, n)) * open;
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);

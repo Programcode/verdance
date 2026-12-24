@@ -179,3 +179,23 @@ fn the_pass_is_high_level_and_dry() {
     let ahead = p.height((spot * PLANET_RADIUS + look * 3_000.0).normalize(), 0.0);
     assert!(here.height - ahead > 500.0, "the ground ahead should fall away, not {ahead}");
 }
+
+#[test]
+fn the_shore_of_the_mountain_lake_is_made_for_landing() {
+    let p = planet();
+    let (spot, wall) = p.haven();
+    let here = p.surface(spot, 0.0);
+    let ahead = (wall - spot * wall.dot(spot)).normalize();
+    let aside = ahead.cross(spot);
+    for i in 0..64 {
+        let a = i as f64 * 0.7;
+        let d = (spot * PLANET_RADIUS + (ahead * a.cos() + aside * a.sin()) * (i as f64 * 0.12)).normalize();
+        let s = p.surface(d, 0.0);
+        assert!((s.height - here.height).abs() < 0.8 && s.water < s.height, "{} m off level", s.height - here.height);
+    }
+    let water = p.surface((spot * PLANET_RADIUS + ahead * 60.0).normalize(), 0.0);
+    assert!(water.water > water.height && here.height - water.water < 4.0, "the water should lie just ahead: {water:?}");
+    let up = (p.height(wall, 0.0) - here.height) / (wall.dot(spot).acos() * PLANET_RADIUS);
+    println!("lake at {:.0} m, wall {:.0} m over it, {:.0} degrees up", water.water, p.height(wall, 0.0) - here.height, up.atan().to_degrees());
+    assert!(up > 0.25, "no wall over the lake");
+}

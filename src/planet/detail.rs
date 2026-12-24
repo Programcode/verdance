@@ -29,6 +29,8 @@ pub struct Roughness {
     pub fine: f32,
     /// Widest shape in metres that the finest of them leaves to this.
     pub finest: f32,
+    /// How deep snow has filled everything narrower than 50 m, 0 to 1.
+    pub buried: f32,
 }
 
 impl Detail {
@@ -64,6 +66,7 @@ impl Detail {
             let fade_in = 1.0 - r.country + inner * r.country;
             // Above a few kilometres hills stop growing in height.
             let amp = size / (1.0 + (w * 1.3e-4) as f32);
+            let amp = amp * (1.0 - r.buried * below(50.0));
             size *= shrink;
             if fade_in == 0.0 {
                 continue;

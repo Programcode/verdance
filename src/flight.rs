@@ -698,6 +698,15 @@ impl Player {
         if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
             return Some(Aim::Place(self.center + landmark));
         }
+        // The snowy range is wide. From high up a look at any of it means the lake.
+        if self.body == PLANET {
+            let wall = ground.point(bodies.planet.haven().1);
+            let to = wall - eye;
+            let on_it = ray_to_sphere(eye, self.look, radius).is_some_and(|t| ground.arc((eye + self.look * t).normalize(), wall.normalize()) < 60_000.0);
+            if to.normalize().dot(self.look) > 0.09_f64.cos() && height < 60_000.0 && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) || on_it && height > 60_000.0 {
+                return Some(Aim::Place(self.center + wall));
+            }
+        }
         // The other body, when it is not behind this one.
         for (i, other) in bodies.list().iter().enumerate().filter(|(_, b)| b.hull().is_none()) {
             let to = other.center() - self.center - eye;
@@ -749,6 +758,16 @@ impl Player {
             Aim::Place(place) => {
                 let place = place - self.center;
                 let near = ground.arc(place.normalize(), ground.body.landmark()) < 100.0;
+                let (lake, wall) = bodies.planet.haven();
+                if self.body == PLANET && ground.arc(place.normalize(), wall) < 100.0 {
+                    let mut course = landing_course(ground, position, place, lake, LANDING_PACE);
+                    if let Goal::Land { way, .. } = &mut course.goal {
+                        // Down the open valley, never through the wall across the water.
+                        *way = -tangent(wall, lake);
+                    }
+                    self.course = Some(course);
+                    return;
+                }
                 let landing = if near { ground.body.landing() } else { find_landing(ground, place, position) };
                 // On the moon it is the planet in the sky that is worth facing.
                 let landmark = if self.body == MOON { ground.body.facing() } else { place };
@@ -1578,6 +1597,41 @@ mod tests {
             }
         }
         panic!("still {} m under water", ground.depth(p.up()));
+    }
+
+    /// A look at the snowy range from orbit, a held button, and the lander stands by the lake, facing the wall.
+    #[test]
+    fn sets_down_by_the_mountain_lake() {
+        let planet = test_planet();
+        let (world, g) = (World::of(test_bodies()), Ground::of(planet));
+        let (lake, wall) = planet.haven();
+        let across = g.arc(lake, wall);
+        for aside in [-35_000.0, 0.0, 35_000.0] {
+            let mut p = Player::in_orbit(planet);
+            let start = p.lander.position;
+            let east = tangent(wall, start.normalize()).cross(wall);
+            p.look = (g.point(g.over(wall, tangent(east, wall), aside)) - start).normalize();
+            let (held, free) = (Controls { act: true, ..Default::default() }, Controls::default());
+            p.step(&world, &held, DT);
+            assert_eq!(p.aim(), Some(Aim::Place(g.point(wall))), "looking {aside} m beside it");
+            let mut lowest = f64::MAX;
+            let mut seconds = 0.0;
+            for i in 0..30 * 240 {
+                p.step(&world, if i < 60 { &held } else { &free }, DT);
+                if g.arc(p.lander.position.normalize(), lake) > 60.0 {
+                    lowest = lowest.min(p.clearance(&g));
+                }
+                if p.course.is_none() && i > 90 {
+                    seconds = i as f64 * DT;
+                    break;
+                }
+            }
+            let off = g.arc(p.lander.position.normalize(), lake);
+            println!("down after {seconds:.0} s, {off:.1} m from the spot, wall {across:.0} m away, never lower than {lowest:.0} m on the way");
+            assert!(seconds > 0.0 && off < 12.0 && p.blocked.is_none(), "{off} m from the spot, {:?}", p.blocked);
+            assert!(lowest > 8.0, "brushed a ridge: {lowest} m");
+            assert!(p.lander.heading.dot(tangent(wall, lake)) > 0.95);
+        }
     }
 
     /// Full stick into whatever is ahead, from high to low, must never go under.

@@ -8,6 +8,7 @@ mod detail;
 mod erosion;
 mod globe;
 mod grid;
+mod high;
 mod local;
 pub(crate) mod noise;
 mod pack;
@@ -76,6 +77,7 @@ pub struct Planet {
     range: grid::Square,
     tarns: Vec<peaks::Tarn>,
     pass: peaks::Pass,
+    haven: high::Haven,
 }
 
 /// Local axes at a direction: east, north, up.
@@ -102,6 +104,8 @@ struct Ground {
     stone: f32,
     /// Level of the mountain lake here, or `f64::MIN`.
     lake: f64,
+    /// 1 among the high ranges, see `Planet::carved`.
+    carved: f32,
 }
 
 impl Planet {
@@ -116,7 +120,7 @@ impl Planet {
         let (hard, country_dry, valley_dry) = (valley(grids.hard, 1), country(grids.country_dry, 6), valley(grids.valley_dry, 6));
         let (tarns, pass) = grids.tarns.split_at(4 * peaks::TARNS);
         let pass = peaks::Pass { at: DVec2::new(pass[0] as f64, pass[1] as f64), look: DVec2::new(pass[2] as f64, pass[3] as f64).normalize_or(DVec2::Y) };
-        let tarns = tarns.chunks_exact(4).filter(|t| t[3] > 0.0).map(|t| peaks::Tarn { at: DVec2::new(t[0] as f64, t[1] as f64), level: t[2] as f64, reach: t[3] as f64 }).collect();
+        let tarns: Vec<_> = tarns.chunks_exact(4).filter(|t| t[3] > 0.0).map(|t| peaks::Tarn { at: DVec2::new(t[0] as f64, t[1] as f64), level: t[2] as f64, reach: t[3] as f64 }).collect();
         let range = grid::Square::new(peaks::RANGE_N, peaks::RANGE_CELL, grids.range, 6);
         let (globe, (country, valley)) = rayon::join(
             || Globe::new(&grids.globe, &grids.relief, &grids.rain),
@@ -154,7 +158,14 @@ impl Planet {
             landing: local.to_dir(landing.x, landing.y),
             valley: local.to_dir(800.0, 2_500.0),
         };
-        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry, range, tarns, pass }
+        let haven = high::haven(&tarns, &range, seed);
+        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry, range, tarns, pass, haven }
+    }
+
+    /// The second place made for landing: the shore of a mountain lake, and the wall across the water as its landmark.
+    pub fn haven(&self) -> (DVec3, DVec3) {
+        let dir = |p: DVec2| self.local.to_dir(peaks::RANGE_MIDDLE.x + p.x, peaks::RANGE_MIDDLE.y + p.y);
+        (dir(self.haven.landing), dir(self.haven.wall))
     }
 
     /// The middles of the lakes in it.
@@ -301,6 +312,10 @@ impl Planet {
             }
         }
 
+        // Snow settles where the high mountains are not too steep.
+        let carved = if in_country > 0.0 { peaks::away(DVec2::new(x, y)) * in_country } else { 0.0 };
+        let settled = if carved > 0.0 { carved * smoothstep(3_600.0, 4_200.0, height) * smoothstep(0.85, 0.45, steep as f64) } else { 0.0 };
+
         let rough = Roughness {
             relief: {
                 let wild = 7.0 + 170.0 * relief.powf(1.3);
@@ -319,13 +334,13 @@ impl Planet {
             country: in_country as f32,
             fine: (in_valley + in_range) as f32,
             finest: if in_range > 0.0 { 170.0 } else { 75.0 },
+            buried: 0.9 * settled as f32,
         };
         // On a cliff, neighbouring samples are far apart along the rock. Leave out what would only show as scales.
         let mut lake = f64::MIN;
         // Level of the closest lake, and how far out from its middle this is.
         let mut beside = (0.0, f64::MAX);
-        let away = if in_country > 0.0 { peaks::away(DVec2::new(x, y)) * in_country } else { 0.0 };
-        if away > 0.0 {
+        if carved > 0.0 {
             // Gullies stay off the shores of the lakes, so that these keep their water.
             let mut calm = smoothstep(40.0, 170.0, far.distance(self.pass.at));
             for t in &self.tarns {
@@ -341,8 +356,8 @@ impl Planet {
                     }
                 }
             }
-            let (h, lean) = peaks::gullies(far, DVec2::new(gx as f64, gy as f64), 1.0 - in_range, min_wavelength, self.seed);
-            let own = calm * away;
+            let (h, lean) = high::gullies(far, DVec2::new(gx as f64, gy as f64), 1.0 - in_range, min_wavelength, self.seed);
+            let own = calm * carved;
             height += h * own;
             gx += (lean.x * own) as f32;
             gy += (lean.y * own) as f32;
@@ -366,6 +381,19 @@ impl Planet {
             let lip = beside.0 + 1.8 * smoothstep(1.0, 1.15, beside.1);
             height += (lip - height).max(0.0) * smoothstep(0.99, 1.04, beside.1) * smoothstep(1.7, 1.4, beside.1);
         }
+        let mut stone = 0.0;
+        if settled > 0.0 && min_wavelength < 12.0 {
+            // On the shore made for landing the ground is level and clear.
+            let off = far.distance(self.haven.landing);
+            if off < 60.0 {
+                height = noise::lerp(height, self.haven.level + 2.2, smoothstep(50.0, 24.0, off) * smoothstep(1.0, 1.1, beside.1));
+            }
+            let own = settled * smoothstep(1.02, 1.12, beside.1);
+            let clear = smoothstep(11.0, 24.0, off);
+            let (stones, rock) = high::stones(far, min_wavelength, self.seed);
+            height += own * (high::drifts(far, min_wavelength, self.seed) * noise::lerp(0.35, 1.0, clear) + stones * clear);
+            stone = (rock * own * clear) as f32;
+        }
         if in_valley > 0.0 && min_wavelength < 16.0 && bank > -4.0 {
             // Hummocks: old root plates, silted logs, ground that was never levelled.
             let fade = |w: f64| (w / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
@@ -373,7 +401,6 @@ impl Planet {
             let (a, b) = (at(p, 14.0, self.seed + 122), at(p, 5.5, self.seed + 123));
             height += lumpy * in_valley * (0.55 * (a + 0.35 * a.abs()) * fade(14.0) + 0.22 * b * fade(5.5));
         }
-        let mut stone = 0.0;
         if in_valley > 0.0 && min_wavelength < 12.0 {
             let stones = (0.10 + 0.9 * smooth(0.02, 0.3, hard) + 0.5 * smooth(14.0, 2.0, bank.abs())) * (1.0 - clearing) * smooth(1.6, 0.7, slope);
             let (h, s) = self.boulders(x, y, stones, min_wavelength);
@@ -393,7 +420,7 @@ impl Planet {
             }
             rim = r as f32;
         }
-        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake, carved: carved as f32 }
     }
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
@@ -492,7 +519,7 @@ impl Planet {
                 if unit(h) as f32 >= density * chance {
                     continue;
                 }
-                let u = |k: u32| unit((h ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b).rotate_left(13).wrapping_mul(0xc2b2_ae35)) as f32;
+                let u = |k: u32| reroll(h, k);
                 let r = cell as f32 * (0.16 + 0.28 * u(1) * u(2));
                 let jitter = cell as f32 * 0.5 - r;
                 let px = ((x - (cx + ox + 0.5) * cell) as f32 - jitter * (2.0 * u(3) - 1.0)) / r;
@@ -501,14 +528,7 @@ impl Planet {
                 let (a, b) = ((px * c + py * s) * (1.0 + 0.5 * u(6)), (py * c - px * s) * 1.05);
                 let d = a * a + b * b;
                 if d < 1.0 {
-                    // Broken faces around a tilted top, all inside a low dome so the edge always meets the ground.
-                    let mut v = 0.38 + 0.34 * u(7) + 0.30 * (u(8) - 0.5) * a + 0.24 * (u(9) - 0.5) * b;
-                    for k in 0..5 {
-                        let (s, c) = ((k as f32 + 0.7 * u(10 + k)) * (std::f32::consts::TAU / 5.0)).sin_cos();
-                        let steep = 0.8 + 1.9 * u(15 + k);
-                        v = v.min((0.50 + 0.32 * u(20 + k) - a * c - b * s) * steep);
-                    }
-                    let v = r * v.min(1.5 * (1.0 - d)).max(0.0) * fade;
+                    let v = r * facets(a, b, u) * fade;
                     if v > top {
                         top = v;
                         slope = 0.4 + 1.6 * d;
@@ -555,7 +575,7 @@ impl Planet {
 
         let lat = dir.y.abs();
         // Great ranges make their own weather: the higher among their peaks, the more it freezes.
-        let frost = if h > 1_200.0 { 6.0 * self.carved(dir) * smoothstep(1_200.0, 3_200.0, h) } else { 0.0 };
+        let frost = if h > 1_200.0 { 6.0 * g.carved as f64 * smoothstep(1_200.0, 3_200.0, h) } else { 0.0 };
         let warmth = 29.0 - 44.0 * (lat * lat) as f32 - 6.3e-3 * h.max(0.0) as f32 + 2.0 * patch - frost as f32;
         let climate = self.globe.rain.sample(dir, 0) + 0.08 * patch;
         let (pale, dry) = self.drought(dir, p, min_wavelength);
@@ -577,8 +597,10 @@ impl Planet {
         // Fallen rock below cliffs keeps trees off in tongues.
         let scree = smooth(0.42, 0.62, g.slope + 0.35 * small + 0.25 * patch) * smooth(0.01, 0.12, g.hard);
         let rock = bare.max(scree * 0.9).max(0.85 * g.stone).max(g.hard * smooth(0.35, 0.8, g.slope)).max(high * 0.75 * smooth(0.12, 0.45, g.slope + 0.2 * g.relief));
-        let snow = smooth(-0.5, -5.0, warmth + 2.0 * small) * smooth(1.5, 0.8, g.slope);
-        let cold = ((2.0 - warmth - small) / 18.0).clamp(0.0, 1.0);
+        // Wind keeps the tops of stones clear.
+        let swept = 1.0 - 0.9 * g.stone * g.carved;
+        let snow = smooth(-0.5, -5.0, warmth + 2.0 * small) * smooth(1.5, 0.8, g.slope) * swept;
+        let cold = ((2.0 - warmth - small) / 18.0).clamp(0.0, 1.0) * swept;
         let beach = smooth(7.0, 2.5, h as f32 + 2.0 * small) * smooth(0.25, 0.1, g.slope) * (h > -30.0) as u32 as f32 * narrow(140.0);
         let bar = smooth(1.5, 0.7, (h - g.river).min(1e6) as f32) * smooth(40.0, 20.0, g.bank) * narrow(30.0);
         // The green comes down to the water in tongues, and creeps over what the river leaves alone.
@@ -596,6 +618,24 @@ impl Planet {
         let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (0.92 + 0.25 * patch).min(1.0);
         Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river }
     }
+}
+
+/// The `k`th random number, 0 to 1, of a thing with hash `h`.
+fn reroll(h: u32, k: u32) -> f32 {
+    unit((h ^ k.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b).rotate_left(13).wrapping_mul(0xc2b2_ae35)) as f32
+}
+
+/// Height of a broken rock of radius 1, somewhere within that circle. `u` gives its random numbers.
+fn facets(a: f32, b: f32, u: impl Fn(u32) -> f32) -> f32 {
+    // Broken faces around a tilted top, all inside a low dome so the edge always meets the ground.
+    let d = a * a + b * b;
+    let mut v = 0.38 + 0.34 * u(7) + 0.30 * (u(8) - 0.5) * a + 0.24 * (u(9) - 0.5) * b;
+    for k in 0..5 {
+        let (s, c) = ((k as f32 + 0.7 * u(10 + k)) * (std::f32::consts::TAU / 5.0)).sin_cos();
+        let steep = 0.8 + 1.9 * u(15 + k);
+        v = v.min((0.50 + 0.32 * u(20 + k) - a * c - b * s) * steep);
+    }
+    v.min(1.5 * (1.0 - d)).max(0.0)
 }
 
 /// A shallow gully that rain and floods washed from the landing down to the river, towards the summit. Takes metres
