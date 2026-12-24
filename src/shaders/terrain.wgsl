@@ -35,19 +35,7 @@ fn strata(bed: f32, grain: f32) -> vec2f {
     return out;
 }
 
-// Upright cracks through each bed, staggered from one bed to the next.
-fn joints(s: Spot, bed: f32, grain: f32) -> f32 {
-    let layer = floor(bed / 7.0);
-    let shift = hash12(vec2f(layer + 500.0, 3.0));
-    let across = fract((select(s.p.x, s.p.y, abs(s.n.x) > abs(s.n.y)) / (6.0 + 9.0 * shift)) + shift * 7.0);
-    let gap = min(across, 1.0 - across) * 10.0;
-    let level = fract(bed / 7.0);
-    let seam = min(level, 1.0 - level) * 7.0;
-    let line = 1.0 - smoothstep(0.05, 0.35 + grain, min(gap, seam));
-    return line * (1.0 - smoothstep(0.8, 3.0, grain)) * smoothstep(0.35, 0.6, hash12(vec2f(layer, 71.0)) + 0.2);
-}
-
-// Walls of the high ranges: long cracks that split the face into slabs, never in rows.
+// Long cracks that split a wall into slabs, never in rows.
 struct Slabs {
     // 0..1, dark lines.
     crack: f32,
@@ -57,10 +45,13 @@ struct Slabs {
     lean: vec2f,
 };
 
-// `face` is metres along the wall and up it, `grown` how strongly the largest ones show.
-fn slabs(face: vec2f, grain: f32, grown: f32) -> Slabs {
+// `face` is metres along the wall and up it, `grown` how strongly the largest ones show, `gape` how wide a crack gets
+// and `ragged` moves its edges.
+fn slabs(face: vec2f, grain: f32, grown: f32, gape: f32, ragged: f32) -> Slabs {
     var out = Slabs(0.0, 0.0, vec2f(0.0));
     var q = face;
+    let broad = step(0.5, gape);
+    let soft = max(broad, smoothstep(0.1, 0.4, grain));
     // Width and height of a slab, and how much its edges show.
     var sizes = array(vec3f(61.0, 230.0, 1.0), vec3f(18.0, 71.0, 0.8), vec3f(5.3, 17.0, 0.6), vec3f(1.6, 4.1, 0.45));
     for (var i = 0; i < 4; i++) {
@@ -80,9 +71,9 @@ fn slabs(face: vec2f, grain: f32, grown: f32) -> Slabs {
         // Where the cracks are open the ledges are whole, and the other way round.
         let gap = wide_noise(vec2f(q.x, q.y * 0.35) + o * 5.0, size.x * 3.1);
         let open = vec2f(gap, 1.0 - gap);
-        let edge = vec2f(min(fract(u), 1.0 - fract(u)) * size.x, min(fract(v), 1.0 - fract(v)) * size.y);
-        let wide = vec2f(size.x * 0.014 + grain * 0.6);
-        let line = (1.0 - smoothstep(wide * 0.4, wide * 1.6, edge)) * smoothstep(vec2f(0.45, 0.45), vec2f(0.66, 0.62), open) * vec2f(1.0, 0.7);
+        let edge = vec2f(min(fract(u), 1.0 - fract(u)) * size.x, min(fract(v), 1.0 - fract(v)) * size.y) + ragged;
+        let wide = vec2f(min(size.x * 0.014, gape) + grain * 0.6);
+        let line = (1.0 - smoothstep(wide * mix(0.8, 0.4, soft), wide * mix(1.2, 1.6, soft), edge)) * smoothstep(vec2f(mix(0.51, 0.45, broad), 0.45), vec2f(mix(0.74, 0.66, broad), 0.62), open) * vec2f(1.0, 0.7);
         out.crack = max(out.crack, max(line.x, line.y) * sizes[i].z * much);
         let slab = vec2f(column, floor(v)) + o;
         let own = vec2f(hash12(slab), hash12(slab + 190.0)) - 0.5;
@@ -501,10 +492,9 @@ fn fs(in: Out) -> @location(0) vec4f {
         var side = select(s.p.xz, s.p.yz, facing_u);
         let side_dx = select(s.dx.xz, s.dx.yz, facing_u);
         let side_dy = select(s.dy.xz, s.dy.yz, facing_u);
-        if high_range >= 0.5 {
-            // Nothing runs quite straight, nor quite upright.
-            side.x += side.y * 0.10 + (wide_noise(side + 700.0, 330.0) - 0.5) * 60.0 + (wide_noise(side + 300.0, 47.0) - 0.5) * 9.0;
-        }
+        // Nothing runs quite straight, nor quite upright.
+        let sagged = side.x + side.y * 0.10 + (wide_noise(side + 700.0, 330.0) - 0.5) * 60.0 + (wide_noise(side + 300.0, 47.0) - 0.5) * 9.0;
+        if faint { side.x = sagged; }
         // Ledges break off and wear away, so none runs on for long.
         let along = vec2f(1.0 / 230.0, 1.0 / 110.0);
         let worn = smoothstep(0.42, 0.66, textureSampleGrad(ground_color, ground_sampler, side * along, SNOW, side_dx * along, side_dy * along).a);
@@ -513,20 +503,23 @@ fn fs(in: Out) -> @location(0) vec4f {
         g.color *= mix(vec3f(1.0), mix(vec3f(0.66, 0.60, 0.58), vec3f(1.22, 1.10, 0.98), low.y), wall);
         // Under a ledge it is dark, and joints split the hard beds into blocks.
         var split = 0.0;
-        if high_range < 0.5 {
-            split = joints(s, bed, grain) * wall;
-        } else if wall > 0.03 {
+        let cracked = select(bare * smoothstep(0.10, 0.28, steep), wall, faint);
+        if cracked > 0.03 {
             // The higher the wall stands, the bolder its slabs.
-            let slab = slabs(side, grain, mix(0.7, 1.25, smoothstep(3400.0, 5400.0, s.p.z)));
+            let slab = slabs(select(vec2f(sagged, side.y), side, faint), grain, select(1.0, mix(0.7, 1.25, smoothstep(3400.0, 5400.0, s.p.z)), faint), select(0.22, 1.0, faint), select((g.height - 0.5) * 0.22, 0.0, faint));
             // Where a face turns from one side of the map to the next, the pattern starts afresh: let it rest there.
-            let sure = smoothstep(0.0, 0.22, abs(abs(s.n.x) - abs(s.n.y)) / max(length(s.n.xy), 1e-3)) * wall;
+            let sure = smoothstep(0.0, 0.22, abs(abs(s.n.x) - abs(s.n.y)) / max(length(s.n.xy), 1e-3)) * cracked;
             split = saturate(slab.crack) * sure;
             let across = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), facing_u);
             g.n = normalize(g.n + (across * slab.lean.x + vec3f(0.0, 0.0, slab.lean.y)) * 0.5 * sure);
             g.color *= 1.0 + 0.5 * clamp(slab.tone, -0.9, 0.9) * sure;
+            // Close by the stone itself is rough, with dirt in every hollow.
+            let bite = cracked * (1.0 - smoothstep(30.0, 160.0, dist)) * (1.0 - high_range);
+            g.n = normalize(g.n + (g.n - s.n) * 1.1 * bite);
+            g.color *= 1.0 + (smoothstep(0.25, 0.7, g.height) - 0.6) * 0.7 * bite;
         }
         g.open *= (1.0 - 0.55 * saturate(-cut * 0.9) * wall) * (1.0 - 0.5 * split);
-        g.color *= 1.0 - 0.6 * split;
+        g.color *= 1.0 - select(0.7, 0.6, faint) * split;
 
         // Pale scars where rock has fallen away, still sharp and clean, and long dark streaks of
         // every width where water runs down the rest.
