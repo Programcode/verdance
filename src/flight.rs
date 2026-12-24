@@ -443,6 +443,19 @@ impl Player {
         p
     }
 
+    /// Let the clock run on without the player, for tests.
+    #[cfg(test)]
+    pub fn pass_time(&mut self, seconds: f64) {
+        self.clock += seconds;
+    }
+
+    /// Put the lander somewhere in planet space, for tests.
+    #[cfg(test)]
+    pub fn place_lander(&mut self, position: DVec3) {
+        self.lander.position = position - self.center;
+        self.lander.velocity = DVec3::ZERO;
+    }
+
     /// Put the player on foot at a place, for tests and shortcuts.
     pub fn on_foot(planet: &Planet, dir: DVec3, look: DVec3) -> Self {
         let mut p = Self::in_orbit(planet);
@@ -636,7 +649,12 @@ impl Player {
         let above = (self.lander.position.length() - ground.floor(self.lander.position, detail)).max(0.0);
         // The ship slows everyone who comes near it.
         let hull = ground.body.hull();
-        let beside = bodies.ship.distance(self.center + self.lander.position + up * HULL_MIDDLE) - HULL_RADIUS;
+        let middle = self.center + self.lander.position + up * HULL_MIDDLE;
+        let mut beside = bodies.ship.distance(middle);
+        if hull.is_some() {
+            beside = beside.min(bodies.ship.tender_gap(middle, self.clock));
+        }
+        let beside = beside - HULL_RADIUS;
         let beside = beside.max(0.0) * 0.65;
         let clear = above.min(beside * (1.0 + beside / 20_000.0));
         if c.cancel {
@@ -699,7 +717,7 @@ impl Player {
         let mut moved = self.lander.position + v * dt;
         if let Some(hull) = hull {
             let middle = self.center + moved + up * HULL_MIDDLE;
-            let push = hull.keep_out(middle, HULL_RADIUS) - middle;
+            let push = hull.keep_out(middle, HULL_RADIUS, self.clock) - middle;
             // Off the wall, and no further into it.
             moved += push;
             v -= push.normalize_or_zero() * v.dot(push.normalize_or_zero()).min(0.0);

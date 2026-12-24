@@ -5,7 +5,7 @@
 
 use glam::{DVec3, dvec3};
 
-use super::Berth;
+use super::{Berth, moving};
 use crate::body::Ground;
 use crate::planet::{PLANET_RADIUS, Surface};
 
@@ -66,6 +66,11 @@ impl Hull {
         self.berth.rotation * super::lift::offset(time)
     }
 
+    /// Metres to the tender where it is after `time` seconds.
+    pub fn tender_gap(&self, position: DVec3, time: f64) -> f64 {
+        moving::tender_gap(self.berth.inside(position), time)
+    }
+
     /// Straight up from the decks, in planet space.
     pub fn roof(&self) -> DVec3 {
         self.berth.rotation * DVec3::Y
@@ -110,12 +115,14 @@ impl Hull {
     }
 
     /// Move a ball out of whatever it is in. Two rounds are enough for a corner.
-    pub fn keep_out(&self, position: DVec3, radius: f64) -> DVec3 {
+    /// `time` tells where the tender is.
+    pub fn keep_out(&self, position: DVec3, radius: f64, time: f64) -> DVec3 {
         let start = self.berth.inside(position);
-        if self.all.distance(start) > radius {
-            return position;
+        // It swings out further than anything that is fixed.
+        let mut p = moving::keep_off_tender(start, radius, time);
+        if self.all.distance(p) > radius {
+            return if p == start { position } else { self.berth.outside(p) };
         }
-        let mut p = start;
         for _ in 0..3 {
             for s in self.solids.iter().chain(&self.nets) {
                 p = s.push(p, radius);
@@ -147,11 +154,11 @@ impl Solid {
         t0.min(t1).max_element().max(0.0) < t0.max(t1).min_element().min(1.0)
     }
 
-    fn distance(&self, p: DVec3) -> f64 {
+    pub(super) fn distance(&self, p: DVec3) -> f64 {
         p.distance(p.clamp(self.low, self.high))
     }
 
-    fn push(&self, p: DVec3, radius: f64) -> DVec3 {
+    pub(super) fn push(&self, p: DVec3, radius: f64) -> DVec3 {
         let near = p.clamp(self.low, self.high);
         let away = p - near;
         let gap = away.length();

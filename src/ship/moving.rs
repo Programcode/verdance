@@ -4,6 +4,7 @@ use std::f64::consts::PI;
 
 use glam::{DAffine3, DQuat, DVec3, dvec3};
 
+use super::hull::Solid;
 use super::lift;
 
 /// Parts that move as one. Their shape is made where they rest.
@@ -55,6 +56,26 @@ fn tender(time: f64) -> DAffine3 {
     let climb = (along * PI).sin() * 0.16 * if t < back_from { 1.0 } else { -1.0 };
     let turn = DQuat::from_rotation_y(PI * (turned + turned_back)) * DQuat::from_rotation_x(climb);
     DAffine3::from_rotation_translation(turn, place)
+}
+
+/// The tender as something to bump into, where it lies at the boom.
+fn tender_box() -> Solid {
+    let half = dvec3(5.0, 3.0, 9.2);
+    Solid { low: DOCK - half, high: DOCK + half }
+}
+
+/// Metres from a place on the ship's own axes to the tender.
+pub fn tender_gap(place: DVec3, time: f64) -> f64 {
+    let still = DAffine3::from_translation(DOCK) * tender(time).inverse();
+    tender_box().distance(still.transform_point3(place))
+}
+
+/// Move a ball out of the tender, which may have come to it.
+pub fn keep_off_tender(place: DVec3, radius: f64, time: f64) -> DVec3 {
+    let now = tender(time) * DAffine3::from_translation(-DOCK);
+    let own = now.inverse().transform_point3(place);
+    let out = tender_box().push(own, radius);
+    if out == own { place } else { now.transform_point3(out) }
 }
 
 /// Back and forth between 0 and 1, with a rest at both ends.

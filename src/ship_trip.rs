@@ -845,6 +845,42 @@ mod tests {
         assert!(p.body() != SHIP);
     }
 
+    /// At the tender while it lies at the boom and while it crosses, from ahead, behind and the side. And in its way.
+    #[test]
+    fn nobody_flies_through_the_tender() {
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        let berth = &bodies.ship.berth;
+        let ship = &bodies.ship;
+        // Where it is, felt out from the ship's own numbers.
+        let find = |time: f64| crate::ship::tender_place(time);
+        for start in [120.0, 186.0, 215.0, 240.0, 360.0] {
+            for side in [DVec3::X, DVec3::Y, DVec3::Z, DVec3::NEG_Z] {
+                let mut p = Player::flying(bodies, berth.outside(dvec3(900.0, 400.0, 0.0)), DVec3::Y);
+                p.pass_time(start);
+                let mut time = start;
+                p.place_lander(berth.outside(find(time) + side * 70.0));
+                let mut nearest = f64::MAX;
+                for i in 0..900 {
+                    // For the last third, hands off, wherever that is.
+                    let to = berth.outside(find(time)) - p.eye().position;
+                    let look = face(&p, to.normalize()).clamp_length_max(0.1);
+                    let travel = if i < 600 { dvec2(0.0, 1.0) } else { DVec2::ZERO };
+                    p.step(&world, &Controls { look, travel, fast: true, ..Default::default() }, DT);
+                    time += DT;
+                    let middle = p.lander().0 + ship.roof() * 1.75;
+                    let gap = ship.tender_gap(middle, time);
+                    nearest = nearest.min(gap);
+                    // Wedged in between it and the boom, there is not quite room for both.
+                    let wedged = ship.distance(middle) < 2.4;
+                    assert!(gap > if wedged { 1.5 } else { 2.29 }, "{gap:.2} m from the tender at {time:.1} s from {side}");
+                    assert!(ship.distance(middle) > 2.0, "pushed into the ship at {time:.1} s");
+                }
+                assert!(nearest < 4.0, "never got near it: {nearest:.1} m at {start} s from {side}");
+            }
+        }
+    }
+
     /// Straight at the ship from every side with the stick held down: slowed, stopped and never inside.
     #[test]
     fn nobody_flies_through_the_hull() {

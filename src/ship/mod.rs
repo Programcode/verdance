@@ -508,6 +508,12 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
     (vertices, indices, parts)
 }
 
+/// Where the tender is after `time` seconds, on the ship's own axes.
+#[cfg(test)]
+pub fn tender_place(time: f64) -> DVec3 {
+    moving::places(time, 0.0)[Mover::Tender as usize].transform_point3(moving::DOCK)
+}
+
 /// The ship as something to bump into and stand on, in its place over the coast.
 pub fn hull(planet: &Planet) -> hull::Hull {
     let berth = Berth::new(planet, crate::trip::Sun::new(planet).at(0.0));
