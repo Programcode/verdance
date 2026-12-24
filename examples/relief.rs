@@ -402,6 +402,21 @@ fn moon(planet: &Arc<Planet>, out: &str, wanted: &dyn Fn(&str) -> bool) {
             let h = |m: f64| ground.height((spot + onward * (m / ground.radius())).normalize(), 1.0);
             println!("moon profile {m:>6} m out: {:>6.0} m, {:>3.0} degrees", h(m) - h(0.0), ((h(m + 5.0) - h(m - 5.0)) / 10.0).atan().to_degrees());
         }
+        // How high the wall's shadow reaches where the middle peak stands, and how much of the peak is above it.
+        let r = ground.radius();
+        let place = |x: f64, y: f64| (spot + (onward * x + onward.cross(spot) * y) / r).normalize();
+        let (top, x, y) = (0..6_400).map(|k| (4_700.0 + (k % 80) as f64 * 25.0, (k / 80) as f64 * 25.0 - 1_000.0)).map(|(x, y)| (ground.height(place(x, y), 1.0), x, y)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        let floor = ground.height(place(4_000.0, 0.0), 1.0);
+        let clear = |h: f64| (30..400).all(|k| {
+            let q = place(x, y) * (r + h) + sun * (k as f64 * 50.0);
+            q.length() - r > ground.height(q.normalize(), 20.0)
+        });
+        let edge = (0..400).map(|k| floor + k as f64 * 5.0).find(|h| clear(*h)).unwrap_or(f64::NAN);
+        println!("peak {:.0} m above the floor, {x:.0} m onward, {y:.0} m right; shadow reaches {:.0} m, so {:.0} m stand in the sun", top - floor, edge - floor, top - edge);
+        let eye = place(30.0, -20.0) * (r + ground.height(place(30.0, -20.0), 0.0) + 1.7);
+        let up = eye.normalize();
+        let rises = |x: f64, y: f64| { let q = place(x, y); let d = q * (r + ground.height(q, 5.0)) - eye; (d.dot(up) / d.length()).asin().to_degrees() };
+        println!("from the edge: peak at {:.1} degrees, skyline behind it at {:.1}", rises(x, y), (100..180).map(|k| rises(k as f64 * 100.0, y * k as f64 * 100.0 / x)).fold(-90.0, f64::max));
         // The steepest two metres anywhere on the way over the crest.
         let right = onward.cross(spot);
         let h = |x: f64, y: f64| ground.height((spot + (onward * x + right * y) / ground.radius()).normalize(), 0.0);
