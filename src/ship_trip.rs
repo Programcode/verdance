@@ -279,7 +279,7 @@ impl Script for ShipTrip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flight::test_bodies;
+    use crate::flight::{Aim, test_bodies};
 
     /// From the jungle to the window, by hand: into the bay, down on the pad, and on foot through both doors.
     #[test]
@@ -326,6 +326,36 @@ mod tests {
                 let place = bodies.ship.berth.inside(p.eye().position);
                 assert!((1.2..2.3).contains(&place.y) && place.x < 62.0, "got out to {place:.1}");
             }
+        }
+    }
+
+    /// Found and chosen the way the moon is: from above the landing, look at its light, hold the button and be taken there.
+    #[test]
+    fn a_held_button_flies_to_the_gate() {
+        const DT: f64 = 1.0 / 30.0;
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        for start in [Player::at_rest(&bodies.planet), Player::in_orbit(&bodies.planet)] {
+            let mut p = start;
+            for _ in 0..150 {
+                p.step(&world, &Controls { climb: 1.0, ..Default::default() }, DT);
+            }
+            let berth = &bodies.ship.berth;
+            let mut set = false;
+            let mut time = 0.0;
+            while !set || p.on_course() {
+                let way = (berth.position - p.eye().position).normalize();
+                let look = if set { DVec2::ZERO } else { face(&p, way).clamp_length_max(0.05) };
+                let act = matches!(p.aim(), Some(Aim::Across { to: SHIP, .. }));
+                p.step(&world, &Controls { look, act, ..Default::default() }, DT);
+                set |= p.on_course();
+                time += DT;
+                assert!(bodies.ship.distance(p.eye().position) > 1.0, "into the hull after {time:.0} s");
+                assert!(time < 240.0, "not there yet: {:.0}, set {set}", berth.inside(p.eye().position));
+            }
+            let gap = berth.inside(p.lander().0).distance(bodies.ship.gate);
+            println!("{time:.0} s to the gate, {gap:.0} m from it");
+            assert!(gap < 80.0, "stopped {gap:.0} m from the gate");
         }
     }
 

@@ -128,7 +128,7 @@ static BUILT: LazyLock<Build> = LazyLock::new(|| {
 });
 
 /// Beyond this nothing of the ship is drawn, not even its light.
-const FARTHEST: f64 = 1.5e6;
+const FARTHEST: f64 = 3.0e6;
 
 impl Ship {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, berth: Berth, sun: DVec3) -> Self {
@@ -311,7 +311,7 @@ impl Ship {
     }
 
     pub fn draw(&self, shadow: &Shadow, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
-        if self.away > FARTHEST || globals.frame.eye_height < 40_000.0 {
+        if self.away > FARTHEST {
             return;
         }
         pass.set_bind_group(0, &globals.bind_group, &[]);
@@ -383,7 +383,7 @@ fn add(ranges: &mut Vec<std::ops::Range<u32>>, p: &Part) {
 /// Metres from the eye at which parts of a size stop mattering.
 fn range(size: Size) -> f64 {
     match size {
-        Size::Hull => 1.0e6,
+        Size::Hull => 400_000.0,
         Size::Large => 12_000.0,
         Size::Small => 900.0,
         Size::Inside => 500.0,

@@ -781,14 +781,14 @@ fn bay(b: &mut Build) {
         let x = low.x + 4.0 + k as f32 * 9.6;
         for s in [-1.0f32, 1.0] {
             let z = s * high.z;
-            if s < 0.0 && (x - 45.3).abs() < 2.6 {
-                continue;
-            }
-            b.block(vec3(x - 0.6, 0.0, z), vec3(x + 0.6, high.y, z - s * 1.5), RIB);
+            // Over the door one starts higher.
+            let door = s < 0.0 && (x - 45.3).abs() < 2.6;
+            let foot = if door { 4.4 } else { 0.0 };
+            long(b, vec3(x - 0.6, foot, z), vec3(x + 0.6, high.y, z - s * 1.5), RIB);
             let ring = |d: f32| [vec3(x + d, high.y - 1.8, z - s * 1.5), vec3(x + d, high.y - 1.8, z - s * 7.5), vec3(x + d, high.y - 7.8, z - s * 1.5)];
             b.solid(&[ring(-0.35), ring(0.35)], RIB);
             // A lamp on every other rib, throwing light down the wall.
-            if k % 2 == 0 {
+            if k % 2 == 0 && !door {
                 b.block(vec3(x - 0.45, 6.0, z - s * 1.5), vec3(x + 0.45, 6.35, z - s * 2.1), Paint::lamp(WARM, 16.0));
                 b.block(vec3(x - 0.6, 6.35, z - s * 1.5), vec3(x + 0.6, 6.5, z - s * 2.3), RIB);
                 b.lamps.push(Lamp { pos: vec3(x, 5.8, z - s * 2.4), color: Vec3::from(WARM) * 130.0, facing: vec3(0.0, -0.9, -s * 0.45), shines_on_all: true });
@@ -819,6 +819,9 @@ fn bay(b: &mut Build) {
     }
     pad(b);
     stores(b);
+    bay_walls(b);
+    walkway(b);
+    cart(b, vec3(20.5, 0.0, 14.5));
     // Pipes along the back wall, and the booth over it.
     for (k, y) in [2.6f32, 3.1, 3.9, 10.5, 11.4].into_iter().enumerate() {
         let r = [0.12, 0.12, 0.28, 0.4, 0.16][k];
@@ -838,6 +841,186 @@ fn bay(b: &mut Build) {
     b.lamps.push(Lamp { pos: vec3(low.x + 9.0, 15.6, 12.0), color: Vec3::from(WARM) * 70.0, facing: Vec3::X, shines_on_all: false });
     door_frame(b, low.z, 1.0);
     b.lamps.push(Lamp { pos: vec3(45.3, 3.4, low.z + 1.2), color: Vec3::from(WARM) * 26.0, facing: Vec3::ZERO, shines_on_all: true });
+}
+
+/// A box cut into pieces along its longest side, so that lamps fade along it.
+fn long(b: &mut Build, a: Vec3, e: Vec3, paint: Paint) {
+    let (a, e) = (a.min(e), a.max(e));
+    let d = e - a;
+    let axis = if d.y >= d.x && d.y >= d.z { Vec3::Y } else if d.x >= d.z { Vec3::X } else { Vec3::Z };
+    let n = (d.max_element() / 2.6).ceil().max(1.0);
+    let step = axis * d.max_element() / n;
+    for i in 0..n as usize {
+        let from = a + step * i as f32;
+        b.block(from, from + d - axis * d.max_element() + step, paint);
+    }
+}
+
+/// One wall of a room: a corner on the deck, the way along it, and the way out into the room.
+#[derive(Clone, Copy)]
+struct Wall {
+    at: Vec3,
+    along: Vec3,
+    out: Vec3,
+}
+
+impl Wall {
+    /// A box on it: metres along, up and out of one corner, then of the other.
+    fn put(self, b: &mut Build, from: [f32; 3], to: [f32; 3], paint: Paint) {
+        let place = |[u, y, d]: [f32; 3]| self.at + self.along * u + Vec3::Y * y + self.out * d;
+        long(b, place(from), place(to), paint);
+    }
+}
+
+/// What makes the bay's walls more than sheets: a dark, striped foot, beams between the ribs, battens, cables and numbers.
+fn bay_walls(b: &mut Build) {
+    let (low, high) = (BAY_LOW, BAY_HIGH);
+    let back = Wall { at: low, along: Vec3::Z, out: Vec3::X };
+    let near = Wall { at: low, along: Vec3::X, out: Vec3::Z };
+    let far = Wall { at: low.with_z(high.z), along: Vec3::X, out: Vec3::NEG_Z };
+    let (dark, pale) = (Paint { skin: Skin::Panels, ..DARK }, Paint { skin: Skin::Plain, ..CREAM });
+    let shade = Paint::new([0.20, 0.19, 0.165], 0.55, 0.0, Skin::Plain);
+    for (wall, length, door) in [(back, high.z - low.z, false), (near, high.x - low.x, true), (far, high.x - low.x, false)] {
+        // Left and right of the door.
+        let (d0, d1) = (DOOR[0] - low.x - 0.5, DOOR[1] - low.x + 0.5);
+        let parts = if door { vec![[0.0, d0], [d1, length]] } else { vec![[0.0, length]] };
+        for [u0, u1] in parts {
+            wall.put(b, [u0, 0.0, 0.0], [u1, 3.3, 0.14], dark);
+            wall.put(b, [u0, 0.0, 0.0], [u1, 0.35, 0.3], RIB);
+            wall.put(b, [u0, 3.3, 0.0], [u1, 3.62, 0.17], FRAME);
+        }
+        // Beams from rib to rib, and battens above and below them.
+        for y in [8.0f32, 14.6, 20.2] {
+            wall.put(b, [0.0, y, 0.0], [length, y + 0.5, 0.55], RIB);
+            wall.put(b, [0.0, y - 0.12, 0.0], [length, y, 0.75], RIB);
+        }
+        let mut u = 0.8;
+        while u < length - 0.4 {
+            wall.put(b, [u, 8.5, 0.0], [u + 0.26, 14.5, 0.2], shade);
+            wall.put(b, [u, 15.1, 0.0], [u + 0.26, 20.1, 0.2], shade);
+            u += 1.2;
+        }
+        wall.put(b, [0.0, 20.7, 0.0], [length, 26.0, 0.1], dark);
+    }
+    // A tray of cables along the far side, dropping to a box on every other rib.
+    far.put(b, [0.0, 12.5, 1.5], [67.0, 12.6, 2.3], STEEL);
+    for (k, r) in [0.11f32, 0.07, 0.07, 0.13].into_iter().enumerate() {
+        let (y, z) = (12.6 + r, high.z - 1.62 - 0.17 * k as f32);
+        b.pipe(&[vec3(low.x, y, z), vec3(high.x, y, z)], r, 7, [CABLE, FRAME, CABLE, PIPE][k]);
+    }
+    for k in 0..7 {
+        let u = 4.0 + k as f32 * 9.6;
+        far.put(b, [u - 0.4, 12.2, 1.5], [u + 0.4, 12.5, 2.4], RIB);
+        if k % 2 == 1 {
+            far.put(b, [u - 0.35, 1.3, 1.5], [u + 0.35, 2.5, 1.85], FRAME);
+            for d in [-0.15f32, 0.0, 0.15] {
+                let x = low.x + u + d;
+                b.pipe(&[vec3(x, 2.5, high.z - 1.6), vec3(x, 12.5, high.z - 1.6)], 0.045, 6, CABLE);
+            }
+        }
+    }
+    // The bay's number, stencilled: large on the back wall, small beside the way on.
+    number(b, back, [40.6, 4.3], 3.5, 0.03, pale);
+    number(b, near, [54.6, 4.4], 2.5, 0.03, pale);
+    // A painted lane from the ring to the door.
+    for k in 0..7 {
+        let t = |k: f32| vec3(38.6, 0.012, -9.0).lerp(vec3(45.3, 0.012, -28.6), k / 7.0);
+        let (p, q) = (t(k as f32), t(k as f32 + 0.62));
+        let side = (q - p).cross(Vec3::Y).normalize() * 0.16;
+        b.face(&[p - side, p + side, q + side, q - side], STRIPE);
+    }
+}
+
+/// 07 in stencil letters, `tall` metres high, from its lower left corner as `along` runs. `off` is how far the paint stands out.
+fn number(b: &mut Build, wall: Wall, at: [f32; 2], tall: f32, off: f32, paint: Paint) {
+    let (w, t) = (tall * 0.56, tall * 0.17);
+    // A room is seen from inside, where some walls run right to left.
+    let flip = wall.along.cross(Vec3::Y).dot(wall.out) < 0.0;
+    let bar = |b: &mut Build, x0: f32, y0: f32, x1: f32, y1: f32| {
+        let whole = tall * 1.32;
+        let (x0, x1) = if flip { (whole - x0, whole - x1) } else { (x0, x1) };
+        wall.put(b, [at[0] + x0, at[1] + y0, 0.0], [at[0] + x1, at[1] + y1, off + 0.02], paint);
+    };
+    let gap = tall * 0.035;
+    // 0, with the two bridges that keep a stencil in one piece.
+    for (y0, y1) in [(0.0, tall * 0.5 - gap), (tall * 0.5 + gap, tall)] {
+        bar(b, 0.0, y0, t, y1);
+        bar(b, w - t, y0, w, y1);
+    }
+    bar(b, t + gap, 0.0, w - t - gap, t);
+    bar(b, t + gap, tall - t, w - t - gap, tall);
+    // 7.
+    let x = w + tall * 0.2;
+    bar(b, x, tall - t, x + w - t - gap, tall);
+    bar(b, x + w - t, 0.0, x + w, tall);
+}
+
+/// A gallery halfway up two walls, with a rail and a doorway where somebody has left the light on.
+fn walkway(b: &mut Build) {
+    let (low, high) = (BAY_LOW, BAY_HIGH);
+    let (y, wide) = (8.5f32, 3.0f32);
+    let near = [vec3(low.x, y - 0.25, low.z), vec3(high.x, y, low.z + wide)];
+    let back = [vec3(low.x, y - 0.25, low.z + wide), vec3(low.x + wide, y, 1.0)];
+    for [a, e] in [near, back] {
+        long(b, a, e, Paint { skin: Skin::Plain, ..DARK });
+        b.wall(a, e.with_y(y + 1.2));
+    }
+    let edge = [vec3(high.x, y, low.z + wide), vec3(low.x + wide, y, low.z + wide), vec3(low.x + wide, y, 1.0), vec3(low.x, y, 1.0)];
+    for w in edge.windows(2) {
+        let (p, q) = (w[0], w[1]);
+        for (h, t) in [(0.55f32, 0.05f32), (1.1, 0.08)] {
+            b.beam(p + Vec3::Y * h, q + Vec3::Y * h, t, t, Vec3::Y, FRAME);
+        }
+        let toe = Vec3::splat(0.05);
+        long(b, p.min(q) - toe.with_y(0.25), p.max(q) + toe.with_y(0.12), STRIPE);
+        let n = (p.distance(q) / 2.4).round().max(1.0);
+        for k in 0..=n as usize {
+            let m = p.lerp(q, k as f32 / n);
+            b.beam(m, m + Vec3::Y * 1.1, 0.07, 0.07, Vec3::Z, FRAME);
+        }
+    }
+    // Brackets underneath.
+    for k in 0..14 {
+        let x = low.x + 1.6 + k as f32 * 4.8;
+        b.beam(vec3(x, y - 0.3, low.z + wide - 0.2), vec3(x, y - 2.6, low.z + 0.1), 0.18, 0.18, Vec3::X, RIB);
+    }
+    // The doorway, on the back wall.
+    let (z0, z1, top) = (-15.4f32, -13.0f32, y + 2.5);
+    let x = low.x;
+    b.block(vec3(x, y, z0), vec3(x + 0.26, top, z1), Paint::lamp([1.0, 0.70, 0.40], 3.4));
+    for (a, e) in [([z0 - 0.4, y], [z0, top + 0.4]), ([z1, y], [z1 + 0.4, top + 0.4]), ([z0, top], [z1, top + 0.4])] {
+        b.block(vec3(x, a[1], a[0]), vec3(x + 0.6, e[1], e[0]), FRAME);
+    }
+    // A jacket on a hook, dark against the light.
+    b.block(vec3(x + 0.26, y + 0.9, z0 + 0.25), vec3(x + 0.42, y + 1.9, z0 + 0.75), CLOTH);
+    b.lamps.push(Lamp { pos: vec3(x + 1.2, y + 1.6, -14.2), color: Vec3::from(WARM) * 55.0, facing: vec3(1.0, -0.1, 0.0), shines_on_all: false });
+    // The ladder up to it.
+    let (z, x) = (-6.0f32, low.x + wide + 0.25);
+    for s in [-0.28f32, 0.28] {
+        b.beam(vec3(x, 0.0, z + s), vec3(x, y + 1.1, z + s), 0.07, 0.07, Vec3::X, FRAME);
+    }
+    for k in 1..28 {
+        let h = k as f32 * 0.31;
+        b.beam(vec3(x, h, z - 0.28), vec3(x, h, z + 0.28), 0.045, 0.045, Vec3::Y, FRAME);
+    }
+    b.wall(vec3(x - 0.2, 0.0, z - 0.4), vec3(x + 0.2, y, z + 0.4));
+}
+
+/// A low cart with a load, left beside the ring.
+fn cart(b: &mut Build, m: Vec3) {
+    let at = |x: f32, y: f32, z: f32| m + vec3(x, y, z);
+    b.block(at(-1.7, 0.42, -0.95), at(1.7, 0.60, 0.95), STRIPE);
+    b.block(at(-1.6, 0.30, -0.8), at(1.6, 0.42, 0.8), RIB);
+    for (x, z) in [(-1.15f32, -0.98f32), (1.15, -0.98), (-1.15, 0.76), (1.15, 0.76)] {
+        b.tapered(&[(at(x, 0.28, z), 0.28), (at(x, 0.28, z + 0.22), 0.28)], 16, CABLE);
+        b.tapered(&[(at(x, 0.28, z - 0.02), 0.12), (at(x, 0.28, z + 0.24), 0.12)], 10, STEEL);
+    }
+    b.pipe(&[at(-1.7, 0.5, 0.35), at(-2.05, 1.1, 0.35), at(-2.05, 1.1, -0.35), at(-1.7, 0.5, -0.35)], 0.03, 8, STEEL);
+    b.block(at(-1.3, 0.6, -0.75), at(-0.1, 1.45, 0.7), Paint { skin: Skin::Panels, ..RUST });
+    b.block(at(-1.33, 0.95, -0.78), at(-0.07, 1.03, 0.73), RIB);
+    b.block(at(0.1, 0.6, -0.6), at(1.4, 1.1, 0.4), Paint { skin: Skin::Plain, ..CREAM });
+    b.tapered(&[(at(0.45, 1.1, -0.1), 0.2), (at(0.45, 1.6, -0.1), 0.2), (at(0.45, 1.68, -0.1), 0.1)], 14, BRASS);
+    b.wall(at(-1.8, 0.0, -1.0), at(1.8, 1.5, 1.0));
 }
 
 /// Where the lander sets down: a ring painted on the deck, with lamps let into it.
@@ -1022,12 +1205,61 @@ fn gallery(b: &mut Build) {
         b.block(vec3(x - 0.17, 0.33, z0 - 0.02), vec3(x + 0.67, 0.37, z1 + 0.02), BRASS);
         b.wall(vec3(x - 0.15, 0.0, z0), vec3(x + 0.65, 0.7, z1));
     }
+    b.crate_(vec3(42.3, 0.0, -83.6), vec3(42.8, 0.36, -78.9), RIB);
+    b.block(vec3(42.15, 0.36, -84.0), vec3(42.95, 0.5, -78.5), CLOTH);
+    b.block(vec3(42.13, 0.33, -84.02), vec3(42.97, 0.37, -78.48), BRASS);
+    b.wall(vec3(42.15, 0.0, -84.0), vec3(42.95, 0.7, -78.5));
+    gallery_walls(b);
     telescope(b, vec3(58.6, 0.0, -73.2));
     // Beds of the valley's own soil against the inner wall, for later.
     for (z0, z1) in [(-84.5f32, -76.5f32), (-73.0, -66.5)] {
         b.crate_(vec3(low.x + 0.9, 0.0, z0), vec3(low.x + 2.3, 0.7, z1), FRAME);
         b.block(vec3(low.x + 1.0, 0.66, z0 + 0.1), vec3(low.x + 2.2, 0.72, z1 - 0.1), Paint::new([0.035, 0.024, 0.016], 0.95, 0.0, Skin::Plain));
         plants(b, vec3(low.x + 1.6, 0.7, 0.0), z0 + 0.4, z1 - 0.4);
+    }
+}
+
+/// Quiet walls: green panelling with a brass line on top, slim posts at even steps, and three long banners.
+fn gallery_walls(b: &mut Build) {
+    let (low, high) = (GALLERY_LOW, GALLERY_HIGH);
+    let green = Paint::new([0.040, 0.075, 0.062], 0.42, 0.0, Skin::Plain);
+    let post = Paint::new([0.085, 0.080, 0.070], 0.40, 0.0, Skin::Plain);
+    let inner = Wall { at: low, along: Vec3::Z, out: Vec3::X };
+    let bow = Wall { at: low, along: Vec3::X, out: Vec3::Z };
+    let stern = Wall { at: low.with_z(high.z), along: Vec3::X, out: Vec3::NEG_Z };
+    let (d0, d1) = (DOOR[0] - low.x - 0.45, DOOR[1] - low.x + 0.45);
+    let x = high.x - low.x;
+    for (wall, u0, u1) in [(inner, 0.0, high.z - low.z), (bow, 0.0, x), (stern, 0.0, d0), (stern, d1, x)] {
+        let n = ((u1 - u0) / 1.3).round().max(1.0);
+        let step = (u1 - u0) / n;
+        for k in 0..n as usize {
+            let u = u0 + k as f32 * step;
+            wall.put(b, [u + 0.05, 0.22, 0.0], [u + step - 0.05, 2.75, 0.10], green);
+        }
+        wall.put(b, [u0, 0.0, 0.0], [u1, 0.2, 0.16], RIB);
+        wall.put(b, [u0, 2.80, 0.0], [u1, 2.88, 0.15], BRASS);
+    }
+    for wall in [bow, stern] {
+        for k in 0..6 {
+            let u = 1.9 + k as f32 * 4.44;
+            // None through the door.
+            let foot = if wall.out.z < 0.0 && u > d0 - 0.4 && u < d1 + 0.4 { 3.4 } else { 0.0 };
+            wall.put(b, [u - 0.2, foot, 0.0], [u + 0.2, high.y - 0.8, 0.42], post);
+            wall.put(b, [u - 0.045, foot.max(2.9), 0.42], [u + 0.045, high.y - 0.8, 0.45], BRASS);
+        }
+        wall.put(b, [0.0, 11.9, 0.0], [x, 12.25, 0.3], post);
+    }
+    for k in 0..3 {
+        let u = 4.12 + k as f32 * 8.88;
+        let (a, e) = (u - 1.0, u + 1.0);
+        if e > x {
+            continue;
+        }
+        bow.put(b, [a, 4.2, 0.12], [e, 11.5, 0.17], CLOTH);
+        bow.put(b, [a, 5.0, 0.165], [e, 5.25, 0.185], BRASS);
+        for y in [4.1f32, 11.45] {
+            bow.put(b, [a - 0.1, y, 0.1], [e + 0.1, y + 0.1, 0.22], BRASS);
+        }
     }
 }
 

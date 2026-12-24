@@ -222,7 +222,7 @@ fn place_x() -> vec3f { return vec3f(place.x.x, place.y.x, place.z.x); }
 fn place_y() -> vec3f { return vec3f(place.x.y, place.y.y, place.z.y); }
 fn place_z() -> vec3f { return vec3f(place.x.z, place.y.z, place.z.z); }
 
-// From far off the ship is a point of light, like a star that does not twinkle but beats.
+// From far off the ship is a point of light. Even by day, from under the trees: an amber star that beats.
 struct Spark {
     @builtin(position) clip: vec4f,
     @location(0) at: vec2f,
@@ -232,18 +232,23 @@ struct Spark {
 fn spark_vs(@builtin(vertex_index) i: u32) -> Spark {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
     let middle = frame.view_proj * vec4f(place.x.w, place.y.w, place.z.w, 1.0);
-    let wide = 3.2 / frame.size * frame.size.y / 540.0;
+    let wide = 4.6 / frame.size * frame.size.y / 540.0;
     return Spark(vec4f(middle.xy + corner * wide * middle.w * 2.0, middle.zw), corner);
 }
 
 @fragment
 fn spark_fs(in: Spark) -> @location(0) vec4f {
     let far = length(vec3f(place.x.w, place.y.w, place.z.w));
-    // Only above the air, and gone once the ship itself can be seen.
-    let shown = smoothstep(40000.0, 90000.0, frame.eye_height) * smoothstep(30000.0, 90000.0, far) * (1.0 - smoothstep(1.2e6, 1.5e6, far));
-    let beat = 0.45 + 0.55 * pow(0.5 + 0.5 * cos(frame.time * 2.4), 6.0);
-    let spot = exp(-dot(in.at, in.at) * 4.5);
+    // Gone once the ship itself can be seen.
+    let shown = smoothstep(30000.0, 90000.0, far) * (1.0 - smoothstep(2.4e6, 2.9e6, far));
+    // Down in the air it has the bright sky to beat.
+    let strong = mix(4.0, 1.0, smoothstep(10000.0, 90000.0, frame.eye_height));
+    let beat = 0.5 + 0.5 * pow(0.5 + 0.5 * cos(frame.time * 2.4), 4.0);
+    // A round middle and four short rays that come and go with the beat.
+    let a = abs(in.at);
+    let rays = exp(-min(a.x, a.y) * 14.0 - max(a.x, a.y) * 2.6) * (beat - 0.4);
+    let spot = exp(-dot(in.at, in.at) * 9.0) + rays;
     // It counts as something solid, or the sky would be painted over it.
-    if spot * shown < 0.1 { discard; }
-    return vec4f(vec3f(1.0, 0.72, 0.42) * 7.0 * spot * beat * shown, 0.0);
+    if spot * shown < 0.12 { discard; }
+    return vec4f(vec3f(1.0, 0.62, 0.30) * 9.0 * strong * spot * beat * shown, 0.0);
 }
