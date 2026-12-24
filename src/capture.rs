@@ -14,6 +14,7 @@ use crate::flight::{EMBER, Ground, MOON, Player, SHIP, World};
 use crate::forest::Trees;
 use crate::forest::PlantsMissing;
 use crate::gpu::Gpu;
+use crate::curious::{self, Curious};
 use crate::hud::Hud;
 use crate::input::Device;
 use crate::pilot::{Pilot, Stage};
@@ -46,6 +47,8 @@ capture --out DIR
   --size 1280x720        picture size
   --fps 2                pictures per second of trip
   --samples 8            frames averaged into each picture, 0 to draw as in play
+  --curious SEED         let a stand-in who was told nothing look for places for ten minutes
+  --at-lake              start that by the mountain lake
   --played               fly with the real controls and a stand-in player, and show the hints
   --jpeg                 small files instead of exact ones
   --live-streaming       load on the clock instead of waiting, to show stalls and popping
@@ -68,6 +71,8 @@ struct Options {
     live: bool,
     samples: u32,
     played: bool,
+    curious: Option<u64>,
+    at_lake: bool,
     jpeg: bool,
 }
 
@@ -150,6 +155,8 @@ fn parse(args: &[String]) -> Options {
         live: false,
         samples: 2,
         played: false,
+        curious: None,
+        at_lake: false,
         jpeg: false,
     };
     let mut all = false;
@@ -195,6 +202,8 @@ fn parse(args: &[String]) -> Options {
             "--samples" => o.samples = number(value()) as u32,
             "--jpeg" => o.jpeg = true,
             "--played" => o.played = true,
+            "--curious" => o.curious = Some(number(value()) as u64),
+            "--at-lake" => o.at_lake = true,
             "--moon" => o.away = Some(MOON),
             "--ember" => o.away = Some(EMBER),
             "--ship" => o.away = Some(SHIP),
@@ -229,6 +238,9 @@ pub fn run(args: &[String]) {
     eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
     renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
     let target = Readback::new(&gpu, o.size);
+    if let Some(seed) = o.curious {
+        return wander(&gpu, Sun::bodies(planet), &mut renderer, &target, &o, seed);
+    }
     if o.played {
         return play(&gpu, Sun::bodies(planet), &mut renderer, &target, &o);
     }
@@ -337,6 +349,7 @@ fn play(gpu: &Gpu, bodies: Bodies, renderer: &mut Renderer, target: &Readback, o
     let mut player = Player::in_orbit(planet);
     let mut pilot = Pilot::default();
     let mut hud = Hud::new(gpu, FORMAT);
+    hud.patient = true;
     let every = (60.0 / o.fps).round().max(1.0) as usize;
     let mut log = Vec::new();
     for tick in 0.. {
@@ -346,7 +359,7 @@ fn play(gpu: &Gpu, bodies: Bodies, renderer: &mut Renderer, target: &Readback, o
         }
         let controls = pilot.controls(&player, TICK);
         trees.follow(&renderer.forest, player.eye().position);
-        player.step(&World { bodies: &bodies, drawn: None, trunks: &trees.near }, &controls, TICK);
+        player.step(&World { bodies: &bodies, drawn: None, trunks: &trees.near, leaves: &trees.crowns }, &controls, TICK);
         let eye = player.eye();
         let view = View {
             eye: eye.position,
@@ -355,7 +368,7 @@ fn play(gpu: &Gpu, bodies: Bodies, renderer: &mut Renderer, target: &Readback, o
             sun_dir: sun.at(seconds).as_vec3(),
             time: seconds,
         };
-        hud.update(gpu, &player, &view, o.size, Device::Controller, TICK);
+        hud.update(gpu, &bodies, &player, &view, o.size, Device::Controller, TICK);
         let wanted = seconds >= o.from && seconds <= o.to;
         if tick % every != 0 || !wanted {
             continue;
@@ -377,6 +390,82 @@ fn play(gpu: &Gpu, bodies: Bodies, renderer: &mut Renderer, target: &Readback, o
     write_json(&o.out.join("played.json"), &log);
     contact_sheet(&o.out, &log.iter().map(|f| f.file.as_str()).collect::<Vec<_>>());
     println!("Wrote {} pictures to {}", log.len(), o.out.display());
+}
+
+/// Let someone who was told nothing loose, and write down what they find.
+fn wander(gpu: &Gpu, bodies: Bodies, renderer: &mut Renderer, target: &Readback, o: &Options, seed: u64) {
+    let mut trees = Trees::default();
+    let sun = Sun::new(&bodies.planet);
+    let mut player = if o.at_lake { Player::by_the_lake(&bodies) } else { Player::in_orbit(&bodies.planet) };
+    let mut person = Curious::new(seed);
+    let mut hud = Hud::new(gpu, FORMAT);
+    hud.patient = true;
+    let (mut log, mut found, mut files) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut said, mut pictures, mut was_on_course) = (0, 0, false);
+    let mut glimpse: Option<(i32, image::RgbImage)> = None;
+    let end = if o.to.is_finite() { o.to } else { 600.0 };
+    for tick in 0.. {
+        let seconds = tick as f64 * TICK;
+        if seconds > end {
+            break;
+        }
+        let controls = person.controls(&player, &bodies, hud.says(), hud.invites(), TICK);
+        // Trees matter only to walkers here, and this one stands still.
+        if player.walking() {
+            trees.follow(&renderer.forest, player.eye().position);
+        }
+        let aim = player.aim();
+        player.step(&World { bodies: &bodies, drawn: None, trunks: &trees.near, leaves: &trees.crowns }, &controls, TICK);
+        let eye = player.eye();
+        let view = View {
+            eye: eye.position,
+            rotation: eye.rotation,
+            fov_y: eye.fov_y as f32,
+            sun_dir: sun.at(seconds).as_vec3(),
+            time: seconds,
+        };
+        hud.update(gpu, &bodies, &player, &view, o.size, Device::Keyboard, TICK);
+        let chosen = player.on_course() && !was_on_course;
+        was_on_course = player.on_course();
+        if chosen && let Some(aim) = aim {
+            let name = curious::called(&bodies, aim);
+            println!("{seconds:6.1} s  sets off for {name}");
+            found.push((seconds, name));
+        }
+        for (when, words) in &person.diary[said..] {
+            println!("{when:6.1} s  {words}");
+            log.push((*when, words.clone()));
+        }
+        said = person.diary.len();
+        if !person.wants_to_look() && !chosen {
+            glimpse = None;
+            continue;
+        }
+        if !chosen && glimpse.as_ref().is_some_and(|g| tick < g.0 + 20) {
+            continue;
+        }
+        settle(gpu, renderer, &view);
+        renderer.lander.pose = Some(player.lander());
+        renderer.ship.set(player.ship());
+        let picture = target.draw_with(gpu, renderer, &view, o.samples, Some(&hud));
+        let screen = image::DynamicImage::from(picture).to_rgb8();
+        if person.wants_to_look() {
+            // Eyes see change: look twice, a moment apart.
+            let Some((_, before)) = &glimpse else {
+                glimpse = Some((tick, screen));
+                continue;
+            };
+            person.look(before, &screen, &view, &player);
+            glimpse = None;
+        }
+        pictures += 1;
+        let file = format!("seen_{:04}.jpg", seconds as u32);
+        screen.save(o.out.join(&file)).expect("could not write the picture");
+        files.push(file);
+    }
+    write_json(&o.out.join("wander.json"), &(&found, &log));
+    contact_sheet(&o.out, &files.iter().map(|f| f.as_str()).collect::<Vec<_>>());
+    println!("Looked {pictures} times. Set off {} times: {found:?}", found.len());
 }
 
 #[derive(Serialize)]

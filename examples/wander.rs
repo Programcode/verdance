@@ -87,7 +87,7 @@ struct Scene {
 impl Scene {
     fn step(&mut self, p: &mut Player, c: &Controls) {
         self.trees.follow(&self.renderer.forest, p.eye().position);
-        p.step(&World { bodies: &self.bodies, drawn: None, trunks: &self.trees.near }, c, DT);
+        p.step(&World { bodies: &self.bodies, drawn: None, trunks: &self.trees.near, leaves: &self.trees.crowns }, c, DT);
     }
 
     fn picture(&mut self, p: &Player, name: &str, note: String) {

@@ -7,6 +7,18 @@ struct Hud {
     scale: f32,
     // Plate pixels per design pixel.
     fine: f32,
+    // The ring round a place not visited yet: how far closed in, where, light in its middle, strength.
+    near: f32,
+    lure_x: f32,
+    lure_y: f32,
+    glow_r: f32,
+    glow_g: f32,
+    glow_b: f32,
+    lure_alpha: f32,
+    // Radius of both rings, and how far a ripple has closed in on the second.
+    ring_wide: f32,
+    lure_wide: f32,
+    ripple: f32,
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
 @group(0) @binding(1) var plate: texture_2d<f32>;
@@ -27,8 +39,15 @@ fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) kind: u32) -> Quad
         vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0),
         vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
     );
-    let half = select(PLATE * 0.5 + 40.0, vec2f(44.0), kind == 0u);
-    let middle = select(vec2f(hud.size.x * 0.5, hud.size.y - 118.0 * hud.scale), hud.ring, kind == 0u);
+    var half = PLATE * 0.5 + 40.0;
+    var middle = vec2f(hud.size.x * 0.5, hud.size.y - 118.0 * hud.scale);
+    if kind == 0u {
+        half = vec2f(hud.ring_wide + 25.0);
+        middle = hud.ring;
+    } else if kind == 2u {
+        half = vec2f(hud.lure_wide + 82.0);
+        middle = vec2f(hud.lure_x, hud.lure_y);
+    }
     let at = corners[i] * half;
     let pixel = middle + at * hud.scale;
     let ndc = pixel / hud.size * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
@@ -52,7 +71,7 @@ fn fs(in: Quad) -> @location(0) vec4f {
     let px = 1.0 / hud.scale;
     if in.kind == 0u {
         let r = length(in.at);
-        let radius = 19.0 - 3.0 * hud.fill;
+        let radius = hud.ring_wide - 3.0 * hud.fill;
         let thin = 1.0 - smoothstep(0.7, 0.7 + px, abs(r - radius));
         // Clockwise from the top.
         let turn = fract(atan2(in.at.x, -in.at.y) / 6.2831853 + 1.0);
@@ -60,6 +79,19 @@ fn fs(in: Quad) -> @location(0) vec4f {
         let swept = thick * step(turn, hud.fill) * step(0.001, hud.fill);
         let shade = 1.0 - smoothstep(0.0, 7.0, abs(r - radius));
         return ink(max(thin * 0.75, swept), shade * 0.7, hud.ring_alpha);
+    }
+    if in.kind == 2u {
+        // Wide and hardly there from the side, down to the size of the other ring when looked at.
+        let r = length(in.at);
+        let radius = hud.lure_wide + mix(34.0, 2.0, smoothstep(0.0, 0.9, hud.near));
+        // Every now and then another one closes in on it and melts into it.
+        let run = saturate(hud.ripple * 2.0);
+        let outer = radius + 34.0 * (1.0 - run) * (1.0 - run);
+        let echo = (1.0 - smoothstep(0.6, 0.6 + px, abs(r - outer))) * run * (1.0 - run) * 3.2;
+        let thin = max(1.0 - smoothstep(0.6, 0.6 + px, abs(r - radius)), echo);
+        let shade = 1.0 - smoothstep(0.0, 6.0, abs(r - radius));
+        let glow = vec3f(hud.glow_r, hud.glow_g, hud.glow_b) * exp(-r * r / 90.0) * 0.5 * hud.near * hud.lure_alpha;
+        return ink(thin * 0.75, shade * 0.5, hud.lure_alpha) + vec4f(glow, 0.0);
     }
     let line = letters(in.at);
     var shade = 0.0;

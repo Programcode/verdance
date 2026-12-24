@@ -71,6 +71,12 @@ impl Hull {
         moving::tender_gap(self.berth.inside(position), time)
     }
 
+    /// Whether a lander at a position can set off in a direction: well outside, with no part of the ship in the way.
+    pub fn lets_go(&self, position: DVec3, toward: DVec3) -> bool {
+        let p = self.berth.inside(position);
+        self.all.distance(p) > 15.0 && !self.all.between(p, p + self.berth.rotation.inverse() * toward * 1.0e6)
+    }
+
     /// Straight up from the decks, in planet space.
     pub fn roof(&self) -> DVec3 {
         self.berth.rotation * DVec3::Y

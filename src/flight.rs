@@ -9,6 +9,7 @@ use crate::input::Controls;
 use crate::ship::design::GLOBES;
 use crate::ship::{State, lift};
 use crate::ship::voyage::{self, Carry, Course as Voyage};
+use crate::places::{Place, SPOTS, Sight, Spot};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
 use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
@@ -32,6 +33,8 @@ const EYE: f64 = 1.68;
 const BODY: f64 = 0.45;
 /// How long the act button is held to set a course.
 const HOLD_SECONDS: f64 = 0.55;
+/// Someone standing looks up at a place when it is this near the middle of the view, radians.
+const GLANCE: f64 = 0.34;
 const FOV: f64 = 0.96;
 /// Getting in or out.
 const CLIMB_SECONDS: f64 = 1.5;
@@ -55,11 +58,13 @@ pub struct World<'a> {
     pub drawn: Option<&'a dyn Fn(usize, DVec3) -> Option<f64>>,
     /// Trees and stones close enough to bump into, measured from the centre of the body they stand on.
     pub trunks: &'a [Trunk],
+    /// Tree crowns around someone on the ground, as balls: middle and radius. They hide what is behind them.
+    pub leaves: &'a [(DVec3, f64)],
 }
 
 impl<'a> World<'a> {
     pub fn of(bodies: &'a Bodies) -> Self {
-        Self { bodies, drawn: None, trunks: &[] }
+        Self { bodies, drawn: None, trunks: &[], leaves: &[] }
     }
 }
 
@@ -359,6 +364,16 @@ pub struct Player {
     clock: f64,
     /// Whether this landing has already been walked.
     walked: bool,
+    /// Named places that can be seen from here, and the clock when that was last worked out.
+    sights: Vec<Sight>,
+    sighted: f64,
+    /// The one looked at from the ground, and for how long.
+    wish: Option<Place>,
+    wished: f64,
+    /// Where the course goes, if it has a name.
+    bound: Option<Place>,
+    /// Places the player has been to.
+    been: Vec<Place>,
     blocked: Option<Hint>,
     /// On the way from ground that can't be stood on to the nearest that can.
     ferry: Option<Ferry>,
@@ -421,6 +436,12 @@ impl Player {
             spent: false,
             clock: 0.0,
             walked: false,
+            sights: Vec::new(),
+            sighted: f64::MIN,
+            wish: None,
+            wished: 0.0,
+            bound: None,
+            been: Vec::new(),
             blocked: None,
             ferry: None,
             in_vain: f64::MIN,
@@ -447,6 +468,20 @@ impl Player {
         p.lander.up = ground_normal(&ground, site.landing, SKIDS);
         p.lander.heading = ahead;
         p.look = aim_point(p.lander.position, surface_point(planet, site.landmark), site.landing);
+        p.mode = Mode::Parked;
+        p
+    }
+
+    /// In the lander by the mountain lake, facing the wall across the water.
+    pub fn by_the_lake(bodies: &Bodies) -> Self {
+        let mut p = Self::in_orbit(&bodies.planet);
+        let (lake, wall) = bodies.planet.haven();
+        let ground = Ground::of(&*bodies.planet);
+        let ahead = tangent(wall, lake);
+        p.lander.position = parked(&ground, lake, ahead).0;
+        p.lander.up = ground_normal(&ground, lake, SKIDS);
+        p.lander.heading = ahead;
+        p.look = (ahead + lake * 0.1).normalize();
         p.mode = Mode::Parked;
         p
     }
@@ -535,6 +570,7 @@ impl Player {
             let ground = &Ground { below: place.length() - ground.radius(), ..*ground };
             self.substep(world.bodies, ground, &part, pressed && first, jump && first, dt / n);
         }
+        self.look_about(world, ground, dt);
         self.aim = match &self.mode {
             Mode::Fly if self.course.is_none() => self.look_for_place(world.bodies, ground),
             Mode::Walk(_) => self.look_for_globe(world.bodies),
@@ -953,6 +989,121 @@ impl Player {
 
     // Courses --------------------------------------------------------------
 
+    /// Keep track of which named places can be seen, a few times a second.
+    fn look_about(&mut self, world: &World, ground: &Ground, dt: f64) {
+        let bodies = world.bodies;
+        if self.course.is_some() {
+            self.sighted = f64::MIN;
+            self.wish = None;
+            return;
+        }
+        let eye = self.own_eye().position;
+        if self.clock - self.sighted > 0.25 {
+            self.sighted = self.clock;
+            if matches!(self.mode, Mode::Parked) || self.body == SHIP {
+                for place in Place::all() {
+                    if place != Place::Home && place.is_at(bodies, self.body, eye) && !self.been.contains(&place) {
+                        self.been.push(place);
+                    }
+                }
+            }
+            // On foot, leaves and the lander itself get in the way.
+            let hull = (self.center + self.lander.position + self.lander.up * HULL_MIDDLE, HULL_RADIUS);
+            let hull = Some(&hull).filter(|_| matches!(self.mode, Mode::Walk(_)));
+            let leaves = world.leaves.iter().filter(|_| !matches!(self.mode, Mode::Fly));
+            let screens: Vec<_> = leaves.chain(hull).map(|(at, radius)| (eye - *at, *radius)).collect();
+            let open = |place: &Place| {
+                let toward = (self.stands(bodies, *place) - eye).normalize();
+                !screens.iter().any(|(from, radius)| ray_to_sphere(*from, toward, *radius).is_some_and(|t| t > 0.0))
+            };
+            let seen = Place::all().filter(open).filter(|p| self.can_see(bodies, ground, *p, eye));
+            self.sights = seen.map(|place| self.sight(bodies, place, eye)).collect();
+        }
+        // On the ground a look at a far place is a wish.
+        let wish = if matches!(self.mode, Mode::Fly) {
+            None
+        } else {
+            let off = |s: &Sight| self.look.angle_between(s.at - eye) - GLANCE.max(self.reach(bodies, s.place, eye));
+            let away = |s: &&Sight| !s.place.is_at(bodies, self.body, eye) && self.is_new(s.place);
+            self.sights.iter().filter(away).filter(|s| off(s) < 0.0).min_by(|a, b| off(a).total_cmp(&off(b))).map(|s| s.place)
+        };
+        self.wished = if wish == self.wish { self.wished + dt } else { 0.0 };
+        self.wish = wish;
+    }
+
+    /// Where a place is right now, in planet space. Only the ship ever moves.
+    fn stands(&self, bodies: &Bodies, place: Place) -> DVec3 {
+        match self.carry {
+            Some(carry) if place == Place::Ship => carry.now.position,
+            _ => place.position(bodies),
+        }
+    }
+
+    /// Whether to point a place out: never visited, and near enough to be more than a speck.
+    fn is_new(&self, place: Place) -> bool {
+        !self.been.contains(&place) && (place != Place::Ship || self.body == self.port)
+    }
+
+    fn sight(&self, bodies: &Bodies, place: Place, eye: DVec3) -> Sight {
+        let round = matches!(place, Place::Moon | Place::Ember | Place::Home);
+        Sight { place, at: self.stands(bodies, place), wide: if round { self.reach(bodies, place, eye) - 0.02 } else { 0.0 } }
+    }
+
+    /// How far from its middle a look still means a place, radians.
+    fn reach(&self, bodies: &Bodies, place: Place, eye: DVec3) -> f64 {
+        match place {
+            Place::Spot(_) => 0.09,
+            // Over another world it is a speck in front of that world, which is what a glance means then.
+            Place::Ship => if self.body == self.port { 0.09 } else { 0.012 },
+            _ => {
+                let world = &bodies.list()[place.world().unwrap_or(PLANET)];
+                (world.radius() / world.center().distance(eye)).min(1.0).asin() + 0.02
+            }
+        }
+    }
+
+    /// Whether a place is in sight and can be flown to from here.
+    fn can_see(&self, bodies: &Bodies, ground: &Ground, place: Place, eye: DVec3) -> bool {
+        let to = self.stands(bodies, place) - eye;
+        let toward = to.normalize();
+        if self.body == SHIP {
+            // A crossing to the planet ends in the usual landing. The other places there have to be chosen from above.
+            // Once the ship has been moved, the way out leads through its new neighbourhood first.
+            return self.carry.is_none() && matches!(place, Place::HORN | Place::Moon | Place::Ember) && bodies.ship.lets_go(eye, toward);
+        }
+        // From another world, a place on the planet is too small to tell from the planet.
+        let here = match place {
+            Place::Spot(i) => self.body == PLANET && (eye - self.center).length() - ground.radius() < SPOTS[i].below,
+            Place::Ship => true,
+            _ => place.world() != Some(self.body),
+        };
+        if !here {
+            return false;
+        }
+        let from = eye - self.center;
+        if ray_to_sphere(from, toward, ground.radius()).is_some_and(|t| t < to.length() * 0.98) {
+            return false;
+        }
+        let mut worlds = bodies.list().into_iter().filter(|b| b.hull().is_none());
+        if place == Place::Ship && worlds.any(|b| ray_to_sphere(eye - b.center(), toward, b.radius()).is_some_and(|t| t < to.length())) {
+            return false;
+        }
+        // Mountains hide what is low in the sky.
+        let mut far = 40.0;
+        while far < to.length() * 0.97 && far < 400_000.0 {
+            let at = from + toward * far;
+            let height = at.length() - ground.radius();
+            if height > 13_000.0 && toward.dot(at) > 0.0 {
+                break;
+            }
+            if ground.body.height(at.normalize(), far * 0.02) > height {
+                return false;
+            }
+            far *= 1.06;
+        }
+        true
+    }
+
     fn choose_course(&mut self, bodies: &Bodies, c: &Controls, dt: f64) {
         let (Some(aim), true, false) = (self.aim, c.act, self.spent) else { return };
         self.held += dt;
@@ -984,46 +1135,48 @@ impl Player {
 
     /// What a held button would pick right now.
     fn look_for_place(&self, bodies: &Bodies, ground: &Ground) -> Option<Aim> {
+        let sees = |place: Place| self.sights.iter().any(|s| s.place == place);
         if self.body == SHIP {
-            return None;
+            let eye = self.own_eye().position;
+            let off = |s: &&Sight| self.look.angle_between(s.at - eye) - self.reach(bodies, s.place, eye);
+            let near = self.sights.iter().filter(|s| off(s) < 0.0).min_by(|a, b| off(a).total_cmp(&off(b)))?;
+            return Some(match near.place.world() {
+                Some(to) => Aim::Across { to, center: near.at },
+                None => Aim::Place(near.at),
+            });
         }
         let eye = self.lander.position;
         let up = eye.normalize();
         let radius = ground.radius();
         let height = eye.length() - radius;
-        let landmark = ground.point(ground.body.landmark());
-        let to = landmark - eye;
-        let close = to.normalize().dot(self.look) > 0.09_f64.cos();
-        // The ship is small and far, so a glance near it is enough. When the landmark lies behind it, or the other way
-        // round, the one looked at more exactly is meant. Over another world it is a speck in front of that world, which
-        // is what a glance means then, so only a look right at the speck means the ship.
-        let ship = self.carry.map_or(bodies.ship.berth, |c| c.now).position;
-        let to_ship = ship - self.center - eye;
-        let at_ship = self.look.dot(to_ship.normalize());
-        // From right above it the view stops 0.07 short of straight down.
-        let glance: f64 = if self.body == self.port { 0.09 } else { 0.012 };
-        let hidden = || {
-            let mut worlds = bodies.list().into_iter().filter(|b| b.hull().is_none());
-            worlds.any(|b| ray_to_sphere(self.center + eye - b.center(), to_ship.normalize(), b.radius()).is_some_and(|t| t < to_ship.length()))
+        // What stands far off is small, so a glance near it is enough. Of several, the one looked at most exactly is meant.
+        let off = |at: DVec3| self.look.angle_between(at - self.center - eye);
+        let choice = |s: &Sight| match s.place {
+            Place::Ship => Aim::Across { to: SHIP, center: s.at },
+            _ => Aim::Place(s.at),
         };
-        if at_ship > glance.cos() && (!close || at_ship > self.look.dot(to.normalize())) && !hidden() {
-            return Some(Aim::Across { to: SHIP, center: ship });
+        let mut near: Vec<(f64, Aim)> = (self.sights.iter())
+            .filter(|s| matches!(s.place, Place::Spot(_) | Place::Ship))
+            .filter(|s| off(s.at) < self.reach(bodies, s.place, self.center + eye))
+            .map(|s| (off(s.at), choice(s)))
+            .collect();
+        if self.body != PLANET {
+            let landmark = ground.point(ground.body.landmark());
+            let hidden = ray_to_sphere(eye, (landmark - eye).normalize(), radius).is_some_and(|t| t < landmark.distance(eye) * 0.98);
+            near.extend((!hidden).then(|| (off(self.center + landmark), Aim::Place(self.center + landmark))));
         }
-        // What the look falls on, from high up.
-        let on = |mark: DVec3, reach: f64| {
-            self.body == PLANET && height > 60_000.0 && ray_to_sphere(eye, self.look, radius).is_some_and(|t| ground.arc((eye + self.look * t).normalize(), mark) < reach)
-        };
-        let (wall, stack) = (bodies.planet.haven().1, bodies.planet.beach().1);
-        // From where a visit starts, the bay on the coast lies just behind the landmark.
-        if close && !on(stack, 45_000.0) && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
-            return Some(Aim::Place(self.center + landmark));
+        if let Some(best) = near.iter().filter(|n| n.0 < 0.09).min_by(|a, b| a.0.total_cmp(&b.0)) {
+            return Some(best.1);
         }
-        // The snowy range is wide, and so is the coast by the bay. From high up a look at any of it means the lake or the beach.
-        for (mark, reach) in [(wall, 60_000.0), (stack, 45_000.0)].into_iter().filter(|_| self.body == PLANET) {
-            let place = ground.point(mark);
-            let to = place - eye;
-            if to.normalize().dot(self.look) > 0.09_f64.cos() && height < 60_000.0 && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) || on(mark, reach) {
-                return Some(Aim::Place(self.center + place));
+        // Some places are wide. From high up a look at any part of one means it.
+        if height > 60_000.0
+            && let Some(t) = ray_to_sphere(eye, self.look, radius)
+        {
+            let hit = (eye + self.look * t).normalize();
+            let beside = |s: &&Sight| s.place.spot().map(|spot| (ground.arc(hit, s.at.normalize()), spot.wide)).filter(|(far, wide)| far < wide);
+            let best = self.sights.iter().filter(|s| beside(s).is_some()).min_by(|a, b| off(a.at).total_cmp(&off(b.at)));
+            if let Some(s) = best {
+                return Some(Aim::Place(s.at));
             }
         }
         // The other body, when it is not behind this one.
@@ -1031,6 +1184,7 @@ impl Player {
             let to = other.center() - self.center - eye;
             let reach = (other.radius() / to.length()).asin() + 0.02;
             if i != self.body
+                && sees(Place::of_world(i))
                 && self.look.dot(to.normalize()) > reach.cos()
                 && ray_to_sphere(eye, self.look, radius).is_none()
             {
@@ -1053,6 +1207,9 @@ impl Player {
         let up = position.normalize();
         self.glance = DVec2::ZERO;
         self.guide = self.look;
+        self.bound = self.called(bodies, aim);
+        // From the ship the way to anywhere on the planet starts with the planet.
+        let aim = if self.body == SHIP && matches!(aim, Aim::Place(_)) { Aim::Across { to: PLANET, center: DVec3::ZERO } } else { aim };
         self.course = Some(match aim {
             Aim::Orbit => {
                 let ridge = bodies.planet.site().landmark;
@@ -1077,23 +1234,14 @@ impl Player {
             Aim::Place(place) => {
                 let place = place - self.center;
                 let near = ground.arc(place.normalize(), ground.body.landmark()) < 100.0;
-                let (lake, wall) = bodies.planet.haven();
-                if self.body == PLANET && ground.arc(place.normalize(), wall) < 100.0 {
-                    let mut course = landing_course(ground, position, place, lake, LANDING_PACE);
-                    if let Goal::Land { way, .. } = &mut course.goal {
-                        // Down the open valley, never through the wall across the water.
-                        *way = -tangent(wall, lake);
-                    }
-                    self.course = Some(course);
-                    return;
-                }
-                let (beach, stack) = bodies.planet.beach();
-                if self.body == PLANET && ground.arc(place.normalize(), stack) < 100.0 {
-                    let mut course = landing_course(ground, position, place, beach, LANDING_PACE);
-                    if let Goal::Land { way, .. } = &mut course.goal {
-                        // In over the open bay, past the stacks and not between them.
-                        let onward = tangent(stack, beach);
-                        *way = (onward * 0.35 + onward.cross(beach) * 0.94).normalize();
+                let chosen = |s: &&Spot| ground.arc(place.normalize(), (s.look)(&bodies.planet)) < 100.0;
+                if self.body == PLANET && let Some(spot) = SPOTS.iter().find(chosen) {
+                    let landing = spot.land.map_or_else(|| find_landing(ground, place, position), |land| land(&bodies.planet));
+                    let landmark = if ground.arc(place.normalize(), landing) < 100.0 { outlook(ground, landing) } else { place };
+                    let mut course = landing_course(ground, position, landmark, landing, LANDING_PACE);
+                    if let (Goal::Land { way, .. }, Some((ahead, right))) = (&mut course.goal, spot.from) {
+                        let onward = tangent(landmark, landing);
+                        *way = (onward * ahead + onward.cross(landing) * right).normalize();
                     }
                     self.course = Some(course);
                     return;
@@ -1384,6 +1532,76 @@ impl Player {
     /// Close enough to climb back in.
     pub fn near_lander(&self) -> bool {
         matches!(&self.mode, Mode::Walk(w) if self.near_door(w))
+    }
+
+    /// The name of what an aim points at, if it has one.
+    fn called(&self, bodies: &Bodies, aim: Aim) -> Option<Place> {
+        match aim {
+            Aim::Orbit => None,
+            Aim::Across { to, .. } => Some(Place::of_world(to)),
+            Aim::Place(at) => Place::all().find(|p| p.spot().is_some() && p.position(bodies).distance(at) < 200.0),
+        }
+    }
+
+    /// The name of the place under the crosshair.
+    pub fn aimed_at(&self) -> Option<Place> {
+        match self.aim {
+            // One of the small globes at the helm.
+            Some(Aim::Across { to, .. }) if self.walking() => Some(Place::of_world(to)),
+            _ => self.aimed_sight().map(|s| s.place),
+        }
+    }
+
+    /// The named place under the crosshair.
+    pub fn aimed_sight(&self) -> Option<Sight> {
+        let aim = self.aim?;
+        let same = |s: &&Sight| match aim {
+            Aim::Across { to, .. } => s.place.world() == Some(to),
+            Aim::Place(at) => s.at.distance(at) < 200.0,
+            Aim::Orbit => false,
+        };
+        self.sights.iter().find(same).copied()
+    }
+
+    /// Named places in sight that the player has not been to, while there is no course.
+    pub fn unvisited(&self) -> impl Iterator<Item = &Sight> {
+        let free = matches!(self.mode, Mode::Fly) && self.course.is_none();
+        self.sights.iter().filter(move |s| free && self.is_new(s.place) && s.place != Place::Home)
+    }
+
+    pub fn has_been(&self, place: Place) -> bool {
+        self.been.contains(&place)
+    }
+
+    /// The button is held on the way somewhere.
+    pub fn asks(&self) -> bool {
+        self.was_acting && self.course.is_some_and(|c| c.time > 1.0)
+    }
+
+    /// The far place looked at for a while from the ground.
+    pub fn wish(&self) -> Option<Place> {
+        self.wish.filter(|_| self.wished > 1.2)
+    }
+
+    pub fn wished_sight(&self) -> Option<Sight> {
+        self.sights.iter().find(|s| Some(s.place) == self.wish()).copied()
+    }
+
+    /// Where the course goes, if that has a name.
+    pub fn bound_for(&self) -> Option<Place> {
+        self.bound.filter(|_| self.course.is_some())
+    }
+
+    /// Seconds until the course ends, by flying it. Takes a while to work out.
+    pub fn time_left(mut self, bodies: &Bodies) -> f64 {
+        const DT: f64 = 1.0 / 30.0;
+        let world = World::of(bodies);
+        let mut time = 0.0;
+        while self.course.is_some() && time < 900.0 {
+            self.step(&world, &Controls::default(), DT);
+            time += DT;
+        }
+        time
     }
 
     pub fn aim(&self) -> Option<Aim> {
@@ -1833,6 +2051,17 @@ fn way_in(ground: &Ground, landing: DVec3, landmark: DVec3) -> DVec3 {
     if open(best) > 3.0 { best } else { -onward }
 }
 
+/// What stands highest in the view from a place, from the body's centre.
+fn outlook(ground: &Ground, dir: DVec3) -> DVec3 {
+    let (a, b) = (dir.any_orthonormal_vector(), dir.cross(dir.any_orthonormal_vector()));
+    let base = ground.point(dir);
+    let around = (0..32).flat_map(|k| {
+        let turn = k as f64 * std::f64::consts::TAU / 32.0;
+        [500.0, 1_000.0, 2_000.0, 4_000.0, 8_000.0].map(|far| ground.point(ground.over(dir, a * turn.cos() + b * turn.sin(), far)))
+    });
+    around.max_by(|a, b| (*a - base).normalize().dot(dir).total_cmp(&(*b - base).normalize().dot(dir))).unwrap()
+}
+
 /// Dry, flat ground near a place.
 fn find_landing(ground: &Ground, place: DVec3, from: DVec3) -> DVec3 {
     let goal = place.normalize();
@@ -1893,7 +2122,7 @@ mod tests {
         let ahead = tangent(planet.site().landmark, start);
         let base = surface_point(planet, walk_over(start, ahead, 6.0));
         let trunks = [Trunk { base, radius: 1.2, height: 30.0 }];
-        let g = World { bodies: test_bodies(), drawn: None, trunks: &trunks };
+        let g = World { trunks: &trunks, ..World::of(test_bodies()) };
         let mut p = Player::on_foot(planet, start, ahead);
         for _ in 0..300 {
             p.step(&g, &Controls { travel: dvec2(0.1, 1.0), ..Default::default() }, DT);
@@ -1942,7 +2171,7 @@ mod tests {
         let landing = moon.point(moon.landing(), 0.0);
         let stones = crate::terrain::rocks::solid(moon, landing, 90.0);
         assert!(stones.len() > 5, "only {} boulders by the landing", stones.len());
-        let world = World { bodies, drawn: None, trunks: &stones };
+        let world = World { trunks: &stones, ..World::of(bodies) };
         for t in &stones {
             let up = t.base.normalize();
             let start = walk_over(up, -tangent(moon.landing(), up), 4.0);
@@ -2046,7 +2275,7 @@ mod tests {
         let base = walk_over(up, ahead, 12.0) * (PLANET_RADIUS + 10.0);
         for (height, wanted) in [(40.0, 9.0..11.0), (3.0, 24.0..27.0)] {
             let trunks = [Trunk { base, radius: 1.2, height }];
-            let world = World { bodies: test_bodies(), drawn: Some(&floor), trunks: &trunks };
+            let world = World { drawn: Some(&floor), trunks: &trunks, ..World::of(test_bodies()) };
             let (mut p, ..) = standing_on(PLANET);
             p.step(&world, &Controls::default(), DT);
             p.throw(throw);
@@ -2082,72 +2311,52 @@ mod tests {
         panic!("still {} m under water", ground.depth(p.up()));
     }
 
-    /// A look at the snowy range from orbit, a held button, and the lander stands by the lake, facing the wall.
+    /// Every line in `SPOTS`: a look from as high as it is offered, a held button, and the lander stands there.
     #[test]
-    fn sets_down_by_the_mountain_lake() {
-        let planet = test_planet();
-        let (world, g) = (World::of(test_bodies()), Ground::of(planet));
-        let (lake, wall) = planet.haven();
-        let across = g.arc(lake, wall);
-        for aside in [-35_000.0, 0.0, 35_000.0] {
-            let mut p = Player::in_orbit(planet);
-            let start = p.lander.position;
-            let east = tangent(wall, start.normalize()).cross(wall);
-            p.look = (g.point(g.over(wall, tangent(east, wall), aside)) - start).normalize();
-            let (held, free) = (Controls { act: true, ..Default::default() }, Controls::default());
-            p.step(&world, &held, DT);
-            assert_eq!(p.aim(), Some(Aim::Place(g.point(wall))), "looking {aside} m beside it");
-            let mut lowest = f64::MAX;
-            let mut seconds = 0.0;
-            for i in 0..30 * 240 {
-                p.step(&world, if i < 60 { &held } else { &free }, DT);
-                if g.arc(p.lander.position.normalize(), lake) > 60.0 {
-                    lowest = lowest.min(p.clearance(&g));
+    fn the_lander_gets_to_every_spot() {
+        let bodies = test_bodies();
+        let planet = &bodies.planet;
+        for (k, spot) in SPOTS.iter().enumerate() {
+            for aside in [-0.6, 0.0, 0.6] {
+                let (world, g) = (World::of(bodies), Ground::of(&**planet));
+                let look = (spot.look)(planet);
+                let mut p = Player::in_orbit(planet);
+                if spot.below < ORBIT_HEIGHT || g.arc(p.up(), look) > 1.0e6 {
+                    let height = (spot.below * 0.8).min(ORBIT_HEIGHT);
+                    let away = DQuat::from_axis_angle(look, aside * 4.0) * tangent(p.lander.position, look);
+                    let dir = g.over(look, away, height * 1.5);
+                    (p.lander.position, p.roof, p.lander.up) = (dir * (g.radius() + height), dir, dir);
                 }
-                if p.course.is_none() && i > 90 {
-                    seconds = i as f64 * DT;
-                    break;
+                let start = p.lander.position;
+                let east = tangent(look, start.normalize()).cross(look);
+                p.look = (g.point(g.over(look, tangent(east, look), aside * spot.wide)) - start).normalize();
+                let (held, free) = (Controls { act: true, ..Default::default() }, Controls::default());
+                p.step(&world, &held, DT);
+                assert_eq!(p.aimed_at(), Some(Place::Spot(k)), "looking {:.0} m beside {}", aside * spot.wide, spot.name);
+                let (mut lowest, mut seconds) = (f64::MAX, 0.0);
+                let mut goal = None;
+                while !p.parked() {
+                    p.step(&world, if seconds < 2.0 { &held } else { &free }, DT);
+                    seconds += DT;
+                    if let Some(Course { goal: Goal::Land { landmark, landing, .. }, .. }) = p.course {
+                        goal = Some((landmark, landing));
+                        if g.arc(p.lander.position.normalize(), landing) > 60.0 {
+                            lowest = lowest.min(p.clearance(&g));
+                        }
+                    }
+                    assert!(seconds < 240.0, "never down at {}, {:?}", spot.name, p.blocked);
                 }
+                let (landmark, landing) = goal.expect("no course");
+                let dir = p.lander.position.normalize();
+                let off = g.arc(dir, spot.land.map_or(landing, |land| land(planet)));
+                println!("{}: down after {seconds:.0} s, {off:.1} m from the spot, never lower than {lowest:.0} m on the way", spot.name);
+                assert!(off < 12.0, "{off} m from {}", spot.name);
+                assert!(g.arc(dir, look) < 20_000.0, "{} is out of sight from its landing", spot.name);
+                // Someone who starts low among mountains skims their ridges.
+                let least = if spot.below < ORBIT_HEIGHT { 2.0 } else { 8.0 };
+                assert!(lowest > least, "brushed something on the way to {}: {lowest} m", spot.name);
+                assert!(p.lander.heading.dot(tangent(landmark, dir)) > 0.95, "looking away from {}", spot.name);
             }
-            let off = g.arc(p.lander.position.normalize(), lake);
-            println!("down after {seconds:.0} s, {off:.1} m from the spot, wall {across:.0} m away, never lower than {lowest:.0} m on the way");
-            assert!(seconds > 0.0 && off < 12.0 && p.blocked.is_none(), "{off} m from the spot, {:?}", p.blocked);
-            assert!(lowest > 8.0, "brushed a ridge: {lowest} m");
-            assert!(p.lander.heading.dot(tangent(wall, lake)) > 0.95);
-        }
-    }
-
-    /// The same for the coast: a look at it from orbit, and the lander stands on the beach, facing the stack.
-    #[test]
-    fn sets_down_on_the_beach() {
-        let planet = test_planet();
-        let (world, g) = (World::of(test_bodies()), Ground::of(planet));
-        let (beach, stack) = planet.beach();
-        for aside in [-25_000.0, 0.0, 25_000.0] {
-            let mut p = Player::in_orbit(planet);
-            let start = p.lander.position;
-            let east = tangent(stack, start.normalize()).cross(stack);
-            p.look = (g.point(g.over(stack, tangent(east, stack), aside)) - start).normalize();
-            let (held, free) = (Controls { act: true, ..Default::default() }, Controls::default());
-            p.step(&world, &held, DT);
-            assert_eq!(p.aim(), Some(Aim::Place(g.point(stack))), "looking {aside} m beside it");
-            let mut lowest = f64::MAX;
-            let mut seconds = 0.0;
-            for i in 0..30 * 240 {
-                p.step(&world, if i < 60 { &held } else { &free }, DT);
-                if g.arc(p.lander.position.normalize(), beach) > 60.0 {
-                    lowest = lowest.min(p.clearance(&g));
-                }
-                if p.course.is_none() && i > 90 {
-                    seconds = i as f64 * DT;
-                    break;
-                }
-            }
-            let off = g.arc(p.lander.position.normalize(), beach);
-            println!("down after {seconds:.0} s, {off:.1} m from the spot, never lower than {lowest:.0} m on the way");
-            assert!(seconds > 0.0 && off < 12.0 && p.blocked.is_none(), "{off} m from the spot, {:?}", p.blocked);
-            assert!(lowest > 8.0, "brushed something: {lowest} m");
-            assert!(p.lander.heading.dot(tangent(stack, beach)) > 0.95);
         }
     }
 

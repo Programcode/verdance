@@ -100,6 +100,7 @@ cargo run --release -- capture --out DIR     fly the scripted trip without a win
       --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
       --played                               a stand-in player presses the real controls, hints included
+      --curious SEED                         a stand-in who knows nothing looks round for ten minutes; --at-lake starts it there
 cargo run --release -- compare A B --out DIR what changed between two capture folders, worst first
 ```
 
@@ -112,6 +113,10 @@ A capture waits for terrain and plants to finish loading unless `--live-streamin
 The ship trip (`src/ship_trip.rs`) is recorded the same way. Named shots: `shipfar`, `shipnear`, `bay`, `corridor`, `window`, `lift`, `cable`, `platform`. The trip with the ship (`--helm`) has `car`, `helm`, `globes`, `castoff`, `halfway`, `arriving`, `arrived`. `examples/ship.rs` looks at the ship from any place you give it.
 
 `flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code. It keeps its positions relative to the nearest body (`src/body.rs`) and changes over halfway between them, far from anything that could show it. Speed follows the distance to the nearest ground. Near a body the view is held level. In space it floats free and settles level again on the way down.
+
+`src/places.rs` lists the places worth flying to. To add one on the planet, add one line to `SPOTS`: its name, what to look at, where to set down, which side to come in from, how wide it is seen from above, and up to what height it is offered. The hint, the faint ring that closes round a place looked at roughly, what is said to someone on the ground, and the flight there all follow. `the_lander_gets_to_every_spot` flies to every line. Only places in sight count: `Player::can_see` looks along the line for hills and for the bodies themselves, and on foot leaves and the lander hide what is behind them.
+
+`--curious` answers whether those places are found. The stand-in (`src/curious.rs`) sees only the drawn pictures. It turns to what stands out by brightness, colour or change, reads new lines, and presses only when a ring invites it. It writes when it set off and where to in `wander.json`. It shows what draws the eye, not what a person would make of it.
 
 On foot, a program can move the player from outside: `player.throw(velocity)` sends them through the air, in metres per second in planet space, and `player.pull` scales how fast they come down (1 is normal, less glides). Trees and steep ground stop them on the way.
 
@@ -147,7 +152,7 @@ Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walkin
 | `src/forest.rs`, `shaders/forest*.wgsl` | forest: placing and drawing plants |
 | `src/life.rs`, `shaders/life.wgsl` | life: flocks, and motes, leaves and fireflies near the eye |
 | `src/shadow.rs`, `src/light.rs`, `src/post.rs` and their shaders, `shaders/solid.wgsl` | light |
-| `src/flight.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/away_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
+| `src/flight.rs`, `src/places.rs`, `src/hud.rs`, `src/curious.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/away_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
 | `src/ember.rs`, `src/smoke.rs`, `shaders/ember*.wgsl`, `shaders/smoke.wgsl` | the burning world |
 | `src/ship/`, `src/ship_trip.rs`, `shaders/ship*.wgsl` | ship |
 | `src/gpu.rs`, `src/renderer.rs`, `src/props.rs`, `shaders/props*.wgsl`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |

@@ -137,6 +137,8 @@ pub struct Stats {
 #[derive(Default)]
 pub struct Trees {
     pub near: Vec<Trunk>,
+    /// What hides the sky from someone on the ground: middle and radius of the crowns around.
+    pub crowns: Vec<(DVec3, f64)>,
     asked: DVec3,
 }
 
@@ -151,6 +153,8 @@ impl Trees {
             // At the height of the eyes the fins of a great trunk stand out further than its core.
             self.near.iter_mut().filter(|t| t.height > 15.0).for_each(|t| t.radius *= 1.3);
             self.near.extend(forest.stream.solid(below, 12.0).filter(|_| low));
+            let standing = eye.distance(below) < 6.0;
+            self.crowns = if standing { forest.placement.crowns_near(&forest.planet, below, 80.0) } else { Vec::new() };
             self.asked = eye;
         }
     }

@@ -912,7 +912,7 @@ mod tests {
         let trunks = test_forest().trunks_near(planet, landing, 45.0);
         let low: Vec<_> = trunks.iter().filter(|t| t.height < 4.0).collect();
         assert!(low.len() > 20, "only {} low pieces by the landing", low.len());
-        let world = World { bodies: test_bodies(), drawn: None, trunks: &trunks };
+        let world = World { trunks: &trunks, ..World::of(test_bodies()) };
         for t in low {
             let start = (landing + (t.base - landing) * (1.0 - 4.0 / t.base.distance(landing))).normalize();
             let mut p = Player::on_foot(planet, start, tangent(t.base.normalize(), start));
