@@ -135,7 +135,7 @@ fn river_bank(s: Spot, rise: f32, edge: f32, wide: f32, small: f32, fine: f32, d
     // Puddles stay behind higher up.
     let pool = smoothstep(0.08, 0.24, -small - wide * 0.35 - fine * 0.15) * (1.0 - smoothstep(0.7, 1.5, rise));
     b.flood = max(b.flood, mix(-0.2, 0.68, pool));
-    b.crust = smoothstep(0.42, 0.80, up_to + fine * 0.8 + small * 0.5) * (1.0 - pool);
+    b.crust = smoothstep(0.34, 0.68, up_to + fine * 0.8 + small * 0.5) * (1.0 - pool);
     // The top dries first.
     b.wet *= 1.0 - 0.65 * b.crust;
     // Each time the river fell it left a line of leaves and twigs.
@@ -281,7 +281,7 @@ fn fs(in: Out) -> @location(0) vec4f {
             case 6: { layer.material = ROCK; layer.period = block; }
             case 7: { layer.material = ROCK; layer.period = min(block * 4.0, 4096.0); layer.turned = true; }
             case 9: { if on_bank { layer.material = CRUST; layer.period = 3.0; layer.tint = vec3f(0.88, 0.91, 0.95); } else { layer.material = CANOPY; layer.period = 128.0; layer.tint = leafy; } }
-            case 10: { if on_bank { layer.material = LITTER; layer.tint = vec3f(0.62, 0.60, 0.56); } else { layer.material = CANOPY; layer.period = 256.0; layer.turned = true; layer.tint = leafy; } }
+            case 10: { if on_bank { layer.material = LITTER; layer.tint = vec3f(1.15, 1.0, 0.82); } else { layer.material = CANOPY; layer.period = 256.0; layer.turned = true; layer.tint = leafy; } }
             case 11: { if on_bank { layer.material = STONES; layer.period = 2.6; layer.tint = vec3f(0.64, 0.67, 0.68); } else { layer.material = SNOW; layer.period = 4.0; } }
             default: {}
         }
@@ -377,7 +377,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         // Under the river there is no film to mirror the sky, and the bed stays light enough to see.
         let above = smoothstep(-0.05, 0.0, in.rise);
         let soggy = bar.wet * (1.0 - bare) * mix(0.45, 1.0, above);
-        g.color *= mix(vec3f(1.0), vec3f(0.34, 0.36, 0.38), soggy);
+        g.color *= mix(vec3f(1.0), vec3f(0.34, 0.36, 0.38), soggy * (1.0 - 0.45 * bar.wrack));
         g.rough = mix(g.rough, 0.30, soggy);
         g.n = normalize(g.n + vec3f(bar.ripple * (1.0 - bar.stones) * (1.0 - bar.wrack), 0.0));
         // Water stands in the low spots of whatever is there, higher the nearer the river.

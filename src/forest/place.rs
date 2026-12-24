@@ -963,7 +963,13 @@ impl Placement {
                 Kind::Midstorey | Kind::TreeFern | Kind::Giant | Kind::Beacon => s.forest * bare,
                 _ => bare * (1.0 - s.rock * 0.8) * (0.25 + 0.75 * s.forest) * (0.5 + 0.5 * s.moisture),
             };
-            let w = weights[i] * fits;
+            // The bank by the landing stays open, so the mud and the water show between the plants.
+            let thin = if layer != MID && !matches!(r.kind, Kind::Boulder | Kind::Log) && s.bank < 26.0 {
+                1.0 - 0.5 * smooth(38.0, 30.0, ((dir - self.landing).length() * PLANET_RADIUS) as f32)
+            } else {
+                1.0
+            };
+            let w = weights[i] * fits * thin;
             if left >= w {
                 left -= w;
                 continue;
