@@ -1,4 +1,5 @@
-//! Still views of the snowy range: a second place to land, for anyone who does not go to the horn.
+//! Still views of the snowy range, a second place to land for anyone who does not go to the horn, and of the cliffs by
+//! the horn from nearer than the trip goes.
 
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use crate::planet::{PLANET_RADIUS, Planet};
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
-pub const SHOTS: [&str; 8] = ["range-far", "range-falling", "range-near", "range-landed", "range-lake", "range-belts", "range-woods", "range-meadow"];
+pub const SHOTS: [&str; 11] = ["range-far", "range-falling", "range-near", "range-landed", "range-lake", "range-belts", "range-woods", "range-meadow", "cliff-near", "cliff-foot", "cliff-ring"];
 
 /// Seconds on the trip's clock at which all of them are taken.
 const WHEN: f64 = 105.0;
@@ -89,6 +90,33 @@ impl RangeViews {
         let woods = spot(0.30);
         eyes.push(stand(walk_over(woods, skyline(woods), 9.0)));
         eyes.push((above(shore, 1.7), walk_over(shore, (ahead + 0.45 * water).normalize(), 1_500.0) * (PLANET_RADIUS + planet.height(shore, 0.0) + 170.0)));
+        // The horn's face as the lander sees it from 300 m, the wall over someone at its foot, and the ring across the valley.
+        let site = planet.site();
+        let steep = |d: DVec3, way: DVec3| (planet.height(walk_over(d, way, 20.0), 8.0) - planet.height(walk_over(d, -way, 20.0), 8.0)) / 40.0;
+        let to = tangent(site.landmark, site.landing);
+        let level = 0.4 * planet.height(site.landmark, 0.0) + 0.6 * planet.height(site.landing, 0.0);
+        let hit = (0..2_000).map(|k| k as f64 * 5.0).find(|r| planet.height(walk_over(site.landing, to, *r), 8.0) > level).unwrap_or(3_000.0);
+        eyes.push((walk_over(site.landing, to, hit - 300.0) * (PLANET_RADIUS + level), walk_over(site.landing, to, hit) * (PLANET_RADIUS + level + 20.0)));
+        // The first place on the way from `d` where the ground turns up into a wall, and how open and sunny it is there.
+        let (east, north, _) = crate::planet::east_north_up(site.valley);
+        let wall = |d: DVec3, way: DVec3, from: f64, enough: f64| {
+            let r = (0..1_100).map(|k| from + k as f64 * 10.0).find(|r| steep(walk_over(d, way, *r), way) > enough)?;
+            let trees = (1..6).map(|k| planet.surface(walk_over(d, way, r - 12.0 * k as f64), 0.0).forest as f64).sum::<f64>() / 5.0;
+            let foot = walk_over(d, way, r - 25.0);
+            let (low, up) = (planet.height(foot, 8.0) + 6.0, sun.dot(foot));
+            let rise = (planet.height(walk_over(foot, way, 300.0), 8.0) - low) / 300.0;
+            let lit = (1..200).all(|k| planet.height(walk_over(foot, tangent(sun, foot), k as f64 * 25.0), 8.0) < low + k as f64 * 25.0 * up);
+            Some((walk_over(d, way, r), way, 2.5 * rise - 2.0 * trees - 1.5 * way.dot(sun) + 3.0 * lit as u32 as f64))
+        };
+        let ways = |n: i32| (0..n).map(move |k| (k as f64 * std::f64::consts::TAU / n as f64).sin_cos()).map(|(s, c)| east * c + north * s);
+        // Towards the horn from all around it.
+        let foot = ways(72).filter_map(|w| wall(walk_over(site.landmark, -w, 3_000.0), tangent(site.landmark, walk_over(site.landmark, -w, 3_000.0)), 0.0, 1.6));
+        let ring = ways(48).filter_map(|w| wall(site.valley, w, 1_000.0, 0.8)).filter(|(d, ..)| d.angle_between(site.landmark) * PLANET_RADIUS > 3_500.0);
+        let best = |a: (DVec3, DVec3, f64), b: (DVec3, DVec3, f64)| if b.2 > a.2 { b } else { a };
+        for (found, back, up) in [(foot.reduce(best), 75.0, 1.7), (ring.reduce(best), 260.0, 90.0)] {
+            let (d, way, _) = found.expect("no wall by the horn");
+            eyes.push((above(walk_over(d, -way, back), up), above(walk_over(d, way, 60.0), 0.0)));
+        }
         Self { planet, pass, sun, eyes }
     }
 }
@@ -122,6 +150,6 @@ impl Script for RangeViews {
         eye.angle_between(self.pass) * PLANET_RADIUS
     }
     fn on_foot(&self, time: f64) -> bool {
-        time >= 3.0 && time != 5.0
+        (3.0..5.0).contains(&time) || (6.0..8.0).contains(&time) || time == 9.0
     }
 }

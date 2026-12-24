@@ -393,7 +393,7 @@ impl Planet {
         let mut slope = if x != f64::MAX { (sx * sx + sy * sy).sqrt() } else { g.length() };
 
         if cliff > 0.02 {
-            let (h, s) = self.strata(p, height, cliff * (1.0 - 0.65 * in_range as f32), min_wavelength);
+            let (h, s) = self.strata(p, height, cliff * (1.0 - 0.65 * in_range as f32), if in_range > 0.0 { 2 } else { 4 }, min_wavelength);
             height = h;
             slope *= s;
         }
@@ -516,14 +516,14 @@ impl Planet {
     }
 
     /// Hard and soft beds: turns even slopes into cliffs and ledges. Returns height and how much steeper it became.
-    fn strata(&self, p: DVec3, height: f64, hard: f32, min_wavelength: f64) -> (f64, f32) {
+    fn strata(&self, p: DVec3, height: f64, hard: f32, beds: usize, min_wavelength: f64) -> (f64, f32) {
         let mut h = height;
         let mut steeper = 1.0;
         // Ledges come and go along a cliff.
         let broken = 0.25 + 0.75 * smoothstep(-0.45, 0.35, at(p, 520.0, self.seed + 146));
-        for (i, (bed, strength)) in [(230.0, 0.42), (71.0, 0.42)].into_iter().enumerate() {
+        for (i, (bed, strength)) in [(230.0, 0.42), (71.0, 0.42), (19.0, 0.85), (6.1, 0.8)].into_iter().take(beds).enumerate() {
             // A bed on a cliff is much narrower than it is thick.
-            let fade = (bed * 0.3 / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
+            let fade = (bed * if i < 2 { 0.3 } else { 0.6 } / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
             if fade == 0.0 {
                 break;
             }
@@ -533,7 +533,9 @@ impl Planet {
             let f = t - t.floor();
             // A gentle ledge, then a steep face. Its average is the slope it replaces.
             let face = smoothstep(0.24, 0.76, f);
-            let k = strength * broken * fade * hard as f64;
+            // Small ledges break off sooner.
+            let own = if i < 2 { broken } else { smoothstep(-0.45, 0.15, at(p, bed * 6.0, self.seed + 176 + i as u32)) };
+            let k = strength * own * fade * hard as f64;
             h += (face - f) * bed * k;
             let d = if f > 0.24 && f < 0.76 { 2.0 } else { 0.15 };
             steeper *= 1.0 + (d - 1.0) * k as f32;
