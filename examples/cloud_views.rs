@@ -1,7 +1,7 @@
 //! Draws the clouds from set places, to compare changes to them.
 //! cargo run --profile fast --example cloud_views -- OUT [NAME | SECONDS]... [--moving low|medium|high] [--size WxH] [--samples N] [--zoom X]
 //!
-//! A name is a view below, a shot of the trip or `low-sun`, a number is a moment of the trip.
+//! A name is a view below, a shot of the trip, `low-sun`, `ship` or `km-2000` for any height, a number is a moment of the trip.
 //! `--moving` flies into the picture at 60 frames a second with a setting meant for play,
 //! so it shows what blending across frames does, and prints what the clouds cost.
 
@@ -18,11 +18,15 @@ use verdance::trip::{self, Trip};
 use verdance::view::View;
 
 /// Name, kilometres up, and how far east and north of the landmark in planet radii. Looks straight down.
-const VIEWS: [(&str, f64, f64, f64); 4] = [
+const VIEWS: [(&str, f64, f64, f64); 7] = [
     ("globe", 9_000.0, 0.0, 0.0),
     ("other-side", 9_000.0, 2.0, -0.6),
     ("country", 2_500.0, 0.1, 0.1),
     ("storm", 1_600.0, -0.17, 0.2),
+    // As far as the moon, from three sides.
+    ("moon", 40_000.0, 0.3, -0.55),
+    ("moon-east", 40_000.0, 2.5, 0.9),
+    ("moon-west", 40_000.0, -2.5, 0.2),
 ];
 
 fn main() {
@@ -67,11 +71,13 @@ fn main() {
         let mut view = match VIEWS.iter().find(|v| v.0 == name) {
             Some(v) => above(&planet, v),
             None if name == "low-sun" => low_sun(&planet),
+            None if name == "ship" => ship(&planet),
+            None if name.starts_with("km-") => above(&planet, &("", name[3..].parse().unwrap(), 0.3, -0.55)),
             None => trip.view(seconds.unwrap_or_else(|| panic!("no view called {name}"))),
         };
         view.fov_y /= zoom;
         settle(&gpu, &mut renderer, &view);
-        if moving.is_some() && (seconds.is_some() || name == "low-sun") {
+        if moving.is_some() {
             renderer.probe = Some(Probe::default());
             for i in (1..=24).rev() {
                 let before = seconds.map_or(view, |s| trip.view(s - i as f64 / 60.0));
@@ -109,6 +115,16 @@ fn low_sun(planet: &Planet) -> View {
     let time = trip::shot_time("landing").unwrap() - 2_400.0;
     let sun_dir = trip::Sun::new(planet).at(time).as_vec3();
     View { eye, rotation: View::look_at(eye, cloud, eye.normalize()), fov_y: 0.8, sun_dir, time }
+}
+
+/// From where the great ship hangs, 750 km up, across the landmark's coast to the horizon.
+fn ship(planet: &Planet) -> View {
+    let (e, n, landmark) = east_north_up(planet.site().landmark);
+    let up = (landmark + e * 0.09 - n * 0.07).normalize();
+    let eye = up * (PLANET_RADIUS + 750_000.0);
+    let target = (landmark - e * 0.12 + n * 0.1).normalize() * PLANET_RADIUS;
+    let sun_dir = (up * 0.6 + e * 0.8).normalize().as_vec3();
+    View { eye, rotation: View::look_at(eye, target, up), fov_y: 0.87, sun_dir, time: 0.0 }
 }
 
 fn above(planet: &Planet, &(_, up, east, north): &(&str, f64, f64, f64)) -> View {

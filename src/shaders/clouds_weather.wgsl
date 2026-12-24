@@ -16,6 +16,11 @@ struct Paint {
 };
 @group(0) @binding(0) var<uniform> paint: Paint;
 @group(0) @binding(1) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
+// How far winds have carried the air at each place.
+@group(0) @binding(2) var flow_out: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(3) var flow_map: texture_cube<f32>;
+@group(0) @binding(4) var flow_sampler: sampler;
+@group(0) @binding(5) var weather_in: texture_2d_array<f32>;
 
 // 1 below `lo`, 0 above `hi`. smoothstep with swapped edges is undefined on some graphics cards.
 fn falling(lo: f32, hi: f32, x: f32) -> f32 {
@@ -214,6 +219,159 @@ fn weather(dir: vec3f, extra: i32) -> vec4f {
     return vec4f(clamp(c, 0.0, 1.0), clamp(kind, 0.0, 1.0), high, ragged);
 }
 
+// The world's storms: latitude, longitude, size in planet radii and strength of the spin.
+// Wide slow ones ride the westerlies, small tight ones with an eye live nearer the equator.
+const LOWS: array<vec4f, 22> = array<vec4f, 22>(
+    vec4f(0.86, 0.35, 0.15, 3.5), vec4f(0.98, 1.45, 0.12, 4.0), vec4f(0.76, 2.35, 0.17, 3.2),
+    vec4f(1.02, 3.10, 0.13, 3.7), vec4f(0.84, 4.05, 0.16, 3.5), vec4f(0.95, 5.00, 0.12, 4.1),
+    vec4f(0.78, 5.75, 0.15, 3.1),
+    vec4f(-0.82, 0.10, 0.16, 3.5), vec4f(-0.98, 0.95, 0.12, 4.1), vec4f(-0.78, 1.75, 0.17, 3.3),
+    vec4f(-0.94, 2.60, 0.13, 3.8), vec4f(-0.80, 3.45, 0.16, 3.5), vec4f(-1.00, 4.20, 0.12, 4.0),
+    vec4f(-0.76, 4.95, 0.17, 3.2), vec4f(-0.92, 5.80, 0.14, 3.7),
+    vec4f(0.29, 0.75, 0.055, 4.0), vec4f(0.33, 2.80, 0.06, 4.0), vec4f(0.27, 4.55, 0.05, 4.0),
+    vec4f(-0.28, 1.30, 0.055, 4.0), vec4f(-0.33, 3.90, 0.06, 4.0), vec4f(-0.26, 5.45, 0.05, 4.0),
+    vec4f(1.22, 2.20, 0.12, 2.8));
+
+fn low_center(low: vec4f) -> vec3f {
+    return vec3f(cos(low.x) * sin(low.y), sin(low.x), cos(low.x) * cos(low.y));
+}
+
+// Eddies: air slides along the contours of a slowly varying height.
+fn eddy_wind(dir: vec3f, scale: f32) -> vec3f {
+    let e = 0.02;
+    let q = dir * scale;
+    let h = noise(q);
+    let slope = vec3f(noise(q + vec3f(e, 0.0, 0.0)), noise(q + vec3f(0.0, e, 0.0)), noise(q + vec3f(0.0, 0.0, e))) - h;
+    return cross(dir, slope / e);
+}
+
+struct Lows { cloud: f32, share: f32, high: f32, strands: f32 };
+
+// How far round from the middle of an arm, -pi to pi.
+fn round_from(turn: f32) -> f32 {
+    return (fract(turn / 6.28318 + 0.5) - 0.5) * 6.28318;
+}
+
+// The storms themselves, at the full detail of the map: one long arm that curls into a solid core,
+// a shorter one across from it, and dry air drawn in between.
+fn lows(dir: vec3f) -> Lows {
+    var out = Lows(0.0, 0.0, 0.0, 0.0);
+    for (var i = 0; i < 22; i++) {
+        let center = low_center(LOWS[i]);
+        let away = dir - center;
+        let wide = length(away) / LOWS[i].z;
+        if wide > 3.8 { continue; }
+        let tight = LOWS[i].z < 0.07;
+        let e = normalize(cross(vec3f(0.0, 1.0, 0.0), center));
+        // The arms bend a little and fray a lot, or they would look drawn with a compass.
+        let q = dir * 0.85 / LOWS[i].z + f32(i) * 3.0;
+        let bent = fbm(q, 2);
+        let fine = fbm(q * 4.0, 6);
+        let d = max(wide + bent * 0.25, 0.001);
+        let around = atan2(dot(away, cross(center, e)), dot(away, e)) * sign(center.y);
+        let wound = log(d + 0.15);
+        let turn = around + select(2.6, 3.6, tight) * wound + bent * 0.7 + f32(i) * 1.7;
+        let long_arm = round_from(turn + fine * 0.45) / mix(1.5, 0.75, smoothstep(0.5, 2.6, d));
+        let short_arm = round_from(turn + fine * 0.45 - 2.9) / 0.5;
+        var cloud = exp(-long_arm * long_arm) * falling(1.7, 3.2, d + fine * 0.8);
+        cloud = max(cloud, exp(-short_arm * short_arm) * falling(1.0, 2.0, d + fine * 0.8) * smoothstep(0.4, 0.9, d) * 0.7);
+        cloud = max(cloud, falling(0.1, 0.55, d + fine * 0.5));
+        // Tight storms are a solid disc with an eye.
+        if tight { cloud = max(cloud, falling(0.5, 1.2, d + fine * 0.4)) * smoothstep(0.07, 0.17, d); }
+        let reach = falling(1.9, 3.2, d + fine * 0.8);
+        if reach > out.share {
+            // Strands that run along the arms: fine across, long the other way.
+            let s = turn + fine * 0.3;
+            let strands = fbm(vec3f(cos(s) * 2.8, sin(s) * 2.8, f32(i) * 5.0) + wound, 3) * smoothstep(0.1, 0.6, d);
+            out = Lows(cloud, reach, exp(-long_arm * long_arm * 0.6) * falling(1.0, 3.4, d), strands);
+        }
+    }
+    return out;
+}
+
+// Follow the air at `dir` back to where it was before the storms wound it up.
+fn follow_back(start: vec3f) -> vec4f {
+    let steps = 28;
+    let dt = 1.0 / f32(steps);
+    var dir = start;
+    for (var n = 0; n < steps; n++) {
+        let lat = dir.y;
+        // Trade winds blow west, higher latitudes blow east.
+        let zonal = 0.55 * smoothstep(0.4, 0.75, abs(lat)) - 0.4 * falling(0.1, 0.45, abs(lat));
+        var turn = vec3f(0.0, zonal, 0.0);
+        for (var i = 0; i < 22; i++) {
+            let c = low_center(LOWS[i]);
+            let d = length(dir - c) / LOWS[i].z;
+            if d > 6.0 { continue; }
+            turn += c * sign(c.y) * LOWS[i].w / pow(1.0 + d * d * 1.6, 1.5);
+        }
+        // Little curls near the equator, where the ground turns too slowly under the air.
+        let curls = mix(0.4, 1.0, smoothstep(0.15, 0.5, abs(lat)));
+        let wind = cross(turn, dir) + (eddy_wind(dir, 2.4) * 0.22 + eddy_wind(dir + 7.0, 7.0) * 0.035) * curls;
+        dir = normalize(dir - wind * dt);
+    }
+    return vec4f(dir - start, 0.0);
+}
+
+// Weather to be read from space: moist and dry air from different latitudes, wound together.
+fn world_weather(dir: vec3f) -> vec4f {
+    let flow = textureSampleLevel(flow_map, flow_sampler, dir, 0.0);
+    let from_dir = normalize(dir + flow.xyz);
+    // Where the winds have pulled the air out thinnest, only hairlines would be left of the pattern.
+    let side = normalize(cross(dir, vec3f(0.31, 0.9, 0.3)));
+    let gap = 0.012;
+    let a = textureSampleLevel(flow_map, flow_sampler, dir + side * gap, 0.0).xyz - flow.xyz + side * gap;
+    let b = textureSampleLevel(flow_map, flow_sampler, dir + cross(dir, side) * gap, 0.0).xyz - flow.xyz + cross(dir, side) * gap;
+    let whole = mix(0.25, 1.0, falling(3.0, 8.0, length(vec2f(length(a), length(b))) / gap));
+    let low = lows(dir);
+    let lift = low.cloud * low.share;
+    let bend = fbm(from_dir * 2.3 + 11.0, 4);
+    let lat = asin(clamp(from_dir.y, -1.0, 1.0)) + bend * 0.22;
+    let here = asin(clamp(dir.y, -1.0, 1.0));
+    let tropics = hump(lat, 0.09, 0.13);
+    let dry = max(hump(lat, 0.46, 0.17), hump(lat, -0.43, 0.17));
+    let mild = smoothstep(0.62, 0.8, abs(lat)) * falling(1.0, 1.35, abs(lat));
+
+    // Few octaves: winding draws the pattern out, and fine detail would turn into threads.
+    let tongues = fbm(from_dir * vec3f(3.6, 6.0, 3.6) + 3.0, 4) * whole;
+    let threads = fbm(from_dir * vec3f(11.0, 17.0, 11.0), 3) * whole;
+    let curl = fbm3(dir * 17.0, 4);
+    let still = dir + curl * 0.012;
+    let lumps = fbm(still * 26.0, 7);
+
+    var c = 0.32 + tongues * 1.15 + threads * 0.32 + lumps * mix(0.2, 0.95, smoothstep(-0.3, 0.35, fbm(dir * 4.0 + 13.0, 3)));
+    c += tropics * 0.22 + mild * 0.16 - dry * 0.42;
+    // Dry slots stay clean and arms stay whole, so that a storm reads as a spiral.
+    c = mix(c, 0.05 + low.cloud * (0.76 + low.strands * 0.42) + lumps * 0.32, low.share * 0.95);
+
+    // Cool seas under dry air: a loose quilt, in patches and never in rows.
+    let quilt = smoothstep(0.02, 0.45, dry * 0.45 + fbm(from_dir * vec3f(2.6, 5.0, 2.6) - 4.0, 4) * 1.1 + lumps * 0.4 - 0.46) * (1.0 - low.share);
+    if quilt > 0.0 {
+        let k = cells((still + curl * 0.006) * 150.0);
+        c = mix(c, 0.08 + smoothstep(0.02, 0.34, k.y) * 0.4 + lumps * 0.85 + tongues * 0.7, quilt * 0.75);
+    }
+
+    // Crisp shores, thin places inside.
+    let deck = smoothstep(0.34, 0.52, c);
+    c = mix(max(c - 0.17, 0.0) * 0.8, 0.5 + 0.4 * tanh((c - 0.44) * 1.5), deck);
+    c += deck * mix(lumps * 0.42 + threads * 0.25, lumps * 0.32 + low.strands * 0.25, low.share);
+
+    let heaped = smoothstep(-0.12, 0.22, fbm(dir * 17.0 + 21.0, 4) + tropics * 0.4);
+    let kind = clamp((0.2 + tropics * 0.5 + lift * 0.3 + lumps * 0.6) * heaped, 0.0, 1.0) * smoothstep(0.15, 0.7, c) + mix(0.03, 0.12, heaped);
+    let high = clamp((fbm(from_dir * vec3f(5.0, 9.0, 5.0) + 31.0, 2) * whole + fbm(still * 12.0 + 5.0, 5) * 0.55) * 1.3 + low.high * low.share * 0.35 + tropics * 0.15 - dry * 0.2, 0.0, 1.0);
+    let ragged = clamp(0.5 + fbm(dir * 14.0 + 2.0, 4) * 0.9, 0.0, 1.0);
+    return clamp(vec4f(c, kind, high, ragged), vec4f(0.0), vec4f(1.0));
+}
+
+// The country around the landmark keeps the weather it was given. The world's begins beyond its horizon.
+fn all_weather(dir: vec3f, extra: i32) -> vec4f {
+    let away = length(dir - paint.site.xyz) + fbm(dir * 6.0 - 3.0, 4) * 0.12;
+    let world = smoothstep(0.42, 0.62, away);
+    if world <= 0.0 { return weather(dir, extra); }
+    if world >= 1.0 { return world_weather(dir); }
+    return mix(weather(dir, extra), world_weather(dir), world);
+}
+
 // The clean break over the landmark. Without it the ridge could be under anything.
 fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     if dot(dir, paint.site.xyz) < 0.99 { return base; }
@@ -305,5 +463,39 @@ fn paint_weather(@builtin(global_invocation_id) id: vec3u) {
     } else {
         dir = normalize(face_dir(id.z, uv));
     }
-    textureStore(weather_out, vec2i(id.xy), i32(id.z), open_break(weather(dir, extra), dir));
+    textureStore(weather_out, vec2i(id.xy), i32(id.z), open_break(all_weather(dir, extra), dir));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn paint_flow(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(flow_out);
+    if any(id.xy >= size) { return; }
+    let dir = normalize(face_dir(id.z, (vec2f(id.xy) + 0.5) / vec2f(size)));
+    textureStore(flow_out, vec2i(id.xy), i32(id.z), follow_back(dir));
+}
+
+// Share of sky a cover hides from far away, and back. Matches `hidden_by` in clouds_field.wgsl.
+fn hidden_by(cover: f32) -> f32 {
+    return smoothstep(0.0, 1.0, (cover - 0.2) / 0.68);
+}
+
+fn cover_hiding(share: f32) -> f32 {
+    return 0.2 + 0.68 * (0.5 - sin(asin(1.0 - 2.0 * clamp(share, 0.0, 1.0)) / 3.0));
+}
+
+// The next smaller copy of a map. Averages what is hidden, not the cover, so that from further
+// away the same share of the sky is cloud.
+@compute @workgroup_size(8, 8, 1)
+fn shrink_weather(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= textureDimensions(weather_out)) { return; }
+    var sum = vec4f(0.0);
+    var hidden = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let w = textureLoad(weather_in, vec2i(id.xy * 2u + vec2u(i & 1u, i >> 1u)), i32(id.z), 0);
+        sum += w * 0.25;
+        hidden += hidden_by(w.r) * 0.25;
+    }
+    // Below the threshold there is nothing to hide, but near clouds still grow from it.
+    sum.r = select(cover_hiding(hidden), sum.r, hidden <= 0.0);
+    textureStore(weather_out, vec2i(id.xy), i32(id.z), sum);
 }

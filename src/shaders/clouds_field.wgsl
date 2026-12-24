@@ -19,6 +19,8 @@ struct CloudField {
     // The way high cloud is drawn out, and the eye inside its stretched noise
     wind: vec4f,
     high: vec4f,
+    // x: how much of the picture is the far layer, 0 marched to 1 far. y: how much to fray the globe map
+    far_away: vec4f,
 };
 @group(1) @binding(0) var<uniform> field: CloudField;
 @group(1) @binding(1) var weather_globe: texture_cube<f32>;
@@ -73,18 +75,46 @@ fn bulge(p: vec3f) -> vec3f {
     return wave(at.yzx * 3.0 + wave(at.zxy * 2.0) * 0.16) * 600.0 + wave(at.zxy * 7.0 + at.xyz * 2.0) * 220.0;
 }
 
-fn weather_at(p: vec3f) -> vec4f {
+// Metres covered by one texel of the weather maps.
+const GLOBE_TEXEL: f32 = 9770.0;
+const SITE_TEXEL: f32 = 547.0;
+
+var<private> frayed: f32 = 0.0;
+var<private> frayed_at: vec3f = vec3f(1e12);
+
+// `blur` is the size of the smallest thing worth seeing, in metres.
+fn weather_at(p: vec3f, blur: f32) -> vec4f {
     let dir = up_at(p + bulge(p));
+    var near = vec4f(0.0);
+    var outside = 1.0;
     if dot(dir, field.site.xyz) > 0.9 {
         let at = vec2f(dot(dir, field.east.xyz), dot(dir, field.north.xyz)) * frame.planet_radius / field.site.w;
         let edge = max(abs(at.x), abs(at.y));
         if edge < 0.97 {
-            let here = textureSampleLevel(weather_site, smooth_edge, at * 0.5 + 0.5, 0.0);
-            if edge < 0.8 { return here; }
-            return mix(here, textureSampleLevel(weather_globe, smooth_edge, dir, 0.0), smoothstep(0.8, 0.97, edge));
+            near = textureSampleLevel(weather_site, smooth_edge, at * 0.5 + 0.5, max(log2(blur * 0.6 / SITE_TEXEL), 0.0));
+            outside = smoothstep(0.8, 0.97, edge);
+            if outside <= 0.0 { return near; }
         }
     }
-    return textureSampleLevel(weather_globe, smooth_edge, dir, 0.0);
+    var far = textureSampleLevel(weather_globe, smooth_edge, dir, max(log2(blur * 0.6 / GLOBE_TEXEL), 0.0));
+    // The globe's map is coarse. Where the eye could tell from high up, fray its edges with finer noise.
+    let finer = field.far_away.y * falling(0.35, 1.1, blur / GLOBE_TEXEL) * smoothstep(0.05, 0.3, far.r);
+    if finer > 0.0 && far.r < 0.9 {
+        // Broad noise: the next few steps along the ray can use the same look at it.
+        if distance(p, frayed_at) > 4000.0 {
+            let lod = max(log2(blur * field.broad.w * 128.0) - 1.0, 0.0);
+            let n = textureSampleLevel(big_noise, tiled, field.broad.xyz + p.zxy * field.broad.w, lod) - 0.5;
+            frayed = n.r + n.g + n.a;
+            frayed_at = p;
+        }
+        far.r += frayed * 0.3 * finer * falling(0.7, 0.9, far.r);
+    }
+    return mix(near, far, outside);
+}
+
+// Share of the sky a cover hides from far away.
+fn hidden_by(cover: f32) -> f32 {
+    return smoothstep(0.0, 1.0, (cover - 0.2) / 0.68);
 }
 
 struct Layer { base: f32, top: f32 };
@@ -157,4 +187,28 @@ fn carve(d: f32, p: vec3f, w: vec4f, y: f32, blur: f32) -> f32 {
     }
     let depth = bite * mix(0.4, 0.75, w.a) * (1.0 - d * 0.7);
     return clamp((d - depth) / (1.0 - depth), 0.0, 1.0) * pocket;
+}
+
+const SHADED_SIDES: f32 = 1.2;
+
+fn cloud_lobe(mu: f32, g: f32) -> f32 {
+    let k = 1.0 + g * g - 2.0 * g * mu;
+    return (1.0 - g * g) / (12.566 * k * sqrt(k));
+}
+
+// Sunlight scattered towards the eye after crossing `depth` of cloud. Each round
+// stands for light bounced more often: dimmer, deeper-reaching, less directional.
+fn scattered(depth: f32, mu: f32) -> f32 {
+    var sum = 0.0;
+    var gain = 1.0;
+    var reach = 1.0;
+    var g = 1.0;
+    for (var i = 0; i < 4; i++) {
+        let phase = mix(cloud_lobe(mu, -0.18 * g), cloud_lobe(mu, 0.8 * g), 0.62);
+        sum += gain * phase * exp(-depth * reach);
+        gain *= 0.8;
+        reach *= 0.32;
+        g *= 0.45;
+    }
+    return sum;
 }
