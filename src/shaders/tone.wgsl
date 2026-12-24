@@ -22,8 +22,13 @@ fn filmic(color: vec3f) -> vec3f {
     // blue, or gold over a clear sky turns it grey.
     let l = dot(v, vec3f(0.2126, 0.7152, 0.0722));
     let lean = (v.r - v.b) / max(max(v.r, v.b), 1e-4);
-    let clean = mix(vec3f(0.95, 1.0, 1.05), vec3f(1.07, 1.0, 0.89), smoothstep(-0.32, 0.02, lean));
-    let bright = mix(clean, vec3f(1.1, 1.0, 0.84), smoothstep(0.0, 0.3, lean));
+    // Gold belongs to the ground. It fades from 4 km up to 65 km, and from above the air
+    // clouds and snow are white with a trace of warmth.
+    let high = smoothstep(12.0, 16.0, log2(max(frame.eye_height, 1.0)));
+    let gold = mix(vec3f(1.07, 1.0, 0.89), vec3f(1.09, 1.08, 1.065), high);
+    let deep_gold = mix(vec3f(1.1, 1.0, 0.84), vec3f(1.11, 1.06, 0.99), high);
+    let clean = mix(vec3f(0.95, 1.0, 1.05), gold, smoothstep(-0.32, 0.02, lean));
+    let bright = mix(clean, deep_gold, smoothstep(0.0, 0.3, lean));
     v *= mix(vec3f(0.84, 1.0, 1.1), bright, smoothstep(0.1, 0.55, l));
     // More contrast than AgX has by itself, rolling off to a clean white.
     // In the dark it works on brightness alone, or the weaker colours vanish and leaves turn neon.
