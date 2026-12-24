@@ -170,8 +170,8 @@ jobs:
             pgrep -x verdance && { echo "STILL RUNNING"; kill $(pgrep -x verdance); sleep 1; }
             f=$(ls -t "$notes" | head -1); cp "$notes/$f" $n.txt; grep -E "^(picture|scene|controls|everything)" $n.txt; grep SLOW $n.log
           }
-          go new 3; for t in a b c d; do go new 3 $t; done; ls -la $HOME/Library/Caches/verdance; cat numbers/new-3*.txt
-          mkdir keep; cp new.app/Contents/Resources/p* keep/; export VERDANCE_CACHE=$PWD/keep SALT=3
+          for s in 5 6 7; do go new $s; go new $s a; go new $s b; done; ls -la $HOME/Library/Caches/verdance; cat numbers/new-*.txt
+          mkdir keep; cp new.app/Contents/Resources/p* keep/; export VERDANCE_CACHE=$PWD/keep SALT=7
           for k in painted read; do ./new capture --out $k --shot orbit --shot break --shot descent --shot landing --size 960x540 --samples 1 | tail -1; ls keep; done
           ./new compare painted read --limit 6 --out numbers/diff
       - uses: actions/upload-artifact@v7
