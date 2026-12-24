@@ -158,7 +158,7 @@ impl Renderer {
     /// `size` and `output` describe the picture handed to `render`.
     pub fn new(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
         let mut new = Self::for_orbit(gpu, planet, size, output);
-        gpu.catch_up();
+        gpu.catch_up(false);
         new.warm_up(gpu, output);
         new
     }

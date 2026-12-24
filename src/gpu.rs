@@ -45,8 +45,8 @@ pub struct Gpu {
     /// True on a CPU renderer, whose timings say nothing about real hardware.
     pub software: bool,
     put_off: Arc<Mutex<Vec<Job>>>,
-    /// Someone is already flying, so what is made now must leave room for frames.
-    pub playing: bool,
+    /// Something is on screen while this makes things, so large pieces go to the graphics card bit by bit.
+    watched: bool,
 }
 
 impl Gpu {
@@ -68,7 +68,7 @@ impl Gpu {
             ..Default::default()
         }))
         .expect("the graphics device could not start");
-        Self { software: info.device_type == wgpu::DeviceType::Cpu, adapter, device, queue, put_off: Default::default(), playing: false }
+        Self { software: info.device_type == wgpu::DeviceType::Cpu, adapter, device, queue, put_off: Default::default(), watched: false }
     }
 
     /// Put this off until `catch_up`. On a first start the driver takes seconds over the shaders, and the view from orbit
@@ -76,22 +76,25 @@ impl Gpu {
     pub fn later<T: Send + Sync + 'static>(&self, make: impl FnOnce(&Gpu) -> T + Send + 'static) -> Later<T> {
         let place = Arc::new(OnceLock::new());
         let (gpu, own) = (self.clone(), place.clone());
-        self.put_off.lock().unwrap().push(Box::new(move |playing| {
-            own.set(make(&Gpu { playing, ..gpu })).ok();
+        self.put_off.lock().unwrap().push(Box::new(move |watched| {
+            own.set(make(&Gpu { watched, ..gpu })).ok();
         }));
         Later(place)
     }
 
-    /// Make everything that was put off, side by side, and return once it is there.
-    pub fn catch_up(&self) {
+    /// Make everything that was put off, side by side, and return once it is there. `watched` says that something is on
+    /// screen meanwhile and should keep moving.
+    pub fn catch_up(&self, watched: bool) {
         let jobs = std::mem::take(&mut *self.put_off.lock().unwrap());
-        std::thread::scope(|threads| jobs.into_iter().for_each(|job| drop(threads.spawn(|| job(false)))));
+        std::thread::scope(|threads| jobs.into_iter().for_each(|job| drop(threads.spawn(move || job(watched)))));
     }
 
-    /// The same behind someone's back: one after another, so that their frames stay smooth.
-    pub fn catch_up_gently(&self) {
-        let jobs = std::mem::take(&mut *self.put_off.lock().unwrap());
-        jobs.into_iter().for_each(|job| job(true));
+    /// Give the card what it has been handed so far and leave it room for a frame, if anyone is watching.
+    pub fn breathe(&self, milliseconds: u64) {
+        if self.watched {
+            self.queue.submit([]);
+            std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+        }
     }
 
     /// Compile WGSL with the frame uniform and atmosphere functions in front of it.
