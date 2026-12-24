@@ -2,7 +2,7 @@
 
 use super::erosion::{self, Mesh, Rock, SquareMesh, Work};
 use super::globe::{self, Draft, Plan};
-use super::grid::{Cube, Square, double};
+use super::grid::{Cube, Sparse, Square, double};
 use super::noise::{at, fbm, lerp, simplex, smoothstep};
 use super::local::Local;
 use super::peaks;
@@ -18,18 +18,18 @@ pub const VALLEY_CELL: f64 = 28.0;
 
 pub struct Patch {
     pub height: Square,
-    pub side: Square,
+    pub side: Sparse,
     /// Metres to the nearest shore, negative in the water. Safe to blend where the nearest bend changes.
-    pub shore: Square,
-    pub level: Square,
-    pub half: Square,
+    pub shore: Sparse,
+    pub level: Sparse,
+    pub half: Sparse,
 }
 
 impl Patch {
     pub fn new(n: usize, cell: f64, height: Vec<f32>, rivers: &[Vec<Bank>]) -> Self {
         let r = RiverField::new(rivers, n, cell, site::REACH);
-        let one = |d| Square::new(n, cell, d, 1);
-        Self { height: Square::new(n, cell, height, 6), shore: one(r.side.iter().zip(&r.half).map(|(s, h)| s.abs() - h).collect()), side: one(r.side), level: one(r.level), half: one(r.half) }
+        let one = |d: &[f32]| Sparse::new(n, cell, d);
+        Self { height: Square::new(n, cell, height, 6), shore: one(&r.side.iter().zip(&r.half).map(|(s, h)| s.abs() - h).collect::<Vec<_>>()), side: one(&r.side), level: one(&r.level), half: one(&r.half) }
     }
 
     /// 1 inside, fading to 0 at the rim.

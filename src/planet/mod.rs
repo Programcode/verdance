@@ -330,10 +330,10 @@ impl Planet {
         let mut river = f64::MIN;
         let mut calm = 0.0f32;
         if in_country > 0.0 {
-            let mix = |f: fn(&Patch) -> &grid::Square| {
+            let mix = |f: fn(&Patch) -> &grid::Sparse| {
                 let v = in_valley as f32;
-                let a = if v > 0.0 { f(&self.valley).sample(x, y, 0).0 * v } else { 0.0 };
-                (a + if v < 1.0 { f(&self.country).sample(x, y, 0).0 * (1.0 - v) } else { 0.0 }) as f64
+                let a = if v > 0.0 { f(&self.valley).sample(x, y) * v } else { 0.0 };
+                (a + if v < 1.0 { f(&self.country).sample(x, y) * (1.0 - v) } else { 0.0 }) as f64
             };
             let shore = mix(|f| &f.shore);
             if shore < 4_000.0 {

@@ -15,8 +15,20 @@ fn weights(t: f32) -> [f32; 4] {
 /// Value and derivative per cell at cell coordinates (x, y), where cell centres sit on whole numbers.
 #[inline]
 fn spline(data: &[f32], stride: usize, x: f64, y: f64) -> (f32, f32, f32) {
-    let max = (stride - 4) as f64;
-    let (fx, fy) = ((x.floor() - 1.0).clamp(0.0, max), (y.floor() - 1.0).clamp(0.0, max));
+    let corner = corner(stride, x, y);
+    blend(&data[corner.1 as usize * stride + corner.0 as usize..], stride, corner, x, y)
+}
+
+/// The lowest of the 4x4 cells around (x, y) in a grid of `n` cells a side.
+#[inline]
+fn corner(n: usize, x: f64, y: f64) -> (f64, f64) {
+    let max = (n - 4) as f64;
+    ((x.floor() - 1.0).clamp(0.0, max), (y.floor() - 1.0).clamp(0.0, max))
+}
+
+/// Blends the 4x4 cells that `data` starts with.
+#[inline]
+fn blend(data: &[f32], stride: usize, (fx, fy): (f64, f64), x: f64, y: f64) -> (f32, f32, f32) {
     let (tx, ty) = ((x - fx - 1.0).clamp(0.0, 1.0) as f32, (y - fy - 1.0).clamp(0.0, 1.0) as f32);
     let (wx, wy) = (weights(tx), weights(ty));
     let d = |t: f32| {
@@ -24,10 +36,9 @@ fn spline(data: &[f32], stride: usize, x: f64, y: f64) -> (f32, f32, f32) {
         [-0.5 * u * u, 1.5 * t * t - 2.0 * t, -1.5 * t * t + t + 0.5, 0.5 * t * t]
     };
     let (dx, dy) = (d(tx), d(ty));
-    let base = fy as usize * stride + fx as usize;
     let (mut v, mut gx, mut gy) = (0.0, 0.0, 0.0);
     for r in 0..4 {
-        let row: &[f32; 4] = data[base + r * stride..][..4].try_into().unwrap();
+        let row: &[f32; 4] = data[r * stride..][..4].try_into().unwrap();
         let a = row[0] * wx[0] + row[1] * wx[1] + row[2] * wx[2] + row[3] * wx[3];
         let b = row[0] * dx[0] + row[1] * dx[1] + row[2] * dx[2] + row[3] * dx[3];
         v += a * wy[r];
@@ -79,6 +90,53 @@ impl Square {
         let c = n as f64 * 0.5 - 0.5;
         let (v, gx, gy) = spline(&self.levels[level], n, x * inv + c, y * inv + c);
         (v, gx * inv as f32, gy * inv as f32)
+    }
+}
+
+/// A `Square` without coarser copies that holds the same value over most of its area. Blocks where nothing changes are
+/// kept once.
+pub struct Sparse {
+    n: usize,
+    cell: f64,
+    /// Where each block begins in `data`.
+    blocks: Vec<u32>,
+    data: Vec<f32>,
+}
+
+/// Cells along a block, and along what is kept of it, so that all 4x4 cells of any place lie in one.
+const BLOCK: usize = 64;
+const KEPT: usize = BLOCK + 3;
+
+impl Sparse {
+    pub fn new(n: usize, cell: f64, dense: &[f32]) -> Self {
+        assert_eq!(dense.len(), n * n);
+        let mut s = Self { n, cell, blocks: Vec::new(), data: Vec::new() };
+        let mut even = std::collections::HashMap::new();
+        for (y, x) in (0..n).step_by(BLOCK).flat_map(|y| (0..n).step_by(BLOCK).map(move |x| (y, x))) {
+            let at = |i: usize| dense[(y + i / KEPT).min(n - 1) * n + (x + i % KEPT).min(n - 1)];
+            let begin = s.data.len() as u32;
+            let first = at(0).to_bits();
+            let same = (0..KEPT * KEPT).all(|i| at(i).to_bits() == first);
+            let kept = if same { *even.entry(first).or_insert(begin) } else { begin };
+            if kept == begin {
+                s.data.extend((0..KEPT * KEPT).map(at));
+            }
+            s.blocks.push(kept);
+        }
+        s.data.shrink_to_fit();
+        s
+    }
+
+    /// The value at metres (x, y), to the last bit what a `Square` gives.
+    #[inline]
+    pub fn sample(&self, x: f64, y: f64) -> f32 {
+        let inv = 1.0 / self.cell;
+        let c = self.n as f64 * 0.5 - 0.5;
+        let (x, y) = (x * inv + c, y * inv + c);
+        let corner = corner(self.n, x, y);
+        let (cx, cy) = (corner.0 as usize, corner.1 as usize);
+        let block = self.blocks[cy / BLOCK * self.n.div_ceil(BLOCK) + cx / BLOCK] as usize;
+        blend(&self.data[block + cy % BLOCK * KEPT + cx % BLOCK..], KEPT, corner, x, y).0
     }
 }
 
