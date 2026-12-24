@@ -131,7 +131,7 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
                 ..base("forest grass", Kind::Grass)
             },
             forest_grass,
-            4,
+            5,
         ),
         (
             Species {
@@ -144,7 +144,7 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
                 ..base("carpet", Kind::Carpet)
             },
             carpet,
-            4,
+            6,
         ),
         (
             Species {
@@ -759,27 +759,52 @@ fn moss_clump(seed: u32, _variant: u32) -> Built {
     Built { lods, attach: Vec::new(), lamps: Vec::new() }
 }
 
-fn forest_grass(seed: u32, _variant: u32) -> Built {
+/// Low turf, a plain tuft, tall drooping sedge, half dried grass that lies over, and a thin young tuft.
+fn forest_grass(seed: u32, variant: u32) -> Built {
+    struct Look {
+        size: (f32, f32),
+        /// Radius of its foot, metres.
+        foot: f32,
+        blades: u32,
+        up: (f32, f32),
+        droop: (f32, f32),
+        wide: f32,
+        /// Share of dead blades.
+        dead: f32,
+        /// How far it all lies over to one side.
+        lie: f32,
+    }
+    let look = [
+        Look { size: (0.20, 0.27), foot: 0.34, blades: 24, up: (0.45, 1.3), droop: (0.4, 1.4), wide: 1.5, dead: 0.08, lie: 0.0 },
+        Look { size: (0.40, 0.50), foot: 0.17, blades: 22, up: (0.8, 1.45), droop: (0.5, 1.6), wide: 1.0, dead: 0.12, lie: 0.1 },
+        Look { size: (0.75, 0.90), foot: 0.12, blades: 20, up: (0.85, 1.4), droop: (1.3, 2.5), wide: 1.0, dead: 0.10, lie: 0.15 },
+        Look { size: (0.42, 0.55), foot: 0.24, blades: 22, up: (0.5, 1.3), droop: (0.6, 1.9), wide: 0.9, dead: 0.65, lie: 0.5 },
+        Look { size: (0.30, 0.42), foot: 0.22, blades: 14, up: (0.6, 1.45), droop: (0.3, 1.2), wide: 1.1, dead: 0.0, lie: 0.25 },
+    ];
+    let look = &look[variant as usize % look.len()];
     let mut rng = Rng::new(seed, 1);
-    let size = rng.range(0.32, 0.62);
+    let size = rng.range(look.size.0, look.size.1);
+    let lie = around(rng.angle()) * look.lie;
+    let dry = Vec3::new(1.42, 0.98, 1.9);
     let lods = (0..3usize)
         .map(|lod| {
             let mut b = Builder::default();
             if lod == 0 {
-                for _ in 0..28 {
+                let mut rng = Rng::new(seed, 2);
+                for _ in 0..look.blades {
                     let a = rng.angle();
-                    let off = rng.f().sqrt();
-                    let base = around(a) * off * 0.16 - Vec3::Y * 0.02;
-                    let up = rng.range(0.85, 1.45);
-                    let d = around(a + rng.signed() * 0.7) * up.cos() + Vec3::Y * up.sin();
-                    let len = size * rng.range(0.55, 1.15);
-                    let spine = arch(base, d, len, rng.range(0.5, 1.6), 2);
+                    let base = around(a) * rng.f().sqrt() * look.foot - Vec3::Y * 0.02;
+                    let up = rng.range(look.up.0, look.up.1);
+                    let d = (around(a + rng.signed() * 0.7) * up.cos() + Vec3::Y * up.sin() + lie).normalize();
+                    let len = size * rng.range(0.45, 1.2);
+                    let spine = arch(base, d, len, rng.range(look.droop.0, look.droop.1), 2);
                     let col = rng.below(4) as f32 * 0.125;
-                    let (phase, tone) = (rng.f(), rng.range(0.75, 1.25));
+                    let (phase, tone) = (rng.f(), rng.range(0.7, 1.25));
+                    let color = if rng.chance(look.dead) { dry * tone * 0.8 } else { Vec3::splat(tone) };
                     let across = turn(d.cross(Vec3::Y).normalize_or(Vec3::X), d, rng.signed() * 0.9);
-                    b.ribbon(&spine, across, |_| len * 0.022 + 0.003, 0.0, Rect(col, 0.0, 0.125, 1.0), 1, |v, t, _| {
+                    b.ribbon(&spine, across, |_| (len * 0.022 + 0.003) * look.wide, 0.0, Rect(col, 0.0, 0.125, 1.0), 1, |v, t, _| {
                         v.layer = layer::GRASS;
-                        v.tint = Vec3::splat(tone) * mix(0.75, 1.15, t);
+                        v.tint = color * mix(0.75, 1.15, t);
                         v.n = (v.n * 0.5 + Vec3::Y).normalize();
                         v.sway = 0.5 * t * t;
                         v.flutter = 0.6 * t;
@@ -787,18 +812,30 @@ fn forest_grass(seed: u32, _variant: u32) -> Built {
                         v.ao = mix(0.35, 1.0, t);
                     });
                 }
-            } else {
-                for i in 0..[0, 5, 3][lod] {
-                    let a = i as f32 * std::f32::consts::PI / [1.0, 5.0, 3.0][lod] + rng.signed() * 0.2;
-                    let side = around(a);
-                    let lean = perp(side) * rng.signed() * size * 0.35;
-                    let base = around(rng.angle()) * 0.08 - Vec3::Y * 0.02;
-                    let top = base + Vec3::Y * size * 0.95 + lean;
-                    let spine = [base, base.lerp(top, 0.55) - lean * 0.2, top];
-                    let s: &[Vec3] = if lod == 1 { &spine } else { &[base, top] };
+            }
+            {
+                // Cards of uneven size that lean apart, so the outline is never one round fan. Up
+                // close they fill in behind the single blades.
+                let mut rng = Rng::new(seed, 3);
+                let start = rng.angle();
+                for i in 0..[3, 5, 3][lod] {
+                    let a = start + i as f32 * 2.3999;
+                    let base = around(a) * look.foot * rng.range(0.1, 0.65) - Vec3::Y * 0.02;
+                    let tall = size * rng.range(0.65, 1.05) * [0.9, 1.0, 1.1][lod];
+                    let d = (around(a + rng.signed()) * rng.range(0.1, 0.65) * look.up.0.cos() + Vec3::Y + lie).normalize();
+                    // The whole fan, or one lopsided half of it.
+                    let half = i >= 3;
+                    let mut rect = [Rect(0.5, 0.0, 0.5, 1.0), Rect(0.5, 0.0, 0.25, 1.0), Rect(0.75, 0.0, 0.25, 1.0)][if half { 1 + rng.below(2) } else { 0 }];
+                    if rng.chance(0.5) {
+                        rect = Rect(rect.0 + rect.2, rect.1, -rect.2, rect.3);
+                    }
+                    let wide = (tall * 0.55).max(look.foot) * if half { 0.55 } else { 1.0 };
+                    let spine = arch(base, d, tall, look.droop.0 * 0.6, [2, 2, 1][lod]);
                     let phase = rng.f();
-                    b.ribbon(s, side, |_| size * 0.55, 0.0, Rect(0.5, 0.0, 0.5, 1.0), 1, |v, t, _| {
+                    let color = Vec3::splat(rng.range(0.8, 1.15)).lerp(dry * 0.8, look.dead);
+                    b.ribbon(&spine, around(a + 1.2 + rng.signed() * 0.9), |_| wide, 0.0, rect, 1, |v, t, _| {
                         v.layer = layer::GRASS;
+                        v.tint = color;
                         v.n = (v.n * 0.2 + Vec3::Y).normalize();
                         v.sway = 0.5 * t * t;
                         v.flutter = 0.5 * t;
@@ -816,23 +853,25 @@ fn forest_grass(seed: u32, _variant: u32) -> Built {
 /// Low herbs lying outwards over the soil.
 fn carpet(seed: u32, variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
+    // 0 to 3 creep along the ground, 4 and 5 stand up to the knee.
+    let stands = variant % 6 >= 4;
     let size = rng.range(0.42, 0.55);
     let lods = (0..3usize)
         .map(|lod| {
             let mut b = Builder::default();
             let mut rng = Rng::new(seed, 2);
-            let n = [15, 10, 4][lod];
+            let n = if stands { [9, 6, 3] } else { [15, 10, 4] }[lod];
             for i in 0..n {
                 let a = i as f32 * 2.3999 + rng.signed() * 0.3;
                 let ring = (i as f32 / n as f32).sqrt();
                 let base = around(a) * (ring * 0.75 - 0.45) * size;
-                let up = mix(1.0, 0.28, ring) + rng.signed() * 0.1;
+                let up = if stands { mix(1.45, 0.85, ring) } else { mix(1.0, 0.28, ring) } + rng.signed() * 0.12;
                 let d = around(a) * up.cos() + Vec3::Y * up.sin();
                 let len = size * rng.range(0.75, 1.05) * [1.0, 1.1, 1.65][lod];
                 let spine = arch(base - Vec3::Y * 0.03, d, len, up + 0.25, [2, 1, 1][lod]);
                 let across = turn(d.cross(Vec3::Y).normalize_or(Vec3::X), d, rng.signed() * 0.25);
                 // Each clump leans to one of the two herbs.
-                let feather = rng.chance([0.15, 0.4, 0.65, 0.9][variant as usize % 4]);
+                let feather = rng.chance([0.15, 0.4, 0.65, 0.9, 0.0, 1.0][variant as usize % 6]);
                 let rect = Rect(if feather { 0.5 } else { 0.0 }, 0.0, 0.5, 1.0);
                 let (phase, tone) = (rng.f(), rng.range(0.8, 1.2));
                 b.ribbon(&spine, across, |_| len * 0.38, 0.0, rect, 1, |v, t, _| {
