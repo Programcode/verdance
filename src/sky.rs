@@ -259,7 +259,6 @@ impl Sky {
 mod tests {
     //! The tables against a slow, direct march in f64 of the same air.
 
-    use std::sync::Arc;
 
     use glam::{DVec3, Vec4};
 
@@ -354,9 +353,9 @@ mod tests {
     fn tables_match_a_direct_march() {
         let instance = crate::gpu::instance();
         let gpu = Gpu::new(&instance, None);
-        let planet = Arc::new(Planet::new(1));
+        let planet = &crate::flight::test_bodies().planet;
         let size = (16, 16);
-        let mut renderer = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut renderer = Renderer::for_orbit(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
         let case = |height, pitch, distance, sun| Case { height, pitch, distance, sun };
         let cases = [
             case(2.0, 0.0, 30.0, 20.0),

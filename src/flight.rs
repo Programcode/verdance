@@ -1721,7 +1721,7 @@ fn aim_point(eye: DVec3, landmark: DVec3, up: DVec3) -> DVec3 {
     (ahead * pitch.cos() + up * pitch.sin()).normalize()
 }
 
-/// One planet and moon for all tests: shaping them takes a while.
+/// One planet and moon for all tests: loading them takes a while, and each holds 360 MB.
 #[cfg(test)]
 pub fn test_bodies() -> &'static Bodies {
     static BODIES: std::sync::LazyLock<Bodies> =

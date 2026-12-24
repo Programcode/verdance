@@ -1,9 +1,7 @@
 use super::*;
-use std::sync::OnceLock;
 
 fn planet() -> &'static Planet {
-    static P: OnceLock<Planet> = OnceLock::new();
-    P.get_or_init(|| Planet::new(1))
+    crate::flight::test_planet()
 }
 
 /// Directions spread over the whole planet.

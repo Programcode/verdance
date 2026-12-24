@@ -592,8 +592,8 @@ mod tests {
     /// Birds must never fly through rock, jump, or turn their wings upside down.
     #[test]
     fn flocks_fly_clear_and_smooth() {
-        let planet = Planet::new(1);
-        for (n, flock) in flocks(&planet).iter().enumerate() {
+        let planet = crate::flight::test_planet();
+        for (n, flock) in flocks(planet).iter().enumerate() {
             for m in flock.members.iter().step_by(5) {
                 let mut last: Option<Vec3> = None;
                 for i in 0..(flock.period * 2.0) as usize {

@@ -4,8 +4,8 @@ use crate::planet::PLANET_RADIUS;
 /// Neighbours on different cube faces must agree exactly on where their shared border is.
 #[test]
 fn tiles_meet_across_every_face_border() {
-    let planet = Arc::new(Planet::new(1));
-    let bodies = crate::body::Bodies::new(planet, DVec3::X);
+    let planet = &crate::flight::test_bodies().planet;
+    let bodies = crate::body::Bodies::new(planet.clone(), DVec3::X);
     for body in bodies.list() {
         meet_everywhere(&*body);
     }
@@ -58,13 +58,13 @@ fn a_direction_is_found_on_the_face_it_came_from() {
 /// they must still match slopes measured straight from the planet.
 #[test]
 fn interpolated_slopes_match_the_planet_on_cliffs() {
-    let planet = Planet::new(1);
+    let planet = crate::flight::test_planet();
     let (face, a, b) = tree::locate(planet.site().landmark);
     for level in [10u8, 14, 17] {
         let cells = (1u32 << level) as f64;
         let id = TileId { body: 0, face, level, x: ((a * 0.5 + 0.5) * cells) as u32, y: ((b * 0.5 + 0.5) * cells) as u32 };
         let start = Instant::now();
-        let tile = build::build(&planet, id, None);
+        let tile = build::build(planet, id, None);
         let took = start.elapsed();
         let texel = 1.0 / (RELIEF - 1) as f64;
         let (mut wrong, mut total) = (0.0, 0.0);
@@ -89,8 +89,8 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
 #[test]
 fn climbing_away_keeps_the_ground() {
     let gpu = Gpu::new(&crate::gpu::instance(), None);
-    let planet = Arc::new(Planet::new(1));
-    let globals = Globals::new(&gpu, &planet);
+    let planet = &crate::flight::test_bodies().planet;
+    let globals = Globals::new(&gpu, planet);
     let shade = crate::clouds::CloudShade::new(&gpu);
     let shadow = Shadow::new(&gpu, &crate::quality::Quality::LAPTOP, &shade);
     let mut terrain = Terrain::new(&gpu, &globals, &shadow, planet.clone());
