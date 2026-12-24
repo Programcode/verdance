@@ -787,16 +787,21 @@ impl Player {
         {
             return Some(Aim::Across { to: SHIP, center: bodies.ship.berth.position });
         }
-        if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
+        // What the look falls on, from high up.
+        let on = |mark: DVec3, reach: f64| {
+            self.body == PLANET && height > 60_000.0 && ray_to_sphere(eye, self.look, radius).is_some_and(|t| ground.arc((eye + self.look * t).normalize(), mark) < reach)
+        };
+        let (wall, stack) = (bodies.planet.haven().1, bodies.planet.beach().1);
+        // From where a visit starts, the bay on the coast lies just behind the landmark.
+        if close && !on(stack, 45_000.0) && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
             return Some(Aim::Place(self.center + landmark));
         }
-        // The snowy range is wide. From high up a look at any of it means the lake.
-        if self.body == PLANET {
-            let wall = ground.point(bodies.planet.haven().1);
-            let to = wall - eye;
-            let on_it = ray_to_sphere(eye, self.look, radius).is_some_and(|t| ground.arc((eye + self.look * t).normalize(), wall.normalize()) < 60_000.0);
-            if to.normalize().dot(self.look) > 0.09_f64.cos() && height < 60_000.0 && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) || on_it && height > 60_000.0 {
-                return Some(Aim::Place(self.center + wall));
+        // The snowy range is wide, and so is the coast by the bay. From high up a look at any of it means the lake or the beach.
+        for (mark, reach) in [(wall, 60_000.0), (stack, 45_000.0)].into_iter().filter(|_| self.body == PLANET) {
+            let place = ground.point(mark);
+            let to = place - eye;
+            if to.normalize().dot(self.look) > 0.09_f64.cos() && height < 60_000.0 && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) || on(mark, reach) {
+                return Some(Aim::Place(self.center + place));
             }
         }
         // The other body, when it is not behind this one.
@@ -856,6 +861,17 @@ impl Player {
                     if let Goal::Land { way, .. } = &mut course.goal {
                         // Down the open valley, never through the wall across the water.
                         *way = -tangent(wall, lake);
+                    }
+                    self.course = Some(course);
+                    return;
+                }
+                let (beach, stack) = bodies.planet.beach();
+                if self.body == PLANET && ground.arc(place.normalize(), stack) < 100.0 {
+                    let mut course = landing_course(ground, position, place, beach, LANDING_PACE);
+                    if let Goal::Land { way, .. } = &mut course.goal {
+                        // In over the open bay, past the stacks and not between them.
+                        let onward = tangent(stack, beach);
+                        *way = (onward * 0.35 + onward.cross(beach) * 0.94).normalize();
                     }
                     self.course = Some(course);
                     return;
@@ -1786,6 +1802,40 @@ mod tests {
             assert!(seconds > 0.0 && off < 12.0 && p.blocked.is_none(), "{off} m from the spot, {:?}", p.blocked);
             assert!(lowest > 8.0, "brushed a ridge: {lowest} m");
             assert!(p.lander.heading.dot(tangent(wall, lake)) > 0.95);
+        }
+    }
+
+    /// The same for the coast: a look at it from orbit, and the lander stands on the beach, facing the stack.
+    #[test]
+    fn sets_down_on_the_beach() {
+        let planet = test_planet();
+        let (world, g) = (World::of(test_bodies()), Ground::of(planet));
+        let (beach, stack) = planet.beach();
+        for aside in [-25_000.0, 0.0, 25_000.0] {
+            let mut p = Player::in_orbit(planet);
+            let start = p.lander.position;
+            let east = tangent(stack, start.normalize()).cross(stack);
+            p.look = (g.point(g.over(stack, tangent(east, stack), aside)) - start).normalize();
+            let (held, free) = (Controls { act: true, ..Default::default() }, Controls::default());
+            p.step(&world, &held, DT);
+            assert_eq!(p.aim(), Some(Aim::Place(g.point(stack))), "looking {aside} m beside it");
+            let mut lowest = f64::MAX;
+            let mut seconds = 0.0;
+            for i in 0..30 * 240 {
+                p.step(&world, if i < 60 { &held } else { &free }, DT);
+                if g.arc(p.lander.position.normalize(), beach) > 60.0 {
+                    lowest = lowest.min(p.clearance(&g));
+                }
+                if p.course.is_none() && i > 90 {
+                    seconds = i as f64 * DT;
+                    break;
+                }
+            }
+            let off = g.arc(p.lander.position.normalize(), beach);
+            println!("down after {seconds:.0} s, {off:.1} m from the spot, never lower than {lowest:.0} m on the way");
+            assert!(seconds > 0.0 && off < 12.0 && p.blocked.is_none(), "{off} m from the spot, {:?}", p.blocked);
+            assert!(lowest > 8.0, "brushed something: {lowest} m");
+            assert!(p.lander.heading.dot(tangent(stack, beach)) > 0.95);
         }
     }
 
