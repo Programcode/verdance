@@ -194,16 +194,21 @@ impl MoonPilot {
         let onward = tangent(to(list[PLANET].center()), up);
         let left = up.cross(onward);
         // Just over the crest, where the whole crater opens up below.
-        let edge = p.lander().0 + left * 20.0 + onward * 34.0;
+        let edge = p.lander().0 + left * 20.0 + onward * 36.0;
         let height = list[p.body()].altitude(eye);
         let gaze = match self.stage {
             FindMoon => Some(to(list[MOON].center())),
             Cross if p.body() == PLANET && WORLD_IN_VIEW.contains(&height) => Some(to(list[PLANET].center())),
-            Stroll => Some((left * 0.5 - onward - up * 0.08).normalize()),
+            // Round the lander's side, then straight back.
+            Stroll => {
+                let past = (eye - p.lander().0).dot(onward) < -3.0;
+                let way = p.lander().0 + if past { left * 4.0 - onward * 40.0 } else { left * 6.0 - onward * 5.0 };
+                Some((tangent(to(way), up) - up * 0.08).normalize())
+            }
             Regard => Some(to(p.lander().0 + up * 4.5)),
             Lope => Some((tangent(to(edge), up) - up * 0.08).normalize()),
             // The planet left of the middle, the rim sweeping up to it from the right.
-            LookBack => Some((onward - left * 0.32 + up * 0.05).normalize()),
+            LookBack => Some((onward - left * 0.32 + up * 0.12).normalize()),
             Return => Some(tangent(to(p.lander().0), up)),
             FindHome => Some(to(list[PLANET].center())),
             _ => None,

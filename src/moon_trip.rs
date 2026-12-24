@@ -73,7 +73,7 @@ impl Script for MoonTrip {
         let height = |m: &Moment| list[m.body].altitude(m.eye);
         let first = |test: &dyn Fn(&Moment) -> bool| self.moments.iter().position(test).map(|i| i as f64 * TICK);
         match name {
-            "moonrise" => first(&|m| m.stage == Cross && height(m) > 710.0),
+            "moonrise" => first(&|m| m.stage == Cross && height(m) > 1_090.0),
             "crossing" => first(&|m| m.stage == Cross && height(m) > 1.15e7),
             "moonfall" => first(&|m| m.stage == Cross && m.body == MOON && height(m) < 90_000.0),
             "moonland" => first(&|m| m.stage == Regard).map(|t| t + 5.5),
