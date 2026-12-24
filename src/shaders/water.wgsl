@@ -155,7 +155,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
     let path = clamp(length(position_at(through, max(below, 1e-12))) - dist, 0.0, 5000.0);
 
-    let sunlight = frame.sun_illuminance * sun_transmittance(in.pos) * shadow_at(in.pos, up) * cloud_shadow(in.pos);
+    let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, up) * cloud_shadow(in.pos);
     let sky = sky_irradiance(in.pos, up);
     let loss = mix(RIVER_LOSS, SEA_LOSS, sea);
     let back = mix(RIVER_BACK, SEA_BACK, sea);

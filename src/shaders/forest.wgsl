@@ -214,14 +214,14 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     // Even deep in a crown, thin leaves let some light in from the sides.
     let open = mix(s.crown, 1.0, 0.22 * saturate(s.through * 2.0)) * min(s.sky, above);
     // Shadow maps lose the small gaps between leaves, so deep in a crown some sun goes missing.
-    let sun = frame.sun_illuminance * sun_transmittance(pos) * sun_reaches * smoothstep(-0.25, 0.7, s.crown);
+    let sun = frame.sun_illuminance * mix(vec3f(1.0), warm_sun(), 1.0 - 0.85 * saturate(s.through * 2.0)) * sun_transmittance(pos) * sun_reaches * smoothstep(-0.25, 0.7, s.crown);
     let facing = dot(s.normal, sun_dir);
     let front = saturate(mix(facing, facing * 0.75 + 0.25, saturate(s.through * 2.0)));
-    // Light through the leaf: warmer and more saturated than what it reflects, strongest when
-    // looking towards the sun.
+    // Light through the leaf: a little yellower than what it reflects, strongest when looking
+    // towards the sun.
     let into = saturate(dot(-to_eye, sun_dir));
-    let glow = saturate(-facing * 0.7 + 0.3) * (0.55 + 1.9 * pow(into, 5.0));
-    let leaf = s.albedo * vec3f(1.5, 1.35, 0.45) * s.through * glow;
+    let glow = saturate(-facing * 0.7 + 0.3) * (0.55 + 2.6 * pow(into, 5.0));
+    let leaf = s.albedo * vec3f(1.05, 1.35, 0.5) * s.through * glow;
     // Shaded leaves pass on light too, from the sky behind them and from sunlit leaves around.
     let passed = vec3f(0.9, 1.3, 0.35) * s.through;
     let sky = sky_irradiance(pos, s.normal) * open * (1.0 + passed);
@@ -234,7 +234,10 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let shine = exp2(10.0 * (1.0 - rough) + 1.0);
     let fresnel = 0.04 + 0.96 * pow(1.0 - saturate(dot(to_eye, half_way)), 5.0);
     let gloss = pow(saturate(dot(s.normal, half_way)), shine) * (shine + 8.0) / 25.13 * fresnel * saturate(facing) * open;
-    let ambient = s.albedo / 3.14159 * (sky + glow_light(pos, s.normal)) + around;
+    // Waxy leaves seen at a slant mirror the sky, which gives some of them a cool sheen.
+    let slant = pow(1.0 - abs(dot(s.normal, to_eye)), 3.0);
+    let sheen = sky / 3.14159 * (0.03 + 0.3 * slant) * (1.0 - rough);
+    let ambient = s.albedo / 3.14159 * (sky + glow_light(pos, s.normal)) + around + sheen;
     let color = ambient + (s.albedo * front + leaf) / 3.14159 * sun + sun * gloss;
     let weights = vec3f(0.25, 0.6, 0.15);
     // `crown` holds the shade between leaves already, so screen-space occlusion only adds a little.

@@ -11,7 +11,7 @@ use crate::renderer::{Globals, NEAR, Targets, color_pass};
 use crate::shadow::{self, Shadow};
 
 /// Sunbeams brighter than thin mist would make them, so it can stay thin and leave darks dark.
-const SHAFTS: f32 = 3.0;
+const SHAFTS: f32 = 2.4;
 const OCCLUSION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
 /// Matches `Lens` in shaders/lens.wgsl.
@@ -42,7 +42,7 @@ pub struct Mist {
 
 impl Default for Mist {
     fn default() -> Self {
-        Self { floor: 0.0, slope: Vec3::ZERO, thickness: 26.0, density: 0.0035, reach: 6_000.0 }
+        Self { floor: 0.0, slope: Vec3::ZERO, thickness: 26.0, density: 0.0022, reach: 6_000.0 }
     }
 }
 

@@ -47,7 +47,8 @@ fn mist_density(p: vec3f, dist: f32, open: f32) -> f32 {
         let drift = vec3f(0.35, 0.05, 0.22) * frame.time;
         let q = p + frame.eye_wrapped + drift;
         let banks = value_noise(q / 32.0, 128.0) * 0.65 + value_noise(q / 8.0, 512.0) * 0.35;
-        density *= mix(0.35 + 1.3 * smoothstep(0.2, 0.8, banks), 1.0, smoothstep(300.0, 900.0, dist));
+        // Clear air between them lets one row of trees stand apart from the next.
+        density *= mix(0.12 + 1.9 * smoothstep(0.35, 0.75, banks), 1.0, smoothstep(300.0, 900.0, dist));
     }
     // The haze in atmosphere.wgsl fills the far valley. This keeps only enough there for ridge shadows.
     return density * mix(0.05, 1.0, exp(-dist / 260.0));
@@ -76,9 +77,11 @@ fn fs(in: Screen) -> @location(0) vec4f {
     let clouds = cloud_shadow(dir * min(end * 0.5, 600.0));
 
     // Steps grow with distance: fine between the nearest trunks, wide across the valley.
-    let start = 0.4;
+    let start = 2.0;
     let growth = log(max(end / start, 1.0001));
-    var light = vec3f(0.0);
+    var bright = 0.0;
+    var unshaded = 0.0;
+    var cool = 0.0;
     var through = 1.0;
     var last = 0.0;
     for (var i = 0.0; i < steps; i += 1.0) {
@@ -89,12 +92,20 @@ fn fs(in: Screen) -> @location(0) vec4f {
         let density = mist_density(p, t, open);
         let pass_through = exp(-density * (far - last));
         if density > 1e-7 {
-            let lit = sunlight * mix(lens.quality.z, 1.0, open) * shadow_fast(p) * clouds + skylight * open;
-            light += through * (1.0 - pass_through) * lit;
+            let caught = through * (1.0 - pass_through);
+            let direct = caught * mix(lens.quality.z, 1.0, open);
+            unshaded += direct;
+            bright += direct * shadow_fast(p);
+            cool += caught * open;
         }
         through *= pass_through;
         last = far;
     }
+    // A ray crosses many beams and shadows, which blur into one flat glow. Darkening the
+    // mostly shaded rays brings the beams back apart.
+    let share = bright / max(unshaded, 1e-6);
+    let beams = bright * mix(0.3, 1.0, smoothstep(0.15, 0.75, share));
+    var light = sunlight * clouds * beams + skylight * cool * 0.3;
 
     // Halos around luminous plants: light falling off with distance, summed along the ray.
     let air = max(mist_density(vec3f(0.0), 0.0, 0.0), 0.004);

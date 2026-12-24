@@ -90,7 +90,7 @@ fn cs() {
     // Takes some of the veil away, so every picture has true darks. Only some: when a shaded
     // crown fills the view, the darkest part is leaves and not haze.
     // Far from any air there is no veil, only faint light worth keeping.
-    let veil = min(exp2(dark) * 0.2, 0.04 / exposure[0]) * (1.0 - smoothstep(1.0e6, 4.0e6, frame.eye_height));
+    let veil = min(exp2(dark) * 0.06, 0.04 / exposure[0]) * (1.0 - smoothstep(1.0e6, 4.0e6, frame.eye_height));
     exposure[2] = select(mix(exposure[2], veil, 1.0 - exp(-meter.step * 1.5)), veil, meter.snap > 0.5);
     exposure[3] = level;
 }
