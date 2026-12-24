@@ -186,6 +186,7 @@ impl App {
         let Some(s) = &mut self.screen else { return };
         let whole = s.last.elapsed().as_secs_f64();
         let dt = whole.min(0.1);
+        if whole > 0.045 { eprintln!("SLOW {} {:.0} ms at {:.2} s", if self.settled { "PLAY" } else if self.world.is_none() { "opening" } else  { "loading" }, whole * 1e3, self.began.elapsed().as_secs_f64()); }
         s.last = Instant::now();
         self.waited += whole;
         let size = (s.config.width, s.config.height);

@@ -1,5 +1,6 @@
 //! Device setup and the few helpers every pass shares.
 
+#[allow(unused_imports)] use crate::gpu::Salted as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -102,7 +103,7 @@ impl Gpu {
     /// Same, joining several shared pieces.
     pub fn shader_parts(&self, label: &str, parts: &[&str]) -> wgpu::ShaderModule {
         let source = [&[GLOBALS, ATMOSPHERE], parts].concat().join("\n");
-        self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        self.device.shad(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         })
@@ -187,5 +188,16 @@ pub fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu
             multisampled: false,
         },
         count: None,
+    }
+}
+
+/// Temporary: shaders the driver has never seen.
+pub trait Salted { fn shad(&self, d: wgpu::ShaderModuleDescriptor) -> wgpu::ShaderModule; }
+impl Salted for wgpu::Device {
+    fn shad(&self, d: wgpu::ShaderModuleDescriptor) -> wgpu::ShaderModule {
+        let salt = std::env::var("SALT").unwrap_or("1".into());
+        let wgpu::ShaderSource::Wgsl(code) = &d.source else { panic!() };
+        let code = code.replace("3.14159", &format!("3.14159{salt}"));
+        self.create_shader_module(wgpu::ShaderModuleDescriptor { label: d.label, source: wgpu::ShaderSource::Wgsl(code.into()) })
     }
 }

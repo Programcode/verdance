@@ -3,6 +3,7 @@
 //! `Tables` lives in the shared bind group so every pass can ask how the sun
 //! and sky light a point. `Sky` fills the tables and draws air, sun and stars.
 
+#[allow(unused_imports)] use crate::gpu::Salted as _;
 use crate::gpu::{ATMOSPHERE, GLOBALS, Gpu, HDR_FORMAT, OVER_BACKGROUND, both, texture_entry};
 use crate::planet::Planet;
 use crate::renderer::{Globals, Targets, color_pass};
@@ -202,7 +203,7 @@ impl Sky {
         let output = if tinted { include_str!("shaders/sky_tinted.wgsl") } else { include_str!("shaders/sky_plain.wgsl") };
         let enable = if tinted { "enable dual_source_blending;" } else { "" };
         let source = [enable, GLOBALS, ATMOSPHERE, shadow::WGSL, include_str!("shaders/moon.wgsl"), include_str!("shaders/sky.wgsl"), output].join("\n");
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.shad(wgpu::ShaderModuleDescriptor {
             label: Some("sky"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
@@ -298,7 +299,7 @@ mod tests {
     fn ask(gpu: &Gpu, renderer: &Renderer, points: &[Vec4]) -> Vec<[Vec4; 3]> {
         use wgpu::util::DeviceExt;
         let source = [GLOBALS, ATMOSPHERE, include_str!("shaders/sky_lut.wgsl"), include_str!("shaders/sky_test.wgsl")];
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.shad(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(source.join("\n").into()),
         });

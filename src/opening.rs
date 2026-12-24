@@ -1,6 +1,7 @@
 //! What the window shows while the planet loads: a dark world with the sun
 //! about to rise over it. Needs nothing but the graphics device.
 
+#[allow(unused_imports)] use crate::gpu::Salted as _;
 use bytemuck::{Pod, Zeroable};
 
 use crate::gpu::Gpu;
@@ -21,7 +22,7 @@ pub struct Opening {
 
 impl Opening {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = gpu.device.shad(wgpu::ShaderModuleDescriptor {
             label: Some("opening"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/opening.wgsl").into()),
         });
