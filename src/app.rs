@@ -152,7 +152,7 @@ pub fn run(watch: Option<Watch>) {
         input: Input::new(),
         captured: false,
         waited: 0.0,
-        time: 0.0,
+        time: std::env::var("TOUR_FROM").map_or(0.0, |a| a.parse().unwrap()),
         screen: None,
         loading: None,
         rest: None,
@@ -197,6 +197,7 @@ impl App {
         let Some(s) = &mut self.screen else { return };
         let whole = s.last.elapsed().as_secs_f64();
         let dt = whole.min(0.1);
+        if let Ok(to) = std::env::var("TOUR_TO") && self.time > to.parse::<f64>().unwrap() { if let Some(t) = self.tour.take() { t.report(); } std::process::exit(0); }
         s.last = Instant::now();
         self.waited += whole;
         let size = (s.config.width, s.config.height);
@@ -322,7 +323,8 @@ impl App {
         let ready = self.settled || self.rehearsal.is_some();
         let begun = Instant::now();
         // Let the card draw one frame while the next is made. Without this a slow frame let dozens pile up behind it.
-        while self.sent.len() > 1 {
+        let ahead: usize = std::env::var("AHEAD").map_or(1, |a| a.parse().unwrap());
+        while self.sent.len() > ahead {
             let submission_index = self.sent.pop_front();
             s.gpu.device.poll(wgpu::PollType::Wait { submission_index, timeout: None }).expect("the graphics card is gone");
         }
@@ -335,7 +337,27 @@ impl App {
         let shown = present(&s.surface, &s.gpu, &s.config, |output| {
             free = begun.elapsed().as_secs_f64() * 1e3;
             if ready {
-                self.sent.push_back(renderer.render(&s.gpu, &view, output));
+                let sent = renderer.render(&s.gpu, &view, output);
+                self.sent.push_back(sent.clone());
+                static WATCH: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<(wgpu::SubmissionIndex, Instant, f64)>>> = std::sync::OnceLock::new();
+                let gpu = s.gpu.clone();
+                let watch = WATCH.get_or_init(|| {
+                    let (tell, told) = channel::<(wgpu::SubmissionIndex, Instant, f64)>();
+                    std::thread::spawn(move || {
+                        let mut all: Vec<(f64, f64)> = Vec::new();
+                        while let Ok((index, began, at)) = told.recv() {
+                            gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).unwrap();
+                            all.push((at, began.elapsed().as_secs_f64() * 1e3));
+                            if all.len() % 300 == 0 {
+                                let mut l: Vec<f64> = all[all.len() - 300..].iter().map(|a| a.1).collect();
+                                l.sort_by(f64::total_cmp);
+                                println!("DELAY until {at:.0} s: median {:.1} ms, slowest 5% {:.1}, worst {:.1}", l[150], l[285], l[299]);
+                            }
+                        }
+                    });
+                    std::sync::Mutex::new(tell)
+                });
+                watch.lock().unwrap().send((sent, s.last, self.time)).ok();
             }
             if cover > 0.0 {
                 opening.draw(&s.gpu, output, size, 60.0, cover);
