@@ -250,7 +250,7 @@ impl App {
                 world.trees.follow(&world.renderer.forest, world.player.eye().position);
                 let mut solid = world.trees.near.clone();
                 solid.extend(terrain.rocks.solid_near(world.player.eye().position, 12.0));
-                let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &solid };
+                let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &solid, leaves: &world.trees.crowns };
                 world.player.step(&around, &controls, dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());
@@ -278,7 +278,7 @@ impl App {
         }
         let hints = self.tour.is_none() && self.time > FADE_SECONDS;
         if hints {
-            s.hud.update(&s.gpu, &world.player, &view, size, self.input.device, dt);
+            s.hud.update(&s.gpu, world.bodies, &world.player, &view, size, self.input.device, dt);
         } else {
             s.hud.note(&s.gpu, None, size, dt);
         }

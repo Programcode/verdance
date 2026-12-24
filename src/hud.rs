@@ -1,13 +1,17 @@
-//! The little that is ever written on screen: a ring on the place you aim at,
-//! and one line naming the button, until you have shown you know it.
+//! The little that is ever written on screen: a ring on the place you aim at, a fainter one closing in on a place you
+//! have never been to as you look towards it, and one line naming the button, until you have shown you know it.
+
+use std::sync::mpsc::{Receiver, channel};
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, VariableFont};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec2, vec2};
 
+use crate::body::Bodies;
 use crate::flight::{Aim, Hint, Player};
 use crate::gpu::Gpu;
 use crate::input::Device;
+use crate::places::Place;
 use crate::view::View;
 
 /// Hint picture size in pixels, drawn for a 1080 line screen.
@@ -16,6 +20,16 @@ const PLATE: (u32, u32) = (768, 64);
 const FINEST: f32 = 2.0;
 /// A hint stays away once its action has been done this often.
 const LEARNED: u32 = 2;
+/// A place is noticed from this far off the middle of the view, radians.
+const NOTICE: f64 = 0.75;
+/// Plain ground and the way to orbit are offered only to someone who keeps looking at them this long, seconds.
+const LINGER: f64 = 2.5;
+/// The time a flight takes is shown this long, seconds.
+const TOLD: f64 = 5.0;
+/// Radius of a ring round something small, for a 1080 line screen.
+const RING: f32 = 19.0;
+/// Seconds from one ripple to the next.
+const RIPPLE: f64 = 2.4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -31,7 +45,26 @@ struct Uniform {
     scale: f32,
     /// Plate pixels per design pixel.
     fine: f32,
-    unused: [f32; 3],
+    /// How far the second ring has closed in, 0 to 1, and how clearly it shows.
+    near: f32,
+    lure: [f32; 2],
+    /// Light added in the middle of it.
+    glow: [f32; 3],
+    lure_alpha: f32,
+    /// Radius of both rings, design pixels.
+    ring_wide: f32,
+    lure_wide: f32,
+    /// 0 to 1 as a ripple closes in on the second.
+    ripple: f32,
+    unused: f32,
+}
+
+/// One line: words, a button in an outline, more words.
+#[derive(Clone, PartialEq)]
+struct Line {
+    before: String,
+    button: &'static str,
+    after: String,
 }
 
 pub struct Hud {
@@ -40,16 +73,36 @@ pub struct Hud {
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     font: FontRef<'static>,
-    written: Option<(Hint, Device)>,
+    written: Option<(Line, Device)>,
     fine: f32,
     noted: Option<&'static str>,
     /// How long the current hint has been wanted.
     waited: f64,
+    /// How long nothing but plain ground or sky has been in the middle.
+    lingered: f64,
     done: [u32; Hint::COUNT],
     last: Option<Hint>,
     ring: Vec2,
     ring_alpha: f32,
     hint_alpha: f32,
+    /// The place being noticed, how strongly, and where it is on the screen.
+    lure: Option<Place>,
+    lure_at: Vec2,
+    lure_near: f32,
+    lure_alpha: f32,
+    ring_wide: f32,
+    lure_wide: f32,
+    ripple: f64,
+    /// The flight under way: seconds since it began, how long it takes once that is worked out, and until when to say so.
+    flight: f64,
+    lasts: Option<f64>,
+    working: Option<Receiver<f64>>,
+    tell_until: f64,
+    /// How often each place has been offered to someone on the ground.
+    offered: [u32; Place::COUNT],
+    offering: Option<Place>,
+    /// Wait for the length of a flight instead of showing it when it is ready. For pictures.
+    pub patient: bool,
 }
 
 impl Hud {
@@ -130,16 +183,32 @@ impl Hud {
             fine: 1.0,
             noted: None,
             waited: 0.0,
+            lingered: 0.0,
             done: [0; Hint::COUNT],
             last: None,
             ring: Vec2::ZERO,
             ring_alpha: 0.0,
             hint_alpha: 0.0,
+            lure: None,
+            lure_at: Vec2::ZERO,
+            lure_near: 0.0,
+            lure_alpha: 0.0,
+            ring_wide: RING,
+            lure_wide: RING,
+            ripple: 0.0,
+            flight: 0.0,
+            lasts: None,
+            working: None,
+            tell_until: 0.0,
+            offered: [0; Place::COUNT],
+            offering: None,
+            patient: false,
         }
     }
 
     /// Decide what to show. Call once a frame, before `draw`.
-    pub fn update(&mut self, gpu: &Gpu, player: &Player, view: &View, size: (u32, u32), device: Device, dt: f64) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(&mut self, gpu: &Gpu, bodies: &Bodies, player: &Player, view: &View, size: (u32, u32), device: Device, dt: f64) {
         let hint = player.hint();
         if hint != self.last {
             // A hint that went away because its action was done counts as learned.
@@ -162,37 +231,184 @@ impl Hud {
         if let Some(p) = place {
             self.ring = p;
         }
-        self.ring_alpha += (if place.is_some() { 1.0 } else { 0.0 } - self.ring_alpha) * ease;
+        let sight = player.aimed_sight();
+        if place.is_some() {
+            let wide = sight.map_or(RING, |s| around(s.wide, view));
+            self.ring_wide += (wide - self.ring_wide) * if self.ring_alpha < 0.05 { 1.0 } else { ease };
+        }
+        // Any ground will do to land on. Once that is known, or beside a real place, it is no reason to call.
+        let named = player.aimed_at().is_some();
+        self.lingered = if place.is_some() && !named { self.lingered + dt } else { 0.0 };
+        let known = hint.is_some_and(|h| self.done[h as usize] >= LEARNED);
+        let plain = !named && player.hold() == 0.0 && (known || self.holds_back());
+        let clear = if place.is_none() { 0.0 } else if plain { 0.22 } else { 1.0 };
+        self.ring_alpha += (clear - self.ring_alpha) * ease;
+        self.notice(player, view, size, dt);
+        self.time_flight(bodies, player, dt);
 
-        let patience = if matches!(hint, Some(Hint::StepOut)) { 2.0 } else { 0.4 };
-        let show = hint.filter(|h| {
-            self.waited > patience && (self.done[*h as usize] < LEARNED || matches!(h, Hint::TooSteep | Hint::Water))
-        });
+        if player.wish() != self.offering {
+            if let Some(place) = self.offering {
+                self.offered[place.index()] += 1;
+            }
+            self.offering = player.wish();
+        }
+
         // Fade the old line out before writing a new one.
-        let wanted = show.map(|h| (h, device));
+        let wanted = self.line(player, device).map(|line| (line, device));
         if wanted.is_some() && wanted != self.written && self.hint_alpha < 0.03 {
-            self.written = wanted;
-            let (hint, device) = wanted.unwrap();
-            self.write_words(gpu, words(hint, device), device, size);
+            self.written = wanted.clone();
+            let (line, device) = wanted.clone().unwrap();
+            self.write_words(gpu, &line, device, size);
         }
         let target = if wanted.is_some() && wanted == self.written { 1.0 } else { 0.0 };
         self.hint_alpha += (target - self.hint_alpha) * ease;
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.uniform(player.hold() as f32, size)));
+    }
 
-        let uniform = Uniform {
+    fn uniform(&self, fill: f32, size: (u32, u32)) -> Uniform {
+        // The two that are only a point of light in the sky burn a little brighter when looked towards.
+        let glow = match self.lure {
+            Some(Place::Ship) => [1.0, 0.55, 0.20],
+            Some(Place::Ember) => [1.0, 0.36, 0.12],
+            _ => [0.0; 3],
+        };
+        Uniform {
             size: [size.0 as f32, size.1 as f32],
             ring: self.ring.to_array(),
             ring_alpha: self.ring_alpha,
-            fill: player.hold() as f32,
+            fill,
             hint_alpha: self.hint_alpha,
             scale: size.1 as f32 / 1080.0,
             fine: self.fine,
-            unused: [0.0; 3],
-        };
-        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+            near: self.lure_near,
+            lure: self.lure_at.to_array(),
+            glow,
+            lure_alpha: self.lure_alpha,
+            ring_wide: self.ring_wide,
+            lure_wide: self.lure_wide,
+            ripple: self.ripple as f32,
+            unused: 0.0,
+        }
+    }
+
+    /// Someone looking roughly at a place they have never been to sees a faint ring close in on it.
+    fn notice(&mut self, player: &Player, view: &View, size: (u32, u32), dt: f64) {
+        let look = view.rotation * DVec3::NEG_Z;
+        let off = |at: DVec3| look.angle_between(at - view.eye);
+        let aimed = player.aimed_at();
+        let near = player.unvisited().filter(|s| Some(s.place) != aimed).min_by(|a, b| off(a.at).total_cmp(&off(b.at)));
+        // Once the crosshair is on one, its own ring is enough.
+        let near = near.filter(|s| aimed.is_none_or(|a| player.has_been(a)) && off(s.at) < NOTICE).copied();
+        // On the ground it only marks what the words are about.
+        let near = near.or_else(|| player.wished_sight().filter(|s| self.offered[s.place.index()] < LEARNED));
+        let place = near.map(|s| s.place);
+        let mut shown = 0.0;
+        if place == self.lure || self.lure_alpha < 0.02 {
+            self.lure = place.or(self.lure);
+            if let Some(s) = near
+                && let Some(p) = project(view, s.at, size)
+            {
+                let t = (1.0 - off(s.at) / NOTICE).clamp(0.0, 1.0) as f32;
+                self.lure_at = p;
+                self.lure_wide = around(s.wide, view);
+                self.lure_near = t;
+                shown = (0.3 + t * 1.8).min(1.0);
+            }
+        }
+        self.ripple = if self.lure_alpha < 0.02 { 0.0 } else { (self.ripple + dt / RIPPLE).fract() };
+        self.lure_alpha += (shown - self.lure_alpha) * (1.0 - (-dt / 0.35).exp()) as f32;
+    }
+
+    /// Work out how long a flight takes, on the side, and say so once and whenever the button is pressed on the way.
+    fn time_flight(&mut self, bodies: &Bodies, player: &Player, dt: f64) {
+        if !player.on_course() {
+            (self.flight, self.lasts, self.working, self.tell_until) = (0.0, None, None, 0.0);
+            return;
+        }
+        if self.flight == 0.0 {
+            let (send, receive) = channel();
+            let (player, bodies) = (player.clone(), bodies.clone());
+            std::thread::spawn(move || send.send(player.time_left(&bodies)).ok());
+            if self.patient {
+                self.lasts = receive.recv().ok();
+            } else {
+                self.working = Some(receive);
+            }
+            self.tell_until = 1.5 + TOLD;
+        }
+        self.flight += dt;
+        if let Some(time) = self.working.as_ref().and_then(|r| r.try_recv().ok()) {
+            (self.lasts, self.working) = (Some(time), None);
+        }
+        if player.asks() && self.flight > 2.0 {
+            self.tell_until = self.flight + TOLD;
+        }
+    }
+
+    /// Whether plain ground and sky keep quiet: while a real place is being pointed out, and for someone who has flown
+    /// before, until they have looked for a while.
+    fn holds_back(&self) -> bool {
+        self.lure_alpha > 0.15 || self.done[Hint::SetCourse as usize] > 0 && self.lingered < LINGER
+    }
+
+    /// The one thing worth saying now.
+    fn line(&self, player: &Player, device: Device) -> Option<Line> {
+        let pad = device == Device::Controller;
+        let (act, lift) = if pad { ("A", "RT") } else { ("E", "Space") };
+        let line = |before: &str, button, after: &str| Some(Line { before: before.into(), button, after: after.into() });
+        if player.on_course() {
+            let left = self.lasts? - self.flight;
+            let place = player.bound_for()?.name();
+            let said = (1.5..self.tell_until).contains(&self.flight) && left > 8.0;
+            return if said { line("", "", &format!("{}, {}", begin(place), how_long(left))) } else { None };
+        }
+        let learned = |hint: Hint| self.done[hint as usize] >= LEARNED;
+        let hint = player.hint();
+        // From the ground: that a place in the sky can be flown to, and that the lander is the way.
+        if let Some(place) = player.wish().filter(|p| self.offered[p.index()] < LEARNED) {
+            let there = place.fly_there();
+            return match hint {
+                Some(Hint::LiftOff | Hint::StepOut) => line("", lift, &format!("Lift off to {there}")),
+                Some(Hint::GetIn) => line("", act, &format!("Get in to {there}")),
+                _ => line("", "", &format!("The lander can {there}")),
+            };
+        }
+        let hint = hint?;
+        if self.waited < if hint == Hint::StepOut { 2.0 } else { 0.4 } {
+            return None;
+        }
+        match (hint, player.aimed_at()) {
+            (Hint::SetCourse, Some(place)) if !learned(hint) || !player.has_been(place) || player.walking() => {
+                line("Hold", act, &format!("for {}", place.name()))
+            }
+            // Someone who knows the button still likes to know what they are looking at.
+            (Hint::SetCourse, Some(place)) => line("", "", &begin(place.name())),
+            (Hint::TooSteep, _) => line("", "", "Too steep to land"),
+            (Hint::Water, _) => line("", "", "Find dry ground to land"),
+            _ if learned(hint) => None,
+            (Hint::SetCourse | Hint::ReturnToOrbit, None) if self.holds_back() => None,
+            (Hint::SetCourse, None) => line("Hold", act, "to fly here"),
+            (Hint::ReturnToOrbit, _) => line("Hold", act, "to return to orbit"),
+            (Hint::StepOut, _) => line("", act, "Step out"),
+            (Hint::GetIn, _) => line("", act, "Get in"),
+            (Hint::LiftOff, _) => line("", lift, "Lift off"),
+            (Hint::TakeLift, _) => line("", act, "Take the lift"),
+        }
+    }
+
+    /// The hint that can be read right now.
+    pub fn says(&self) -> Option<(Hint, String)> {
+        let (line, _) = self.written.as_ref().filter(|_| self.hint_alpha > 0.5)?;
+        Some((self.last?, format!("{} [{}] {}", line.before, line.button, line.after)))
+    }
+
+    /// Whether something in the middle of the screen asks to be chosen.
+    pub fn invites(&self) -> bool {
+        self.ring_alpha > 0.5
     }
 
     pub fn draw(&self, gpu: &Gpu, output: &wgpu::TextureView) {
-        if self.ring_alpha < 0.01 && self.hint_alpha < 0.01 {
+        if self.ring_alpha < 0.01 && self.hint_alpha < 0.01 && self.lure_alpha < 0.01 {
             return;
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -200,7 +416,7 @@ impl Hud {
             let mut pass = crate::renderer::color_pass(&mut encoder, "hud", output, wgpu::LoadOp::Load);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.draw(0..6, 0..2);
+            pass.draw(0..6, 0..3);
         }
         gpu.queue.submit([encoder.finish()]);
     }
@@ -212,25 +428,16 @@ impl Hud {
         {
             self.noted = Some(text);
             self.written = None;
-            self.write_words(gpu, ("", "", text), Device::Keyboard, size);
+            self.write_words(gpu, &Line { before: String::new(), button: "", after: text.into() }, Device::Keyboard, size);
         }
-        self.ring_alpha = 0.0;
+        (self.ring_alpha, self.lure_alpha) = (0.0, 0.0);
         self.hint_alpha += (if text.is_some() { 0.8 } else { 0.0 } - self.hint_alpha) * (1.0 - (-dt / 0.5).exp()) as f32;
-        let uniform = Uniform {
-            size: [size.0 as f32, size.1 as f32],
-            ring: [0.0; 2],
-            ring_alpha: 0.0,
-            fill: 0.0,
-            hint_alpha: self.hint_alpha,
-            scale: size.1 as f32 / 1080.0,
-            fine: self.fine,
-            unused: [0.0; 3],
-        };
-        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&self.uniform(0.0, size)));
     }
 
     /// Draw one line into the texture: words, with the button in an outline.
-    fn write_words(&mut self, gpu: &Gpu, (before, button, after): (&str, &str, &str), device: Device, size: (u32, u32)) {
+    fn write_words(&mut self, gpu: &Gpu, line: &Line, device: Device, size: (u32, u32)) {
+        let (before, button, after) = (line.before.as_str(), line.button, line.after.as_str());
         let k = (size.1 as f32 / 1080.0).clamp(1.0, FINEST);
         self.fine = k;
         let plate = (PLATE.0 * FINEST as u32, PLATE.1 * FINEST as u32);
@@ -286,19 +493,26 @@ impl Hud {
     }
 }
 
-fn words(hint: Hint, device: Device) -> (&'static str, &'static str, &'static str) {
-    let pad = device == Device::Controller;
-    let act = if pad { "A" } else { "E" };
-    match hint {
-        Hint::SetCourse => ("Hold", act, "to fly here"),
-        Hint::ReturnToOrbit => ("Hold", act, "to return to orbit"),
-        Hint::StepOut => ("", act, "Step out"),
-        Hint::GetIn => ("", act, "Get in"),
-        Hint::LiftOff => ("", if pad { "RT" } else { "Space" }, "Lift off"),
-        Hint::TooSteep => ("", "", "Too steep to land"),
-        Hint::Water => ("", "", "Find dry ground to land"),
-        Hint::TakeLift => ("", act, "Take the lift"),
+/// With a capital, for the start of a line.
+fn begin(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// Roughly, the way people say it.
+fn how_long(seconds: f64) -> String {
+    match (seconds / 60.0).round() as u32 {
+        _ if seconds < 25.0 => "almost there".into(),
+        _ if seconds < 45.0 => "half a minute".into(),
+        0 | 1 => "a minute".into(),
+        minutes => format!("{minutes} minutes"),
     }
+}
+
+/// Radius of a ring that goes round something this wide, design pixels.
+fn around(wide: f64, view: &View) -> f32 {
+    let edge = (wide.tan() / (view.fov_y as f64 * 0.5).tan() * 540.0) as f32;
+    if edge > 8.0 { (edge + 9.0).max(RING) } else { RING }
 }
 
 fn project(view: &View, place: DVec3, size: (u32, u32)) -> Option<Vec2> {

@@ -921,6 +921,19 @@ impl Placement {
             .collect()
     }
 
+    /// The crowns of the giants near `pos`, as balls: what hides the sky from someone standing there.
+    pub fn crowns_near(&self, planet: &Planet, pos: DVec3, radius: f64) -> Vec<(DVec3, f64)> {
+        let level = LAYERS[CANOPY].lattice;
+        let (face, u, v) = cube_uv(pos.normalize(), level);
+        let at = (u as u32, v as u32);
+        (self.giants_over(planet, face, level, at, (at.0 + 1, at.1 + 1), radius).iter())
+            .map(|g| {
+                let p = &self.plants[g.shape];
+                (g.base + g.dir * (p.height * g.scale * 0.72) as f64, (p.crown_radius * g.scale) as f64)
+            })
+            .collect()
+    }
+
     /// Grow every plant of one cell. Slow, meant for background threads.
     pub fn grow(&self, planet: &Planet, id: CellId) -> Patch {
         let layer = id.layer as usize;
