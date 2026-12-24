@@ -79,8 +79,10 @@ impl Plan {
     pub fn arch() -> Self {
         Self {
             back: vec![(vec3(0.0, 4.95, -2.7), 0.50), (vec3(0.0, 6.45, -1.85), 0.45), (vec3(0.0, 7.25, -0.35), 0.40), (vec3(0.0, 7.10, 1.25), 0.44), (vec3(0.0, 6.15, 2.55), 0.52)],
-            neck: vec![(vec3(0.0, 6.15, 2.55), 0.48), (vec3(0.0, 5.2, 3.45), 0.33), (vec3(0.0, 4.25, 4.2), 0.24), (vec3(0.0, 3.4, 4.8), 0.19), (vec3(0.0, 2.7, 5.35), 0.16)],
-            tail: vec![(vec3(0.0, 4.95, -2.7), 0.42), (vec3(0.0, 3.75, -3.55), 0.26), (vec3(0.0, 2.4, -4.15), 0.16), (vec3(0.0, 1.05, -4.5), 0.05)],
+            // It goes on where the back leaves off, a little steeper with every joint.
+            neck: vec![(vec3(0.0, 6.15, 2.55), 0.50), (vec3(0.0, 5.56, 3.30), 0.38), (vec3(0.0, 4.93, 4.00), 0.29), (vec3(0.0, 4.25, 4.67), 0.23), (vec3(0.0, 3.52, 5.28), 0.19), (vec3(0.0, 2.75, 5.84), 0.17)],
+            // A stump of a tail. What trails from it is moss.
+            tail: vec![(vec3(0.0, 4.95, -2.7), 0.42), (vec3(0.0, 4.25, -3.25), 0.27), (vec3(0.0, 3.60, -3.55), 0.12)],
             legs: [
                 leg(0.42, (5.55, 2.45), (2.75, 2.25), 2.6, 0.62, [0.40, 0.185, 0.125], true),
                 leg(0.42, (4.95, -2.6), (2.6, -2.25), -2.85, 0.62, [0.42, 0.20, 0.13], false),
@@ -198,10 +200,11 @@ fn sticks(plan: &Plan) -> Vec<Stick> {
     }
     let head = plan.head();
     let (top, f) = (plan.neck.last().unwrap().0, plan.face);
-    // A tall shield with its point down, and the small skull behind it.
-    let ahead = Vec3::Z * (0.40 * f);
-    out.push(Stick { a: top + ahead + Vec3::Y * 0.42 * f, b: top + ahead + vec3(0.0, -0.86, 0.10) * f, ra: 0.62 * f, rb: 0.17 * f, flat: (Vec3::Z, 0.26), bone: head, paint: Paint::Face });
-    out.push(Stick { a: top - Vec3::Z * 0.10, b: top + vec3(0.0, 0.16, 0.12) * f, ra: 0.20 * f, rb: 0.25 * f, flat: (Vec3::X, 0.0), bone: head, paint: Paint::Hide });
+    // A tall shield with its point down, bowed forward along the middle, and the skull behind it.
+    let ahead = Vec3::Z * (0.34 * f);
+    out.push(Stick { a: top + vec3(0.0, 0.30, 0.42) * f, b: top + vec3(0.0, -0.80, 0.62) * f, ra: 0.20 * f, rb: 0.13 * f, flat: (Vec3::X, 0.0), bone: head, paint: Paint::Face });
+    out.push(Stick { a: top + ahead + Vec3::Y * 0.42 * f, b: top + ahead + vec3(0.0, -0.86, 0.10) * f, ra: 0.62 * f, rb: 0.17 * f, flat: (Vec3::Z, 0.34), bone: head, paint: Paint::Face });
+    out.push(Stick { a: top - Vec3::Z * 0.10, b: top + vec3(0.0, 0.16, 0.16) * f, ra: 0.21 * f, rb: 0.36 * f, flat: (Vec3::X, 0.0), bone: head, paint: Paint::Hide });
     bone = head + 1;
     for l in &plan.legs {
         let [hip, knee, ankle] = l.thick;
@@ -286,6 +289,24 @@ struct Point {
     hang: f32,
     /// Which joint of the back or neck its strand trails after.
     trail: usize,
+    /// How far from the face its light lies, in metres along the body.
+    along: f32,
+}
+
+/// How brightly it shines: a little all the time, and in slow waves from its face down its sides when something moves it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Shine {
+    pub calm: f32,
+    pub stir: f32,
+    /// Seconds.
+    pub clock: f32,
+}
+
+impl Shine {
+    fn at(&self, along: f32) -> f32 {
+        let wave = (0.5 + 0.5 * (along * 0.75 - self.clock * 2.1).cos()).powi(3);
+        self.calm + self.stir * (0.25 + 1.5 * wave)
+    }
 }
 
 /// An animal's body, ready to be bent.
@@ -310,6 +331,7 @@ impl Skin {
         let mut points: Vec<Point> = places.par_iter().enumerate().map(|(i, &p)| paint(&field, &plan, p, i >= first as usize, seed)).collect();
         moss(&field, &plan, fine, seed, &mut points, &mut indices);
         lights(&field, &plan, seed, &mut points, &mut indices);
+        eyes(&field, &plan, fine, &mut points, &mut indices);
         Self { plan, rest, points, indices }
     }
 
@@ -327,7 +349,7 @@ impl Skin {
 
     /// Every vertex with the skeleton as `pose` has it. `drag` says for each joint of back, neck and tail how far
     /// what hangs there lags behind, metres.
-    pub fn bend(&self, pose: &[Bone], drag: &[Vec3], out: &mut Vec<Vertex>) {
+    pub fn bend(&self, pose: &[Bone], drag: &[Vec3], shine: &Shine, out: &mut Vec<Vertex>) {
         let moves: Vec<Affine3A> = self.rest.iter().zip(pose).map(|(r, p)| r.carry(p)).collect();
         out.clear();
         out.extend(self.points.iter().map(|p| {
@@ -340,7 +362,8 @@ impl Skin {
                 // Down is down however the body turns, and long strands swing further.
                 pos += drag.get(p.trail).copied().unwrap_or_default() * (p.hang * p.hang).min(3.0) * 0.32 - Vec3::Y * p.hang;
             }
-            Vertex { pos, normal: normal.normalize_or(Vec3::Y), ..p.vertex }
+            let glow = if p.vertex.glow > 0.0 { p.vertex.glow * shine.at(p.along) } else { 0.0 };
+            Vertex { pos, normal: normal.normalize_or(Vec3::Y), glow, ..p.vertex }
         }));
     }
 }
@@ -368,29 +391,32 @@ fn paint(field: &Field, plan: &Plan, p: Vec3, face: bool, seed: u32) -> Point {
     if face > 0.0 {
         let top = plan.neck.last().unwrap().0;
         let q = (p - top) / plan.face;
-        // Two wide eyes, dark and wet, in a pale worn face. Darker down the middle and round the edge.
-        let eye = [1.0, -1.0].iter().map(|s| ((q.x - s * 0.33) / 0.115).hypot((q.y - 0.20 + s * q.x * 0.2) / 0.16)).fold(f32::MAX, f32::min);
-        let front = smooth(0.36, 0.46, q.z);
+        // A pale worn face with dark hollows for the eyes, darker down the middle and round the edge.
+        let eye = [1.0, -1.0].iter().map(|s| ((q.x - s * 0.34) / 0.17).hypot((q.y - 0.16 + s * q.x * 0.25) / 0.20)).fold(f32::MAX, f32::min);
+        let front = smooth(0.24, 0.36, q.z);
         let worn = 1.0 + 0.5 * fbm3(p * vec3(7.0, 2.5, 7.0), 3, seed + 9);
         let edge = smooth(0.62, 0.40, q.x.hypot((q.y - 0.1) * 0.55));
         let mut pale = vec3(0.50, 0.44, 0.33) * worn * (0.45 + 0.55 * edge);
         pale = pale.lerp(vec3(0.16, 0.11, 0.07), 0.6 * smooth(0.075, 0.03, q.x.abs()) * smooth(0.3, -0.6, q.y));
-        pale = pale.lerp(Vec3::splat(0.006), smooth(1.1, 0.85, eye));
+        pale = pale.lerp(vec3(0.020, 0.013, 0.009), smooth(1.15, 0.7, eye));
         color = color.lerp(pale, face * front);
-        rough += (0.5 - 0.4 * smooth(1.1, 0.9, eye) - rough) * face * front;
+        rough += (0.5 - rough) * face * front;
     }
-    Point { vertex: Vertex { pos: p, normal: n, color: color.max(Vec3::splat(0.004)).into(), rough, metal: 0.0, glow: 0.0 }, hold, hang: 0.0, trail: 0 }
+    // The face has a faint light of its own, like the pale things that grow in the deepest shade.
+    let glow = 0.10 * face * smooth(0.02, 0.2, color.x);
+    Point { vertex: Vertex { pos: p, normal: n, color: color.max(Vec3::splat(0.004)).into(), rough, metal: 0.0, glow }, hold, hang: 0.0, trail: 0, along: 0.0 }
 }
 
 /// Strands that hang from its back, neck and tail, longest under the middle.
 fn moss(field: &Field, plan: &Plan, fine: f32, seed: u32, points: &mut Vec<Point>, indices: &mut Vec<u32>) {
     let mut rng = Rng::new(seed, 71);
-    let chains = [(&plan.back, 0, 1.0), (&plan.neck, plan.back.len(), 0.26), (&plan.tail, plan.back.len() + plan.neck.len(), 0.30)];
+    let chains = [(&plan.back, 0, 1.0), (&plan.neck, plan.back.len(), 0.26), (&plan.tail, plan.back.len() + plan.neck.len(), 0.85)];
     for (joints, first, share) in chains {
         for (i, w) in joints.windows(2).enumerate() {
             let long = w[0].0.distance(w[1].0);
-            for _ in 0..(long * 60.0 * (0.09 / fine).min(1.0)) as usize {
-                let t = rng.f();
+            let many = if share > 0.5 && first > 0 { 110.0 } else { 60.0 };
+            for _ in 0..(long * many * (0.09 / fine).min(1.0)) as usize {
+                let t = if many > 60.0 { rng.f().sqrt() } else { rng.f() };
                 let axis = w[0].0.lerp(w[1].0, t);
                 let along = (w[1].0 - w[0].0).normalize();
                 // Mostly from the flanks, some from below.
@@ -404,7 +430,13 @@ fn moss(field: &Field, plan: &Plan, fine: f32, seed: u32, points: &mut Vec<Point
                     }
                     at -= out * d * 0.8;
                 }
-                let middle = if first == 0 { 1.0 - ((i as f32 + t) / (joints.len() - 1) as f32 * 2.0 - 1.0).powi(2) * 0.75 } else { 1.0 - 0.6 * (i as f32 + t) / (joints.len() - 1) as f32 };
+                let far = (i as f32 + t) / (joints.len() - 1) as f32;
+                let middle = match first {
+                    0 => 1.0 - (far * 2.0 - 1.0).powi(2) * 0.75,
+                    // The tail runs out in its longest strands.
+                    _ if share > 0.5 => 0.35 + 0.65 * far,
+                    _ => 1.0 - 0.6 * far,
+                };
                 let drop = plan.moss * share * middle * rng.range(0.25, 1.0) * (1.0 - 0.45 * out.y.max(0.0));
                 let wide = rng.range(0.025, 0.07) * (fine / 0.09).max(1.0);
                 let across = (vec3(rng.signed(), 0.0, rng.signed())).normalize_or(Vec3::X);
@@ -419,7 +451,7 @@ fn moss(field: &Field, plan: &Plan, fine: f32, seed: u32, points: &mut Vec<Point
                     let color = vec3(0.045, 0.075, 0.020).lerp(vec3(0.11, 0.125, 0.045), s) * shade;
                     for side in [1.0, -1.0] {
                         let vertex = Vertex { pos: at + half * side, normal: (face + out * 0.8 + Vec3::Y * 0.3).normalize(), color: color.into(), rough: 0.9, metal: 0.0, glow: 0.0 };
-                        points.push(Point { vertex, hold, hang: (drop * s).max(1e-4), trail: first + i + (t > 0.5) as usize });
+                        points.push(Point { vertex, hold, hang: (drop * s).max(1e-4), trail: first + i + (t > 0.5) as usize, along: 0.0 });
                     }
                     if k < steps {
                         let a = base + 2 * k;
@@ -431,41 +463,84 @@ fn moss(field: &Field, plan: &Plan, fine: f32, seed: u32, points: &mut Vec<Point
     }
 }
 
-/// Small pale lights in two rows down its neck and sides, like the fungi it walks among.
+/// Small pale lights scattered down its neck and sides, like the fungi it walks among: a few large, most tiny.
 fn lights(field: &Field, plan: &Plan, seed: u32, points: &mut Vec<Point>, indices: &mut Vec<u32>) {
     let mut rng = Rng::new(seed, 72);
     let path: Vec<Vec3> = plan.neck.iter().rev().skip(1).chain(plan.back.iter().rev().skip(1)).map(|j| j.0).collect();
     let long: f32 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
-    let count = 7;
-    for k in 0..count {
-        let mut left = long * 0.72 * (k as f32 + 0.3 + 0.35 * rng.signed()) / count as f32;
-        let mut spot = (path[0], Vec3::Z);
-        for w in path.windows(2) {
-            let l = w[0].distance(w[1]);
-            if left <= l {
-                spot = (w[0].lerp(w[1], left / l), (w[1] - w[0]) / l);
-                break;
+    for side in [1.0f32, -1.0] {
+        let mut gone = rng.range(0.2, 0.7);
+        while gone < long * 0.8 {
+            let mut left = gone;
+            let mut spot = (path[0], Vec3::Z);
+            for w in path.windows(2) {
+                let l = w[0].distance(w[1]);
+                spot = (w[0].lerp(w[1], (left / l).min(1.0)), (w[1] - w[0]) / l);
+                if left <= l {
+                    break;
+                }
+                left -= l;
             }
-            left -= l;
-        }
-        for side in [1.0f32, -1.0] {
-            let out = (Vec3::X * side + spot.1.cross(Vec3::X) * 0.45 * rng.signed()).normalize();
+            let big = rng.f().powi(4);
+            let out = (Vec3::X * side + spot.1.cross(Vec3::X) * 0.75 * rng.signed()).normalize();
             let mut at = spot.0;
             for _ in 0..24 {
                 at -= out * field.at(at) * 0.8;
             }
             let n = field.slope(at, false);
             let (u, v) = n.any_orthonormal_pair();
-            let r = 0.052 * (1.0 - 0.45 * k as f32 / count as f32) * rng.range(0.55, 1.25);
+            let r = 0.014 + 0.050 * big;
+            let bright = rng.range(0.25, 1.0) * (0.6 + 0.8 * big);
             let (hold, _) = field.hold(at);
             let base = points.len() as u32;
-            let mut put = |pos: Vec3, normal: Vec3, glow: f32| points.push(Point { vertex: Vertex { pos, normal, color: [0.25, 0.85, 0.72], rough: 0.4, metal: 0.0, glow }, hold, hang: 0.0, trail: 0 });
-            put(at + n * 0.03, n, 1.3);
+            let mut put = |pos: Vec3, normal: Vec3, glow: f32| {
+                points.push(Point { vertex: Vertex { pos, normal, color: [0.25, 0.85, 0.72], rough: 0.4, metal: 0.0, glow }, hold, hang: 0.0, trail: 0, along: gone })
+            };
+            put(at + n * (0.008 + 0.35 * r), n, 2.0 * bright);
             for i in 0..7 {
                 let a = i as f32 / 7.0 * std::f32::consts::TAU;
-                let d = u * a.cos() + v * a.sin() * 1.5;
-                put(at + d * r - n * 0.004, (n + d).normalize(), 0.5);
+                let d = u * a.cos() + v * a.sin() * 1.4;
+                put(at + d * r - n * 0.004, (n + d).normalize(), 0.8 * bright);
                 indices.extend([base, base + 1 + i, base + 1 + (i + 1) % 7]);
+            }
+            // Clusters with bare stretches between them.
+            gone += if rng.chance(0.62) { rng.range(0.06, 0.22) } else { rng.range(0.4, 1.3) };
+        }
+    }
+}
+
+/// Two dark wet balls that look out over the cheeks, each with a ring of light round its middle: where the rings point,
+/// it looks.
+fn eyes(field: &Field, plan: &Plan, fine: f32, points: &mut Vec<Point>, indices: &mut Vec<u32>) {
+    let (top, f) = (plan.neck.last().unwrap().0, plan.face);
+    let hold = [(plan.head(), 1.0), (0, 0.0), (0, 0.0)];
+    let (rings, spokes) = if fine < 0.15 { (12u32, 20u32) } else { (6, 10) };
+    for side in [1.0f32, -1.0] {
+        let look = vec3(side * 0.42, 0.02, 1.0).normalize();
+        let r = 0.155 * f;
+        // Bedded in the face where it curves away.
+        let mut at = top + vec3(side * 0.34, 0.16, 1.2) * f;
+        for _ in 0..40 {
+            let d = field.0.iter().filter(|s| s.paint == Paint::Face).map(|s| s.distance(at)).fold(f32::MAX, f32::min);
+            at -= Vec3::Z * d * 0.7;
+        }
+        let middle = at - look * r * 0.45;
+        let (u, v) = look.any_orthonormal_pair();
+        let base = points.len() as u32;
+        for i in 0..=rings {
+            // Only the front of the ball shows.
+            let a = i as f32 / rings as f32 * 1.75;
+            for k in 0..spokes {
+                let b = k as f32 / spokes as f32 * std::f32::consts::TAU;
+                let n = look * a.cos() + (u * b.cos() + v * b.sin()) * a.sin();
+                let ring = smooth(0.30, 0.40, a) * smooth(0.62, 0.50, a);
+                let color = vec3(0.008, 0.006, 0.005).lerp(vec3(0.85, 0.52, 0.16), ring);
+                let vertex = Vertex { pos: middle + n * r, normal: n, color: color.into(), rough: 0.10, metal: 0.0, glow: 0.55 * ring };
+                points.push(Point { vertex, hold, hang: 0.0, trail: 0, along: 0.0 });
+                if i < rings {
+                    let (p, q) = (base + i * spokes + k, base + i * spokes + (k + 1) % spokes);
+                    indices.extend([p, q, p + spokes, p + spokes, q, q + spokes]);
+                }
             }
         }
     }

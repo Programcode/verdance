@@ -270,7 +270,7 @@ impl App {
                 let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &solid, leaves: &world.trees.crowns };
                 world.player.step(&around, &controls, dt);
                 let at = world.player.eye().position;
-                world.bowbacks.live(&s.gpu, &mut world.renderer.props, &world.renderer.forest, at, !world.player.walking(), dt);
+                world.bowbacks.live(&s.gpu, &mut world.renderer.props, &world.renderer.forest, at, world.player.lander().0, !world.player.walking(), dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());
             world.renderer.ship.set(world.player.ship());

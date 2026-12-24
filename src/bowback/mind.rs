@@ -7,6 +7,7 @@ use glam::{DVec2, DVec3, dvec2, dvec3};
 use std::f64::consts::{PI, TAU};
 
 use super::Map;
+use super::shape::Shine;
 use super::walk::{Floor, Head, Walker, Wish};
 use crate::forest::Trunk;
 
@@ -41,6 +42,8 @@ pub enum Doing {
 pub struct Way<'a> {
     pub map: &'a Map,
     pub trunks: &'a [Trunk],
+    /// Others who need their room: where they are, and how much of it.
+    pub keep_off: [Option<(DVec3, f64)>; 3],
 }
 
 pub struct Mind {
@@ -57,8 +60,9 @@ pub struct Mind {
     chosen: f64,
     /// Seconds someone has been in sight, and how near they came lately.
     seen: f64,
-    /// How much its lights are up, 0 to 1.
-    pub stir: f64,
+    /// How much its lights are up, 0 to 1, and for how long it has lived.
+    stir: f64,
+    clock: f64,
     dice: u64,
 }
 
@@ -66,7 +70,11 @@ impl Mind {
     /// `water` is a point on the surface that it can reach from the first of its places.
     pub fn new(places: Vec<DVec2>, water: DVec3, drinking: bool, seed: u64) -> Self {
         let doing = if drinking { Doing::Drinking(true) } else { Doing::Standing };
-        Self { doing, since: 0.0, until: 9.0, places, next: 1, water, heading: 0.0, chosen: f64::MIN, seen: 0.0, stir: 0.0, dice: seed | 1 }
+        Self { doing, since: 0.0, until: 9.0, places, next: 1, water, heading: 0.0, chosen: f64::MIN, seen: 0.0, stir: 0.0, clock: 0.0, dice: seed | 1 }
+    }
+
+    pub fn shine(&self) -> Shine {
+        Shine { calm: 0.07, stir: self.stir as f32, clock: self.clock as f32 }
     }
 
     fn roll(&mut self, low: f64, high: f64) -> f64 {
@@ -83,7 +91,23 @@ impl Mind {
 
     /// `other` is where its companion is and whether that one is looking at something.
     pub fn think(&mut self, me: &Walker, who: Option<Visitor>, other: Option<(DVec3, bool)>, way: &Way, dt: f64) -> Wish {
+        let mut wish = self.decide(me, who, other, way, dt);
+        // It never walks into anyone. It waits until they, or it, have found another way.
+        let ahead = dvec2(me.yaw().sin(), me.yaw().cos());
+        let blocked = way.keep_off.iter().flatten().any(|(p, room)| {
+            let to = dvec2(p.x, p.z) - me.at();
+            let along = to.dot(ahead);
+            along > 0.0 && along < room + 3.0 && to.perp_dot(ahead).abs() < room * 0.55
+        });
+        if blocked {
+            wish.speed = wish.speed.min(0.35 * (turned(me.yaw(), wish.heading).abs() > 0.3) as u32 as f64);
+        }
+        wish
+    }
+
+    fn decide(&mut self, me: &Walker, who: Option<Visitor>, other: Option<(DVec3, bool)>, way: &Way, dt: f64) -> Wish {
         self.since += dt;
+        self.clock += dt;
         let at = me.at();
         let near = who.map(|w| {
             let p = w.at;
@@ -190,6 +214,14 @@ impl Mind {
                     cost += (3.0 - 0.17 * along) * (1.0 + (-gap).min(1.0));
                 } else if gap < 1.5 {
                     cost += 0.25 * (1.5 - gap);
+                }
+            }
+            for (p, room) in way.keep_off.iter().flatten() {
+                let to = dvec2(p.x, p.z) - at;
+                let along = to.dot(dir);
+                if along > -2.0 && along < 18.0 {
+                    let gap = to.perp_dot(dir).abs() - room;
+                    cost += 1.2 * (-gap / room).clamp(0.0, 1.0) * (1.6 - along.max(0.0) / 18.0);
                 }
             }
             let here = way.map.height(at);

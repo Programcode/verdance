@@ -19,14 +19,14 @@ use crate::gpu::Gpu;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::props::{MeshId, Prop, Props, Vertex};
 use mind::{Doing, Mind, Visitor, Way};
-use shape::{Plan, Skin};
+use shape::{Plan, Shine, Skin};
 use walk::{Floor, Pose, Walker};
 
 /// Cube subdivision with room for one pair per square, about 1.2 km.
 const LEVEL: u32 = 13;
 /// Metres from their shore at which a pair appears and is forgotten.
-const NEAR: f64 = 520.0;
-const GONE: f64 = 700.0;
+const NEAR: f64 = 800.0;
+const GONE: f64 = 1000.0;
 /// Up to here an animal wears its fine skin.
 const FINE: f64 = 45.0;
 
@@ -95,12 +95,12 @@ impl Home {
             let s = planet.surface(dir, 0.0);
             (4.0..14.0).contains(&s.bank) && s.forest > 0.6 && s.climb < 0.05 && s.height - s.river < 2.0
         };
-        // Near the landing they keep to where someone who steps out and wanders off can meet them, but out of the first view.
+        // The pair nearest to the landing keeps to its side of the river, where someone who steps out can reach it on foot.
         let home = cube_uv(site.landing, LEVEL);
         let at_landing = (home.0, home.1 as u32, home.2 as u32) == square;
         let spot = |i: u32| {
             if at_landing {
-                let (r, a) = (130.0 + 330.0 * (i as f64 / 1500.0), i as f64 * 2.399_963);
+                let (r, a) = (190.0 + 500.0 * (i as f64 / 1500.0), i as f64 * 2.399_963);
                 let ahead = tangent(site.landmark, site.landing);
                 walk_over(site.landing, ahead * a.cos() + ahead.cross(site.landing) * a.sin(), r)
             } else {
@@ -109,8 +109,12 @@ impl Home {
                 cube_dir(face, LEVEL, at(x, 0.754_877_666), at(y, 0.569_840_291))
             }
         };
-        let seen = |d: DVec3| at_landing && placement.away(d) < 0.5;
-        let middle = (0..1500).map(spot).find(|d| good(*d) && !seen(*d))?;
+        let within_reach = |d: DVec3| {
+            let (long, way) = (arc(site.landing, d), tangent(d, site.landing));
+            let wet = |k: usize| planet.surface(walk_over(site.landing, way, k as f64 * 8.0), 0.0);
+            !at_landing || (1..(long / 8.0) as usize).map(wet).all(|s| s.water - s.height < 0.3)
+        };
+        let middle = (0..1500).map(spot).find(|d| good(*d) && within_reach(*d))?;
         let map = Map::new(planet, middle, site.landmark);
         let shore = mind::shore(&map, DVec2::ZERO)?;
         // Halls, gaps and glades between 40 and 230 m from the water, in the order that makes a round of them.
@@ -119,6 +123,8 @@ impl Home {
             .filter(|r| r.kin != Kin::Thicket)
             .map(|r| map.onto(r.mid))
             .map(|p| dvec2(p.x, p.z))
+            // Nobody stands where a lander comes down.
+            .filter(|p| !at_landing || arc(map.dir(*p), site.landing) > 80.0)
             .filter(|p| (40.0..230.0).contains(&p.length()) && p.normalize().dot(inland) > 0.1 && map.depth(*p) == 0.0)
             .collect();
         rooms.sort_by(|a, b| inland.perp_dot(*a).atan2(inland.dot(*a)).total_cmp(&inland.perp_dot(*b).atan2(inland.dot(*b))));
@@ -176,7 +182,7 @@ pub struct Bowbacks {
 /// What an animal looks like at one moment.
 struct Seen {
     pose: Pose,
-    glow: f32,
+    shine: Shine,
 }
 
 impl Bowbacks {
@@ -185,7 +191,8 @@ impl Bowbacks {
     }
 
     /// Let `dt` seconds pass for the pair that lives near `eye`, and hand what shows of it to `props`.
-    pub fn live(&mut self, gpu: &Gpu, props: &mut Props, forest: &Forest, eye: DVec3, flying: bool, dt: f64) {
+    /// `lander` is where it stands or flies.
+    pub fn live(&mut self, gpu: &Gpu, props: &mut Props, forest: &Forest, eye: DVec3, lander: DVec3, flying: bool, dt: f64) {
         self.clear(props);
         let dir = eye.normalize();
         if eye.length() - PLANET_RADIUS > 9000.0 || eye.length() - PLANET_RADIUS - self.planet.height(dir, 200.0) > 400.0 {
@@ -209,10 +216,10 @@ impl Bowbacks {
         let who = Visitor { at: pair.map.onto(eye), flying };
         while self.left >= TICK {
             self.left -= TICK;
-            pair.step(forest, who, TICK);
+            pair.step(&|at, reach| forest.obstacles(at, reach), Some(who), Some(lander), TICK);
         }
         let map = pair.map.clone();
-        let seen = pair.animals.each_ref().map(|a| Seen { pose: a.walker.pose(), glow: 0.35 + 1.3 * a.mind.stir as f32 });
+        let seen = pair.animals.each_ref().map(|a| Seen { pose: a.walker.pose(), shine: a.mind.shine() });
         for (i, s) in seen.iter().enumerate() {
             self.show(gpu, props, &map, i, s, eye);
         }
@@ -279,7 +286,7 @@ impl Bowbacks {
         self.meshes = (0..2)
             .map(|_| {
                 [0, 1].map(|k| {
-                    skins[k].bend(&rest.bones, &rest.drag, &mut self.vertices);
+                    skins[k].bend(&rest.bones, &rest.drag, &Shine::default(), &mut self.vertices);
                     props.add(gpu, &self.vertices, &skins[k].indices)
                 })
             })
@@ -291,10 +298,10 @@ impl Bowbacks {
         let at = map.out(s.pose.origin);
         let coarse = (at.distance(eye) > FINE) as usize;
         let skins = self.skins.as_ref().expect("dressed before it shows");
-        skins[coarse].bend(&s.pose.bones, &s.pose.drag, &mut self.vertices);
+        skins[coarse].bend(&s.pose.bones, &s.pose.drag, &s.shine, &mut self.vertices);
         let mesh = self.meshes[which][coarse];
         props.reshape(gpu, mesh, &self.vertices);
-        props.list.push(Prop { rotation: map.turn(), glow: s.glow, ..Prop::new(mesh, at) });
+        props.list.push(Prop { rotation: map.turn(), ..Prop::new(mesh, at) });
     }
 }
 
@@ -316,16 +323,129 @@ impl Pair {
         Self { map, animals }
     }
 
-    fn step(&mut self, forest: &Forest, who: Visitor, dt: f64) {
+    fn step(&mut self, obstacles: &dyn Fn(DVec3, f64) -> Vec<Trunk>, who: Option<Visitor>, lander: Option<DVec3>, dt: f64) {
         let others = self.animals.each_ref().map(|a| (a.walker.face().0, matches!(a.mind.doing, Doing::Watching | Doing::Leaving)));
         for (i, a) in self.animals.iter_mut().enumerate() {
             let at = a.walker.at();
+            let lander = lander.map(|l| self.map.onto(l));
             if a.asked.distance(at) > 4.0 {
                 a.asked = at;
-                a.trunks = forest.obstacles(self.map.out(dvec3(at.x, self.map.height(at), at.y)), 20.0);
+                a.trunks = obstacles(self.map.out(dvec3(at.x, self.map.height(at), at.y)), 20.0);
             }
-            let wish = a.mind.think(&a.walker, Some(who), Some(others[1 - i]), &Way { map: &self.map, trunks: &a.trunks }, dt);
+            let wish = a.mind.think(&a.walker, who, Some(others[1 - i]), &Way { map: &self.map, trunks: &a.trunks, keep_off: [who.map(|w| (w.at, 5.0)), lander.map(|l| (l, 11.0)), Some((others[1 - i].0, 7.0))] }, dt);
             a.walker.step(&wish, &self.map, dt);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trip::tests::test_forest;
+
+    const DT: f64 = 1.0 / 60.0;
+
+    fn pair() -> Pair {
+        let planet = crate::flight::test_bodies().planet.clone();
+        let (face, u, v) = cube_uv(planet.site().landing, LEVEL);
+        Pair::new(Home::find(&planet, test_forest(), (face, u as u32, v as u32)).expect("a pair lives by the landing"))
+    }
+
+    #[test]
+    fn zz_why() {
+        let planet = crate::flight::test_bodies().planet.clone();
+        let site = planet.site();
+        let mut n = [0usize; 8];
+        for i in 0..1500 {
+            let (r, a) = (190.0 + 500.0 * (i as f64 / 1500.0), i as f64 * 2.399_963);
+            let ahead = tangent(site.landmark, site.landing);
+            let d = walk_over(site.landing, ahead * a.cos() + ahead.cross(site.landing) * a.sin(), r);
+            let s = planet.surface(d, 0.0);
+            let c = [true, (4.0..14.0).contains(&s.bank), s.forest > 0.6, s.climb < 0.05, s.height - s.river < 2.0];
+            let mut all = true;
+            for (k, c) in c.iter().enumerate() { all &= c; n[k] += all as usize; }
+            if all {
+                let way = tangent(d, site.landing);
+                let dry = (1..(r / 8.0) as usize).all(|k| { let s = planet.surface(walk_over(site.landing, way, k as f64 * 8.0), 0.0); s.water - s.height < 0.3 });
+                n[5] += dry as usize;
+                if n[5] < 12 && dry || n[4] < 6 { println!("{r:.0} m, {:.0} degrees right, bank {:.0}, dry {dry}", (-a.to_degrees()).rem_euclid(360.0), s.bank); }
+                if dry {
+                    let map = Map::new(&planet, d, site.landmark);
+                    let shore = mind::shore(&map, DVec2::ZERO);
+                    n[6] += shore.is_some() as usize;
+                }
+            }
+        }
+        println!("{n:?}");
+        let (face, u, v) = cube_uv(site.landing, LEVEL);
+        println!("home {}", Home::find(&planet, test_forest(), (face, u as u32, v as u32)).is_some());
+    }
+
+    /// Five minutes of their own business: no foot slides or sinks, no trunk is walked through, and they get about.
+    #[test]
+    fn they_walk_the_forest() {
+        let mut pair = pair();
+        let (planet, map) = (pair.map.planet.clone(), pair.map.clone());
+        let trunks = |at: DVec3, reach: f64| test_forest().trunks_near(&planet, at, reach);
+        let start = pair.animals.each_ref().map(|a| a.walker.at());
+        let mut far = [0.0f64; 2];
+        let mut before = pair.animals.each_ref().map(|a| a.walker.planted().collect::<Vec<_>>());
+        for tick in 0..(300.0 / DT) as usize {
+            pair.step(&trunks, None, None, DT);
+            for (i, a) in pair.animals.iter().enumerate() {
+                let at = a.walker.at();
+                far[i] = far[i].max(at.distance(start[i]));
+                let now: Vec<_> = a.walker.planted().collect();
+                for (leg, p) in &now {
+                    let was = before[i].iter().find(|b| b.0 == *leg);
+                    assert!(was.is_none_or(|w| w.1.distance(*p) < 1e-9), "foot {leg} slid");
+                    assert!((p.y - map.height(dvec2(p.x, p.z))).abs() < 0.02, "foot {leg} is off the ground");
+                }
+                before[i] = now;
+                if tick % 30 == 0 {
+                    assert!(map.depth(at) < 0.6, "animal {i} went swimming");
+                    let here = map.out(dvec3(at.x, map.height(at), at.y));
+                    for t in trunks(here, 6.0) {
+                        let p = map.onto(t.base);
+                        let gap = dvec2(p.x, p.z).distance(at) - t.radius as f64;
+                        assert!(gap > 0.3, "animal {i} is {gap:.1} m from bark after {:.0} s", tick as f64 * DT);
+                    }
+                }
+            }
+        }
+        assert!(far.iter().all(|f| *f > 30.0), "they stayed where they were: {far:?}");
+    }
+
+    /// It looks at whoever comes near, and leaves when they come too close, without running.
+    #[test]
+    fn it_notices_you() {
+        let mut pair = pair();
+        let (planet, map) = (pair.map.planet.clone(), pair.map.clone());
+        let trunks = |at: DVec3, reach: f64| test_forest().trunks_near(&planet, at, reach);
+        let at = pair.animals[0].walker.at();
+        let inland = -way2(pair.animals[0].walker.yaw());
+        let stand = |pair: &mut Pair, metres: f64, seconds: f64| {
+            let p = at + inland * metres;
+            let who = Visitor { at: dvec3(p.x, map.height(p) + 1.7, p.y), flying: false };
+            for _ in 0..(seconds / DT) as usize {
+                pair.step(&trunks, Some(who), None, DT);
+            }
+            who.at
+        };
+        stand(&mut pair, 80.0, 3.0);
+        assert!(matches!(pair.animals[0].mind.doing, Doing::Drinking(_)));
+        let you = stand(&mut pair, 20.0, 6.0);
+        assert_eq!(pair.animals[0].mind.doing, Doing::Watching);
+        let (head, look) = pair.animals[0].walker.face();
+        assert!(look.dot((you - head).normalize()) > 0.5, "it looks past you");
+        let was = pair.animals[0].walker.at();
+        stand(&mut pair, 9.0, 12.0);
+        assert_eq!(pair.animals[0].mind.doing, Doing::Leaving);
+        assert!(pair.animals[0].walker.at().distance(was) > 3.0);
+        assert!(pair.animals[0].walker.speed < 1.5);
+    }
+
+    fn way2(yaw: f64) -> DVec2 {
+        dvec2(yaw.sin(), yaw.cos())
     }
 }

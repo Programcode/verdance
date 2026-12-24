@@ -11,7 +11,7 @@ use std::sync::Arc;
 use glam::{DQuat, DVec2, DVec3, Vec3, dvec2, dvec3, vec3};
 use image::{Rgb, RgbImage};
 use verdance::bowback::{Bowbacks, Map};
-use verdance::bowback::shape::{PLANS, Plan, Skin};
+use verdance::bowback::shape::{PLANS, Plan, Shine, Skin};
 use verdance::bowback::walk::{Floor, Head, Pose, Walker, Wish, standing};
 use verdance::capture::{FORMAT, Readback, settle};
 use verdance::flight::{arc, tangent, walk_over};
@@ -22,10 +22,12 @@ use verdance::renderer::Renderer;
 use verdance::trip::Sun;
 use verdance::view::View;
 
+const SHINE: Shine = Shine { calm: 0.07, stir: 0.0, clock: 0.0 };
+
 /// Paint a skin onto part of a picture, seen level from `turn` radians round, `scale` pixels to a metre.
 fn sketch(skin: &Skin, pose: &Pose, floor: &impl Floor, picture: &mut RgbImage, foot: (f32, f32), turn: f32, scale: f32) {
     let mut v: Vec<Vertex> = Vec::new();
-    skin.bend(&pose.bones, &pose.drag, &mut v);
+    skin.bend(&pose.bones, &pose.drag, &SHINE, &mut v);
     let (right, away) = (vec3(turn.cos(), 0.0, -turn.sin()), vec3(turn.sin(), 0.0, turn.cos()));
     let (w, h) = picture.dimensions();
     let mut depth = vec![f32::MAX; (w * h) as usize];
@@ -122,9 +124,9 @@ fn sketches(out: &Path) {
         if let Some(i) = shown.iter().position(|s| (s * 60.0) as usize == tick) {
             let pose = walker.pose();
             let start = std::time::Instant::now();
-            skin.bend(&pose.bones, &pose.drag, &mut v);
+            skin.bend(&pose.bones, &pose.drag, &SHINE, &mut v);
             bend += start.elapsed();
-            let turn = if i < 8 { 1.571 } else { 0.9 };
+            let turn = if i < 8 { 1.571 } else { 2.5 };
             sketch(&skin, &pose, &bumpy, &mut strip, (225.0 + 450.0 * (i % 4) as f32, 370.0 + 400.0 * (i / 4) as f32), turn, 42.0);
         }
     }
@@ -141,10 +143,10 @@ fn meet(out: &Path, gpu: &Gpu, planet: &Arc<Planet>, renderer: &mut Renderer, ca
     let landing = planet.site().landing;
     let mut pair = Bowbacks::new(planet.clone(), renderer.forest.placement.clone());
     let high = |dir: DVec3| dir * (PLANET_RADIUS + planet.height(dir, 0.0) + 1.7);
-    let mut look = |dir: DVec3, at: DVec3, time: f64, renderer: &mut Renderer, name: Option<String>, pair: &mut Bowbacks, dt: f64| {
+    let look = |dir: DVec3, at: DVec3, time: f64, renderer: &mut Renderer, name: Option<String>, pair: &mut Bowbacks, dt: f64| {
         let eye = high(dir);
         let start = std::time::Instant::now();
-        pair.live(gpu, &mut renderer.props, &renderer.forest, eye, false, dt);
+        pair.live(gpu, &mut renderer.props, &renderer.forest, eye, high(landing), false, dt);
         let took = start.elapsed();
         if let Some(name) = name {
             let v = View { eye, rotation: View::look_at(eye, at, dir), fov_y: 0.95, sun_dir: sun.as_vec3(), time };
@@ -212,7 +214,7 @@ fn main() {
             let (mut v, at) = (Vec::new(), dvec2(3.0, 18.0));
             let walker = Walker::new(&skin.plan, at, 1.45, &map);
             let pose = walker.pose();
-            skin.bend(&pose.bones, &pose.drag, &mut v);
+            skin.bend(&pose.bones, &pose.drag, &SHINE, &mut v);
             let mesh = renderer.props.add(&gpu, &v, &skin.indices);
             renderer.props.list = vec![Prop { rotation: map.turn(), ..Prop::new(mesh, map.out(pose.origin)) }];
             let look = view(dvec3(at.x, pose.origin.y + 3.4, at.y), 105.0);
@@ -230,7 +232,7 @@ fn main() {
     let mut walker = Walker::new(&skin.plan, dvec2(-9.0, 21.0), 1.5, &map);
     let mut v = Vec::new();
     let pose = walker.pose();
-    skin.bend(&pose.bones, &pose.drag, &mut v);
+    skin.bend(&pose.bones, &pose.drag, &SHINE, &mut v);
     let mesh = renderer.props.add(&gpu, &v, &skin.indices);
     let face = map.out(dvec3(0.0, map.height(DVec2::ZERO) + 1.7, 0.0));
     let look = view(dvec3(1.0, 4.0, 20.0), 105.0);
@@ -246,7 +248,7 @@ fn main() {
             walker.step(&wish, &map, 1.0 / 120.0);
         }
         let pose = walker.pose();
-        skin.bend(&pose.bones, &pose.drag, &mut v);
+        skin.bend(&pose.bones, &pose.drag, &SHINE, &mut v);
         renderer.props.reshape(&gpu, mesh, &v);
         renderer.props.list = vec![Prop { rotation: map.turn(), ..Prop::new(mesh, map.out(pose.origin)) }];
         camera.draw(&gpu, &mut renderer, &View { time: 105.0 + seconds, ..look }, 1).save(out.join(format!("clip_{frame:04}.png"))).unwrap();

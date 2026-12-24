@@ -4,7 +4,7 @@
 //! ends of the back ride on springs over their own two feet, the hind end is led by the front one, and neck, tail and
 //! moss come after. Nothing here is recorded: the same rules walk it over any ground.
 
-use glam::{DVec2, DVec3, Vec3, dvec2, dvec3, vec3};
+use glam::{DQuat, DVec2, DVec3, Vec3, dvec2, dvec3, vec3};
 use std::f64::consts::{PI, TAU};
 
 use super::shape::{Bone, Plan};
@@ -32,6 +32,8 @@ const DOWN: f64 = 0.76;
 const LIFT: f64 = 0.62;
 /// How far the body sinks below standing straight, so that no knee locks.
 const CROUCH: f64 = 0.10;
+/// The most a joint of the neck bends, radians.
+const STIFF: f64 = 0.40;
 
 /// What it is trying to do.
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +149,8 @@ pub struct Walker {
     face: Spring<DVec3>,
     tail: Vec<DVec3>,
     trails: Vec<Spring<DVec3>>,
+    /// How much every joint of the neck bends, up and down and to the sides.
+    curl: DVec2,
     /// How far it has let its shoulders down to drink.
     bow: Spring<f64>,
     /// Middle of the back, which sinks and rises after its ends.
@@ -194,11 +198,13 @@ impl Walker {
             face: Spring { at: way(yaw), speed: DVec3::ZERO },
             tail: Vec::new(),
             trails: vec![Spring::default(); count],
+            curl: DVec2::ZERO,
             bow: Spring::default(),
             arch: Spring::default(),
         };
         w.head.at = w.head_goal(Head::Carried, None);
         w.tail = w.tail_goal();
+        (0..40).for_each(|_| w.curl_up());
         let pose = w.joints();
         w.trails.iter_mut().zip(pose).for_each(|(t, j)| t.at = j);
         w
@@ -214,7 +220,7 @@ impl Walker {
     }
 
     pub fn face(&self) -> (DVec3, DVec3) {
-        (self.head.at, self.face.at.normalize_or(DVec3::Z))
+        (*self.neck().last().unwrap(), self.face.at.normalize_or(DVec3::Z))
     }
 
     /// Soles that are on the ground.
@@ -252,9 +258,10 @@ impl Walker {
         let ahead = way(self.front.yaw + aside * 0.55);
         match head {
             Head::Down(p) => p,
-            Head::Raised => chest + ahead * reach * 0.62 + DVec3::Y * reach * 0.62,
+            // No higher than its back: there its face is clear of the leaves and can be seen.
+            Head::Raised => chest + ahead * reach * 0.72 + DVec3::Y * reach * 0.04,
             Head::Carried => {
-                let nod = (self.phase * 2.0 * TAU).sin() * 0.10 * (self.speed / 1.1).min(1.0);
+                let nod = (self.phase * 2.0 * TAU).sin() * 0.14 * (self.speed / 1.1).min(1.0);
                 chest + ahead * (rest.z as f64 + nod * 0.6) + DVec3::Y * (rest.y as f64 + nod)
             }
         }
@@ -297,6 +304,7 @@ impl Walker {
 
         let head = self.head_goal(wish.head, wish.look);
         self.head.pull(head, if wish.head == Head::Carried { 2.6 } else { 1.9 }, 0.95, dt);
+        self.curl_up();
         // The face is quicker than the neck that carries it.
         let face = match (wish.look, wish.head) {
             (_, Head::Down(_)) => self.front.ahead() * 0.55 - DVec3::Y,
@@ -424,42 +432,39 @@ impl Walker {
         out
     }
 
+    /// The neck goes on where the back leaves off and bends the same way at every joint, never more than `STIFF`: one
+    /// clean curve, however low or high the head is.
     fn neck(&self) -> Vec<DVec3> {
+        self.curved(self.curl)
+    }
+
+    fn curved(&self, curl: DVec2) -> Vec<DVec3> {
         let root = self.carry(self.plan.neck[0].0);
-        let long: Vec<f64> = self.plan.neck.windows(2).map(|w| w[0].0.distance(w[1].0) as f64).collect();
-        let reach: f64 = long.iter().sum();
-        let mut end = self.head.at;
-        if end.distance(root) > reach * 0.985 {
-            end = root + (end - root).normalize() * reach * 0.985;
-        }
-        // An easy bend: out of the shoulders the way the back runs, into the head from behind and above.
-        let back = self.carry(self.plan.back[self.plan.back.len() - 2].0);
-        let out = ((root - back).normalize() * 1.3 + (end - root).normalize()).normalize_or(DVec3::Z);
-        let into = end + ((root - end).normalize_or(DVec3::Y) + DVec3::Y * 0.30 - self.face.at.normalize_or(DVec3::Z) * 0.45) * reach * 0.27;
-        let first = root + out * reach * 0.4;
-        let at = |t: f64| {
-            let (a, b, c) = (root.lerp(first, t), first.lerp(into, t), into.lerp(end, t));
-            a.lerp(b, t).lerp(b.lerp(c, t), t)
-        };
-        let mut gone = 0.0;
-        let mut p: Vec<DVec3> = vec![root];
-        for l in &long {
-            gone += l / reach;
-            p.push(at(gone));
-        }
-        // Then give every bone its own length again, from both sides in turn.
-        let n = p.len();
-        for _ in 0..12 {
-            p[n - 1] = end;
-            for i in (0..n - 1).rev() {
-                p[i] = p[i + 1] + (p[i] - p[i + 1]).normalize_or(DVec3::Y) * long[i];
-            }
-            p[0] = root;
-            for i in 1..n {
-                p[i] = p[i - 1] + (p[i] - p[i - 1]).normalize_or(DVec3::Y) * long[i - 1];
-            }
+        let ahead = (root - self.carry(self.plan.back[self.plan.back.len() - 2].0)).normalize_or(DVec3::Z);
+        let across = self.front.left();
+        let across = (across - ahead * across.dot(ahead)).normalize_or(DVec3::X);
+        let turn = DQuat::from_scaled_axis(across * curl.x + ahead.cross(across) * curl.y);
+        let (mut p, mut dir) = (vec![root], ahead);
+        for w in self.plan.neck.windows(2) {
+            dir = turn * dir;
+            p.push(p[p.len() - 1] + dir * w[0].0.distance(w[1].0) as f64);
         }
         p
+    }
+
+    /// Bend the neck so that the head comes as near as it can to where it should be.
+    fn curl_up(&mut self) {
+        for _ in 0..2 {
+            let end = |c: DVec2| *self.curved(c).last().unwrap();
+            let e = 1e-3;
+            let here = end(self.curl);
+            let (x, y) = ((end(self.curl + DVec2::X * e) - here) / e, (end(self.curl + DVec2::Y * e) - here) / e);
+            let miss = self.head.at - here;
+            let (a, b, c) = (x.dot(x) + 2.0, x.dot(y), y.dot(y) + 2.0);
+            let (p, q) = (x.dot(miss), y.dot(miss));
+            let by = dvec2(c * p - b * q, a * q - b * p) / (a * c - b * b);
+            self.curl = (self.curl + by.clamp_length_max(0.05)).clamp_length_max(STIFF);
+        }
     }
 
     pub fn pose(&self) -> Pose {
