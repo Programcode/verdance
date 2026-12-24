@@ -12,13 +12,15 @@ use crate::gpu::Gpu;
 use crate::planet::Planet;
 use crate::quality::{Governor, Quality};
 use crate::renderer::{Probe, Renderer};
-use crate::trip::{self, Trip};
+use crate::ship_trip::{self, ShipTrip};
+use crate::trip::{self, Script, Sun, Trip};
 use crate::view::View;
 
 const USAGE: &str = "\
 bench
   --size 1280x800        picture size, may be repeated. Default 1280x800 and 1440x900
   --shot NAME            a named camera position, `descending`, `flying` or `walking`, may be repeated
+                         Those of the ship trip go in a run of their own
   --frames 150           timed frames per shot
   --cold SHOT            only this shot, every frame part by part, then the parts of its longest frames
   --through 40-145       fly this stretch twice as in play and list the long frames. What is long only
@@ -155,17 +157,6 @@ pub fn run(args: &[String]) {
     if names.is_empty() {
         names = trip::SHOTS.iter().map(|s| s.to_string()).chain(STRETCHES.map(|s| s.0.to_string())).collect();
     }
-    // Where each shot starts, and whether the camera moves.
-    let wanted: Vec<(String, f64, bool)> = (names.into_iter())
-        .map(|n| match STRETCHES.iter().find(|s| s.0 == n) {
-            Some(s) => (n, s.1, true),
-            None => {
-                let at = trip::shot_time(&n).unwrap_or_else(|| fail(&format!("no shot called {n}")));
-                (n, at, false)
-            }
-        })
-        .collect();
-
     let mut clock = Instant::now();
     let mut lap = || std::mem::replace(&mut clock, Instant::now()).elapsed().as_secs_f64();
     let instance = crate::gpu::instance();
@@ -175,7 +166,23 @@ pub fn run(args: &[String]) {
     let planet_s = lap();
     let mut renderer = Renderer::new(&gpu, planet.clone(), sizes[0], FORMAT);
     let renderer_s = lap();
-    let trip = Trip::through(&planet, &renderer.forest.placement);
+    let ship = ship_trip::SHOTS.contains(&names[0].as_str());
+    let trip: Box<dyn Script> = if ship {
+        Box::new(ShipTrip::new(Sun::bodies(planet.clone())))
+    } else {
+        Box::new(Trip::through(&planet, &renderer.forest.placement))
+    };
+    let trip = &*trip;
+    // Where each shot starts, and whether the camera moves.
+    let wanted: Vec<(String, f64, bool)> = (names.into_iter())
+        .map(|n| match STRETCHES.iter().find(|s| s.0 == n) {
+            Some(s) => (n, s.1, true),
+            None => {
+                let at = trip.shot_time(&n).unwrap_or_else(|| fail(&format!("no shot called {n}")));
+                (n, at, false)
+            }
+        })
+        .collect();
     lap();
     let first = trip.view(wanted[0].1);
     settle(&gpu, &mut renderer, &first);
@@ -184,7 +191,7 @@ pub fn run(args: &[String]) {
     renderer.render(&gpu, &first, &target.view());
     wait(&gpu, None);
     if let Some((from, to)) = through {
-        return fly_twice(&gpu, &mut renderer, &trip, &target, (from, to), cold.is_some());
+        return fly_twice(&gpu, &mut renderer, trip, &target, (from, to), cold.is_some());
     }
     let start = Start { graphics_s, planet_s, renderer_s, loading_s, first_frame_s: lap() };
     println!(
@@ -195,7 +202,7 @@ pub fn run(args: &[String]) {
     let teraflops = strength(&gpu);
     println!("Raw speed of this graphics card: {teraflops:.2} teraflops");
     if cold.is_some() {
-        return dissect(&gpu, &mut renderer, &trip, &target, wanted[0].1, frames);
+        return dissect(&gpu, &mut renderer, trip, &target, wanted[0].1, frames);
     }
     println!("{:>9} {:>9}  {:>8} {:>8} {:>16} {:>8} {:>8}  passes alone, ms", "size", "shot", "frame", "slow 1%", "longest", "cpu", "gpu sum");
 
@@ -204,7 +211,7 @@ pub fn run(args: &[String]) {
         renderer.resize(&gpu, size);
         let target = Readback::new(&gpu, size);
         for (name, from, moving) in &wanted {
-            let shot = measure(&gpu, &mut renderer, &trip, &target, (name, *from, *moving), size, frames);
+            let shot = measure(&gpu, &mut renderer, trip, &target, (name, *from, *moving), size, frames);
             let mut passes: Vec<_> = shot.gpu_passes.iter().collect();
             passes.sort_by(|a, b| (b.ms.median * b.share).total_cmp(&(a.ms.median * a.share)));
             let list: Vec<_> = passes.iter().take(9).map(|p| format!("{} {:.1}", p.name, p.ms.median * p.share)).collect();
@@ -228,7 +235,7 @@ pub fn run(args: &[String]) {
     }
     let mut endurance = Vec::new();
     if steady > 0.0 {
-        endurance = endure(&gpu, &mut renderer, &trip, steady);
+        endurance = endure(&gpu, &mut renderer, trip, steady);
     }
     let info = gpu.adapter.get_info();
     let report = Report {
@@ -251,7 +258,7 @@ fn wait(gpu: &Gpu, submission: Option<wgpu::SubmissionIndex>) {
 fn measure(
     gpu: &Gpu,
     renderer: &mut Renderer,
-    trip: &Trip,
+    trip: &dyn Script,
     target: &Readback,
     (name, from, moving): (&str, f64, bool),
     size: (u32, u32),
@@ -352,7 +359,7 @@ fn gather(times: &[(String, f64)]) -> Vec<Part> {
 
 /// Fly a stretch nothing has been drawn of before, timing every part of every frame, and name what
 /// the longest ones were made of.
-fn dissect(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, target: &Readback, from: f64, frames: usize) {
+fn dissect(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Readback, from: f64, frames: usize) {
     let output = target.view();
     let mut all = Vec::new();
     for i in 0..frames {
@@ -384,7 +391,7 @@ fn dissect(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, target: &Readback, f
 }
 
 /// Fly from one moment to another in real time, twice, and list the frames that took longest.
-fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, target: &Readback, (from, to): (f64, f64), named: bool) {
+fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Readback, (from, to): (f64, f64), named: bool) {
     let output = target.view();
     let mut met = std::collections::HashSet::new();
     for turn in ["first", "second"] {
@@ -419,7 +426,7 @@ fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, target: &Readback,
 }
 
 /// Walk to and fro without pause. Heat takes minutes to build up in a laptop without a fan.
-fn endure(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, minutes: f64) -> Vec<Stretch> {
+fn endure(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, minutes: f64) -> Vec<Stretch> {
     const FROM: f64 = 139.5;
     const SPAN: f64 = 24.0;
     let mut governor = Governor::new(&Quality::chosen(gpu));

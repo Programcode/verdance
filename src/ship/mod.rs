@@ -1,0 +1,439 @@
+//! The great ship: it hangs still over the coast of the landmark, high above the air.
+//!
+//! Places inside are in metres on the ship's own axes, see `build`. Its origin is on the deck of the landing bay.
+
+use std::sync::LazyLock;
+use std::sync::mpsc::{Receiver, channel};
+
+use bytemuck::{Pod, Zeroable};
+use glam::{DMat3, DQuat, DVec3, Mat3, Vec3, dvec3};
+
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::planet::{PLANET_RADIUS, Planet};
+use crate::renderer::Globals;
+use crate::shadow::{self, Cascade, Glow, Shadow};
+use crate::terrain::side_planes;
+
+pub mod build;
+pub mod design;
+pub mod hull;
+mod lamps;
+
+use build::{Build, Size};
+
+/// Metres above the sea.
+const HEIGHT: f64 = 620_000.0;
+/// Metres along the ground from the landmark to the point under the ship.
+const ASIDE: f64 = 640_000.0;
+
+/// Where the ship is, and how it lies.
+#[derive(Clone, Copy, Debug)]
+pub struct Berth {
+    /// The ship's origin in planet space.
+    pub position: DVec3,
+    /// Ship's axes to planet space.
+    pub rotation: DQuat,
+    /// The landmark that the windows look at.
+    pub coast: DVec3,
+}
+
+impl Berth {
+    /// Past the landmark seen from the landing, and a little away from the sun. The ship is rolled so that its tall
+    /// windows look down at the coast, with the edge of the planet above it. That also lets the low sun in.
+    pub fn new(planet: &Planet, sun: DVec3) -> Self {
+        let site = planet.site();
+        let horn = site.landmark;
+        let onward = (site.landmark - site.landing).reject_from(horn).normalize();
+        let shade = -(sun.reject_from(horn) - onward * sun.reject_from(horn).dot(onward)).normalize();
+        let way = (onward * 0.80 + shade * 0.60).normalize();
+        let arc = ASIDE / PLANET_RADIUS;
+        let up = horn * arc.cos() + way * arc.sin();
+        let position = up * (PLANET_RADIUS + HEIGHT);
+        let coast = (horn * PLANET_RADIUS - position).normalize();
+        // Aim between the coast and the planet's edge, and a little towards the sun.
+        let edge = -(PLANET_RADIUS / position.length()).acos();
+        let flat = coast.reject_from(up).normalize();
+        let flat = (flat + sun.reject_from(up).normalize() * 0.33).normalize();
+        let down = coast.dot(up).asin() * 0.95 + edge * 0.05;
+        let out = flat * down.cos() + up * down.sin();
+        let along = out.cross(up).normalize();
+        let roof = along.cross(out);
+        Self { position, coast: horn * PLANET_RADIUS, rotation: DQuat::from_mat3(&DMat3::from_cols(out, roof, along)) }
+    }
+
+    /// Planet space to the ship's own axes.
+    pub fn inside(&self, position: DVec3) -> DVec3 {
+        self.rotation.inverse() * (position - self.position)
+    }
+
+    /// The ship's own axes to planet space.
+    pub fn outside(&self, place: DVec3) -> DVec3 {
+        self.position + self.rotation * place
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Vertex {
+    pos: [f32; 3],
+    normal: [i8; 4],
+    /// Colour and roughness.
+    paint: [u8; 4],
+    /// Metal, glow, skin, nothing.
+    finish: [u8; 4],
+    /// Light from lamps and from the planet that reaches this spot. See `LIGHT`.
+    light: [u16; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniform {
+    /// Rows of the rotation, with the eye-relative position in w.
+    rows: [[f32; 4]; 3],
+    panes: [[f32; 4]; 2],
+}
+
+type Packed = (Vec<Vertex>, Vec<u32>, Vec<Part>);
+
+/// Triangles that are drawn or left out together.
+struct Part {
+    size: Size,
+    middle: Vec3,
+    radius: f32,
+    indices: std::ops::Range<u32>,
+}
+
+pub struct Ship {
+    pub berth: Berth,
+    parts: Vec<Part>,
+    seen: Vec<std::ops::Range<u32>>,
+    /// The shape while it is still being worked out, and then on the graphics card: corners and triangles.
+    making: Option<Receiver<Packed>>,
+    made: Option<[wgpu::Buffer; 2]>,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    caster: wgpu::RenderPipeline,
+    spark: wgpu::RenderPipeline,
+    /// Metres from the eye to the ship's origin.
+    away: f64,
+}
+
+/// Its shape does not depend on the planet, so everything shares one.
+static BUILT: LazyLock<Build> = LazyLock::new(design::build);
+
+/// Beyond this nothing of the ship is drawn, not even its light.
+const FARTHEST: f64 = 3.0e6;
+
+impl Ship {
+    pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, berth: Berth, sun: DVec3) -> Self {
+        // Nobody sees the ship in the first minute, so the start does not wait for it.
+        let (send, making) = channel();
+        let sun = (berth.rotation.inverse() * sun).as_vec3();
+        std::thread::spawn(move || {
+            let build = &*BUILT;
+            // Two threads of its own leave the rest to the ground and the plants of the first view.
+            let threads = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("no threads for the ship's lamps");
+            let light = threads.install(|| lamps::bake(build, sun));
+            send.send(pack(build, &light)).ok();
+        });
+        let device = &gpu.device;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ship"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let uniform = buffer(gpu, "ship place", bytemuck::bytes_of(&Uniform::zeroed()), wgpu::BufferUsages::UNIFORM);
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ship"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+        });
+        let pipeline = |label, group, module: &wgpu::ShaderModule, attributes: &[wgpu::VertexAttribute], depth, fragment| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(&globals.layout), Some(group), Some(&layout)],
+                ..Default::default()
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(depth),
+                multisample: Default::default(),
+                fragment,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let lit = gpu.shader_parts("ship", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("../shaders/ship.wgsl")]);
+        let flat = gpu.shader_parts("ship shadow", &[shadow::CASTER_WGSL, include_str!("../shaders/ship_shadow.wgsl")]);
+        let nearest = wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let all = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4, 3 => Uint8x4, 4 => Unorm16x4];
+        let target = wgpu::FragmentState {
+            module: &lit,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(HDR_FORMAT.into())],
+        };
+        let spark_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ship spark"),
+            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
+            ..Default::default()
+        });
+        let spark = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ship spark"),
+            layout: Some(&spark_layout),
+            vertex: wgpu::VertexState { module: &lit, entry_point: Some("spark_vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: Some(nearest.clone()),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &lit,
+                entry_point: Some("spark_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            spark,
+            berth,
+            parts: Vec::new(),
+            seen: Vec::new(),
+            making: Some(making),
+            made: None,
+            pipeline: pipeline("ship", &shadow.layout, &lit, &all, nearest, Some(target)),
+            caster: pipeline("ship shadow", &shadow.caster_layout, &flat, &all[..1], shadow::caster_depth(), None),
+            uniform,
+            bind_group,
+            away: f64::MAX,
+        }
+    }
+
+    /// Take the shape in once it is done. Returns whether this view has what it needs of it.
+    pub fn load(&mut self, gpu: &Gpu, eye: DVec3) -> bool {
+        if let Some((vertices, indices, parts)) = self.making.as_ref().and_then(|m| m.try_recv().ok()) {
+            self.made = Some([
+                buffer(gpu, "ship", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
+                buffer(gpu, "ship indices", bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
+            ]);
+            self.parts = parts;
+            self.making = None;
+        }
+        self.made.is_some() || self.berth.position.distance(eye) > range(Size::Hull)
+    }
+
+    /// Lamps that light the lander and props near them, for the shadows' list of small lights.
+    pub fn glows(&self, eye: DVec3) -> impl Iterator<Item = Glow> + '_ {
+        let near = self.berth.position.distance(eye) < 400.0;
+        BUILT.lamps.iter().filter(move |l| near && l.shines_on_all).map(|l| Glow {
+            pos: self.berth.outside(l.pos.as_dvec3()),
+            color: l.color,
+            reach: 40.0,
+        })
+    }
+
+    /// Among the rooms or right in front of them.
+    pub fn indoors(&self, eye: DVec3) -> bool {
+        self.berth.position.distance(eye) < 170.0
+    }
+
+    /// 0 far away to 1 alongside.
+    pub fn near(&self, eye: DVec3) -> f32 {
+        (1.5 - self.berth.position.distance(eye) / 60_000.0).clamp(0.0, 1.0) as f32
+    }
+
+    /// Metres to the ship and its own up, when that is what shadows should be made for.
+    pub fn clearance(&self, eye: DVec3) -> Option<(f64, DVec3)> {
+        let place = self.berth.inside(eye);
+        let far = place.length();
+        (far < 40_000.0).then(|| ((far - 1_000.0).max(0.0), self.berth.rotation * DVec3::Y))
+    }
+
+    pub fn update(&mut self, gpu: &Gpu, globals: &Globals) {
+        self.seen.clear();
+        let offset = self.berth.position - globals.view.eye;
+        self.away = offset.length();
+        if self.away > FARTHEST {
+            return;
+        }
+        let turn = Mat3::from_quat(self.berth.rotation.as_quat());
+        let o = offset.as_vec3();
+        let rows = [0, 1, 2].map(|i| [turn.x_axis[i], turn.y_axis[i], turn.z_axis[i], o[i]]);
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&Uniform { rows, panes: design::PANES }));
+        let planes = side_planes(&globals.frame.view_proj);
+        let shown = self.parts.iter().filter(|p| {
+            let near = offset + self.berth.rotation * p.middle.as_dvec3();
+            near.length() - p.radius as f64 <= range(p.size)
+                && planes.iter().all(|s| s.dot(near.as_vec3().extend(1.0)) > -p.radius)
+        });
+        for p in shown {
+            add(&mut self.seen, p);
+        }
+    }
+
+    pub fn draw(&self, shadow: &Shadow, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
+        if self.away > FARTHEST {
+            return;
+        }
+        pass.set_bind_group(0, &globals.bind_group, &[]);
+        pass.set_bind_group(1, &shadow.bind_group, &[]);
+        if !self.seen.is_empty() {
+            pass.set_pipeline(&self.pipeline);
+            self.triangles(pass, &self.seen);
+        }
+        if self.away > 30_000.0 {
+            pass.set_pipeline(&self.spark);
+            pass.set_bind_group(2, &self.bind_group, &[]);
+            pass.draw(0..4, 0..1);
+        }
+    }
+
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
+        if cascade.canopy || self.away > 40_000.0 {
+            return;
+        }
+        let mut ranges = Vec::new();
+        for p in &self.parts {
+            let wide = [f64::MAX, 8.0, 0.4, 0.4][p.size as usize];
+            if cascade.texel < wide && cascade.touches(self.berth.outside(p.middle.as_dvec3()), p.radius as f64) {
+                add(&mut ranges, p);
+            }
+        }
+        if !ranges.is_empty() {
+            pass.set_pipeline(&self.caster);
+            self.triangles(pass, &ranges);
+        }
+    }
+
+    /// Use everything without drawing it. See `Renderer::keep_at_hand`.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        self.triangles(pass, std::slice::from_ref(&(0..1)));
+    }
+
+    fn triangles(&self, pass: &mut wgpu::RenderPass<'_>, ranges: &[std::ops::Range<u32>]) {
+        let Some([vertices, indices]) = &self.made else { return };
+        pass.set_bind_group(2, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        for r in ranges {
+            pass.draw_indexed(r.clone(), 0, 0..1);
+        }
+    }
+}
+
+fn buffer(gpu: &Gpu, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let b = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.len() as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&b, 0, bytes);
+    b
+}
+
+/// Neighbours in the index buffer go in one draw.
+fn add(ranges: &mut Vec<std::ops::Range<u32>>, p: &Part) {
+    match ranges.last_mut() {
+        Some(r) if r.end == p.indices.start => r.end = p.indices.end,
+        _ => ranges.push(p.indices.clone()),
+    }
+}
+
+/// Metres from the eye at which parts of a size stop mattering.
+fn range(size: Size) -> f64 {
+    match size {
+        Size::Hull => 400_000.0,
+        Size::Large => 12_000.0,
+        Size::Small => 900.0,
+        Size::Inside => 500.0,
+    }
+}
+
+/// Sort triangles into parts of the same size that lie together.
+fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
+    let cell = |size| if size == Size::Inside { 24.0 } else { 160.0 };
+    let mut keyed: Vec<(Size, [i32; 3], [u32; 3])> = (build.triangles.iter())
+        .map(|(t, size)| {
+            let middle = t.iter().map(|i| build.corners[*i as usize].pos).sum::<Vec3>() / 3.0;
+            let at = (middle / cell(*size)).floor();
+            (*size, [at.z as i32, at.y as i32, at.x as i32], *t)
+        })
+        .collect();
+    keyed.sort_by_key(|(size, at, _)| (*size, *at));
+    let mut indices = Vec::with_capacity(keyed.len() * 3);
+    let mut parts = Vec::new();
+    for group in keyed.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        let start = indices.len() as u32;
+        indices.extend(group.iter().flat_map(|g| g.2));
+        let points = || group.iter().flat_map(|g| g.2).map(|i| build.corners[i as usize].pos);
+        let low = points().fold(Vec3::INFINITY, Vec3::min);
+        let high = points().fold(Vec3::NEG_INFINITY, Vec3::max);
+        let middle = (low + high) * 0.5;
+        let radius = points().map(|p| p.distance(middle)).fold(0.0, f32::max);
+        parts.push(Part { size: group[0].0, middle, radius, indices: start..indices.len() as u32 });
+    }
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let vertices = (build.corners.iter().zip(light))
+        .map(|(c, light)| {
+            let n = (c.normal * 127.0).round();
+            Vertex {
+                pos: c.pos.to_array(),
+                normal: [n.x as i8, n.y as i8, n.z as i8, 0],
+                paint: [c.paint.color[0].sqrt(), c.paint.color[1].sqrt(), c.paint.color[2].sqrt(), c.paint.rough].map(byte),
+                finish: [byte(c.paint.metal), (c.paint.glow * 8.0).min(255.0) as u8, c.paint.skin as u8, 0],
+                light: light.map(|v| ((v / lamps::BRIGHTEST).clamp(0.0, 1.0).sqrt() * 65_535.0) as u16),
+            }
+        })
+        .collect();
+    (vertices, indices, parts)
+}
+
+/// The ship as something to bump into and stand on, in its place over the coast.
+pub fn hull(planet: &Planet) -> hull::Hull {
+    let berth = Berth::new(planet, crate::trip::Sun::new(planet).at(0.0));
+    let solids = BUILT.solids.iter().copied().chain([design::glass()]).collect();
+    hull::Hull::new(berth, solids, BUILT.decks.clone(), DVec3::from(design::GATE))
+}
+
+/// Somewhere to look at the ship from, for pictures: `place` and `target` are on the ship's own axes.
+pub fn look(berth: &Berth, place: DVec3, target: DVec3) -> (DVec3, DQuat) {
+    let up = berth.rotation * dvec3(0.0, 1.0, 0.0);
+    let (eye, to) = (berth.outside(place), berth.outside(target));
+    (eye, crate::view::View::look_at(eye, to, up))
+}

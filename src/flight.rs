@@ -58,6 +58,10 @@ impl<'a> World<'a> {
 
 pub const PLANET: usize = 0;
 pub const MOON: usize = 1;
+pub const SHIP: usize = 2;
+/// Around the middle of the lander, a ball that keeps it off walls. Metres above the skids, and radius.
+const HULL_MIDDLE: f64 = 1.75;
+const HULL_RADIUS: f64 = 2.3;
 
 /// The one body that matters right now. Directions and positions are from its centre.
 pub struct Ground<'a> {
@@ -98,6 +102,14 @@ impl<'a> Ground<'a> {
         dir * (self.radius() + self.body.height(dir, 0.0))
     }
 
+    /// From the body's centre to whatever stops a fall from `position`.
+    fn floor(&self, position: DVec3, detail: f64) -> f64 {
+        self.radius() + match self.body.hull() {
+            Some(hull) => hull.floor_under(self.body.center() + position),
+            None => self.top(position.normalize(), detail),
+        }
+    }
+
     /// The direction reached after going `metres` along the surface.
     fn over(&self, dir: DVec3, heading: DVec3, metres: f64) -> DVec3 {
         let a = metres / self.radius();
@@ -111,7 +123,7 @@ impl<'a> Ground<'a> {
 
     /// Metres per second, each second.
     fn gravity(&self) -> f64 {
-        if self.body.has_air() { 9.8 } else { 1.62 }
+        if self.body.has_air() || self.body.hull().is_some() { 9.8 } else { 1.62 }
     }
 
     fn orbit(&self) -> f64 {
@@ -120,6 +132,9 @@ impl<'a> Ground<'a> {
 
     /// Height where "level with the ground" stops meaning anything and the view floats free.
     fn free_height(&self) -> f64 {
+        if self.body.hull().is_some() {
+            return f64::MAX;
+        }
         if self.body.has_air() { 1.6e6 } else { 6.0e5 }
     }
 }
@@ -257,6 +272,8 @@ pub struct Player {
     /// Whether this landing has already been walked.
     walked: bool,
     blocked: Option<Hint>,
+    /// How quickly the view levels out after changing to another body.
+    roll: f64,
     /// How strongly a walker in the air is pulled down. 1 is normal, less glides, 0 floats.
     pub pull: f64,
 }
@@ -298,6 +315,7 @@ impl Player {
             clock: 0.0,
             walked: false,
             blocked: None,
+            roll: 2.0,
             pull: 1.0,
         }
     }
@@ -313,6 +331,14 @@ impl Player {
         p.lander.heading = ahead;
         p.look = aim_point(p.lander.position, surface_point(planet, site.landmark), site.landing);
         p.mode = Mode::Parked;
+        p
+    }
+
+    /// In the lander anywhere above the planet, for tests and shortcuts.
+    pub fn flying(bodies: &Bodies, position: DVec3, look: DVec3) -> Self {
+        let mut p = Self::in_orbit(&bodies.planet);
+        p.lander.position = position;
+        p.look = look;
         p
     }
 
@@ -388,11 +414,13 @@ impl Player {
     fn choose_body(&mut self, world: &World) {
         let position = self.center + self.lander.position;
         let list = world.bodies.list();
-        let height = |i: &usize| list[*i].altitude(position);
-        let nearest = (0..list.len()).min_by(|a, b| height(a).total_cmp(&height(b))).unwrap();
+        let away = |i: &usize| list[*i].away(position);
+        let nearest = (0..list.len()).min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
         if nearest == self.body || !matches!(self.mode, Mode::Fly) {
             return;
         }
+        // The ship lies at an angle to the planet, so coming alongside turns the view a long way. Gently, then.
+        self.roll = if self.body == SHIP || nearest == SHIP { 0.6 } else { 2.0 };
         self.body = nearest;
         self.center = list[nearest].center();
         self.lander.position = position - self.center;
@@ -400,6 +428,8 @@ impl Player {
         self.level = false;
         // A crossing turns into a landing. Anything else was about the body left behind.
         self.course = match self.course {
+            // The last stretch goes on to the gate, and in from there is up to the player.
+            Some(Course { goal: Goal::Cross { to: SHIP }, .. }) if nearest == SHIP => self.course,
             Some(Course { goal: Goal::Cross { to }, time, .. }) if to == nearest => {
                 let ground = Ground::of(&*list[nearest]);
                 let (landmark, landing) = home(world.bodies, nearest);
@@ -423,7 +453,7 @@ impl Player {
         let pull = 1.0 - smooth((height - free * 0.5) / (free * 2.0));
         let follow = (1.0 - pull) * (1.0 - (-dt * 4.0).exp());
         let roof = self.roof.lerp(tangent(self.roof, ahead), follow);
-        self.roof = roof.lerp(up, 1.0 - (-dt * pull * 2.0).exp()).normalize_or(up);
+        self.roof = roof.lerp(up, 1.0 - (-dt * pull * self.roll).exp()).normalize_or(up);
         // Close enough to level that nobody can see it click into place.
         self.level = height < free * 0.5 && self.roof.dot(up) > 0.999_999;
         if self.level {
@@ -480,8 +510,13 @@ impl Player {
         let up = self.lander.position.normalize();
         // Skids up to the ground: the only distance that matters when landing.
         let detail = (self.lander.position.length() - ground.radius()).abs() * 0.001;
-        let floor = ground.radius() + ground.top(up, if detail < 1.0 { 0.0 } else { detail });
-        let clear = (self.lander.position.length() - floor).max(0.0);
+        let detail = if detail < 1.0 { 0.0 } else { detail };
+        let above = (self.lander.position.length() - ground.floor(self.lander.position, detail)).max(0.0);
+        // The ship slows everyone who comes near it.
+        let hull = ground.body.hull();
+        let beside = bodies.ship.distance(self.center + self.lander.position + up * HULL_MIDDLE) - HULL_RADIUS;
+        let beside = beside.max(0.0) * 0.65;
+        let clear = above.min(beside * (1.0 + beside / 20_000.0));
         if c.cancel {
             self.course = None;
         }
@@ -493,7 +528,7 @@ impl Player {
             Some(mut course) => {
                 course.time += dt;
                 let v = self.follow(bodies, ground, &course, c, clear, up, dt);
-                self.course = (!self.finished(ground, &course)).then_some(course);
+                self.course = (!self.finished(bodies, ground, &course)).then_some(course);
                 v
             }
             None => {
@@ -501,30 +536,40 @@ impl Player {
                 let roof = if self.level { up } else { self.roof };
                 let right = self.look.cross(roof).normalize();
                 let wish = self.look * c.travel.y + right * c.travel.x + roof * c.climb;
-                wish.clamp_length_max(1.0) * top_speed(clear) * if c.fast { 2.2 } else { 1.0 }
+                wish.clamp_length_max(1.0) * if hull.is_some() { ship_speed(clear) } else { top_speed(clear) } * if c.fast { 2.2 } else { 1.0 }
             }
         };
 
         // Sinking slows with height, so the last metres are always gentle.
         let sink = -wanted.dot(up);
-        let gentle = 0.36 * clear + 0.45;
+        let gentle = 0.36 * above + 0.45;
         if sink > gentle {
             wanted += up * (sink - gentle);
         }
-        if clear < 30.0 && c.climb < 0.1 && self.course.is_none() {
+        if above < 30.0 && c.climb < 0.1 && self.course.is_none() {
             let side = wanted - up * wanted.dot(up);
-            wanted -= side * (1.0 - smooth(clear / 30.0)) * 0.5;
+            wanted -= side * (1.0 - smooth(above / 30.0)) * 0.5;
         }
 
         // In space the lander coasts: it takes a while to gather way and to lose it.
         let coast = 1.6 * smooth((clear - 1.0e6) / 5.0e6);
         let ease = if self.course.is_some() { 0.5 } else { 0.45 } + coast;
         let mut v = self.lander.velocity.lerp(wanted, 1.0 - (-dt / ease).exp());
-        v = self.stay_above(ground, v, up);
+        if hull.is_none() {
+            v = self.stay_above(ground, v, up);
+        }
         self.lander.velocity = v;
-        let moved = self.lander.position + v * dt;
+        let mut moved = self.lander.position + v * dt;
+        if let Some(hull) = hull {
+            let middle = self.center + moved + up * HULL_MIDDLE;
+            let push = hull.keep_out(middle, HULL_RADIUS) - middle;
+            // Off the wall, and no further into it.
+            moved += push;
+            v -= push.normalize_or_zero() * v.dot(push.normalize_or_zero()).min(0.0);
+            self.lander.velocity = v;
+        }
         let new_up = moved.normalize();
-        let new_floor = ground.radius() + ground.top(new_up, if detail < 1.0 { 0.0 } else { detail });
+        let new_floor = ground.floor(moved, detail);
         self.lander.position = new_up * moved.length().clamp(new_floor, FARTHEST);
         // Near the ground the world turns under the lander. In space it does not.
         if self.level {
@@ -620,6 +665,9 @@ impl Player {
 
     /// What a held button would pick right now.
     fn look_for_place(&self, bodies: &Bodies, ground: &Ground) -> Option<Aim> {
+        if self.body == SHIP {
+            return None;
+        }
         let eye = self.lander.position;
         let up = eye.normalize();
         let radius = ground.radius();
@@ -633,8 +681,16 @@ impl Player {
         if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
             return Some(Aim::Place(self.center + landmark));
         }
+        // The ship is small and far, so a glance near it is enough.
+        let to = bodies.ship.berth.position - self.center - eye;
+        if self.body != SHIP
+            && self.look.dot(to.normalize()) > 0.05_f64.cos()
+            && ray_to_sphere(eye, to.normalize(), radius).is_none()
+        {
+            return Some(Aim::Across { to: SHIP, center: bodies.ship.berth.position });
+        }
         // The other body, when it is not behind this one.
-        for (i, other) in bodies.list().iter().enumerate() {
+        for (i, other) in bodies.list().iter().enumerate().filter(|(_, b)| b.hull().is_none()) {
             let to = other.center() - self.center - eye;
             let reach = (other.radius() / to.length()).asin() + 0.02;
             if i != self.body
@@ -694,7 +750,10 @@ impl Player {
         });
     }
 
-    fn finished(&self, ground: &Ground, course: &Course) -> bool {
+    fn finished(&self, bodies: &Bodies, ground: &Ground, course: &Course) -> bool {
+        if let Goal::Cross { to: SHIP } = course.goal {
+            return bodies.ship.berth.outside(bodies.ship.gate).distance(self.center + self.lander.position) < 60.0;
+        }
         matches!(course.goal, Goal::Orbit { .. })
             && self.lander.position.length() - ground.radius() > ground.orbit() * 0.985
     }
@@ -767,6 +826,16 @@ impl Player {
                 let target = back.normalize().lerp(horizon.normalize(), w).normalize();
                 (up * rise + heading * out, target, rise.max(4.0))
             }
+            // To a stop in front of the open bay.
+            Goal::Cross { to: SHIP } => {
+                let there = bodies.ship.berth.outside(bodies.ship.gate) - self.center - position;
+                let pace = (0.3 * there.length()).min(top_speed(clear));
+                let height = position.length() - ground.radius();
+                let low = if self.body == SHIP { 0.0 } else { 1.0 - smooth((height - 60_000.0) / 300_000.0) };
+                let way = (there.normalize_or(up) + up * low * 1.5).normalize();
+                let target = bodies.ship.berth.position - self.center - position;
+                (way * pace, target.normalize_or(up), pace.max(4.0))
+            }
             Goal::Cross { to } => {
                 let there = bodies.list()[to].center() - self.center - position;
                 let straight = there.normalize();
@@ -831,6 +900,10 @@ impl Player {
 
     /// Where someone stands after stepping out: ahead and to the left.
     fn door(&self, ground: &Ground) -> DVec3 {
+        let free = |dir: &DVec3| {
+            let feet = ground.body.center() + *dir * (ground.radius() + ground.height(*dir));
+            ground.body.hull().is_none_or(|h| h.keep_out_walker(feet, BODY) == feet)
+        };
         let up = self.lander.position.normalize();
         let left = up.cross(self.lander.heading);
         let step = |a: f64, b: f64| ground.over(up, (self.lander.heading * a + left * b).normalize(), a.hypot(b));
@@ -838,8 +911,9 @@ impl Player {
         [(2.6, 1.6), (2.6, -1.6), (1.0, 3.0), (1.0, -3.0)]
             .map(|(a, b)| step(a, b))
             .into_iter()
+            .filter(free)
             .max_by(|a, b| ground_normal(ground, *a, 0.6).dot(up).total_cmp(&ground_normal(ground, *b, 0.6).dot(up)))
-            .unwrap()
+            .unwrap_or_else(|| step(2.6, 1.6))
     }
 
     fn near_door(&self, walker: &Walker) -> bool {
@@ -1049,6 +1123,13 @@ impl Walker {
 
         let before = self.feet;
         let mut moved = before + self.velocity * dt;
+        if let Some(hull) = ground.body.hull() {
+            let center = ground.body.center();
+            let push = hull.keep_out_walker(center + moved, BODY) - (center + moved);
+            let out = push.normalize_or_zero();
+            moved += push;
+            self.velocity -= out * self.velocity.dot(out).min(0.0);
+        }
         for t in ground.trunks {
             let gap = moved - t.base;
             if self.thrown && gap.dot(up) > t.height as f64 {
@@ -1158,6 +1239,11 @@ impl Walker {
 }
 
 // Small shared maths -------------------------------------------------------
+
+/// The same beside the ship: slow enough to steer into a bay.
+fn ship_speed(clear: f64) -> f64 {
+    6.0 + 0.36 * clear
+}
 
 /// Metres per second at full stick. Rises with height so the ground always
 /// passes at a similar angle. Far out it rises more slowly, so a crossing takes about a minute.

@@ -26,6 +26,8 @@ pub mod props;
 pub mod quality;
 pub mod renderer;
 pub mod shadow;
+pub mod ship;
+pub mod ship_trip;
 pub mod sky;
 pub mod terrain;
 pub mod trip;
