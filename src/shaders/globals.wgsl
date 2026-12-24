@@ -31,6 +31,14 @@ struct Frame {
     // takes positions relative to this frame's eye.
     prev_near: mat4x4f,
     near: vec4f,
+    // The great storm, see storm.rs. Its middle at sea level relative to the eye, w: 1 near enough to matter.
+    storm: vec4f,
+    // At the eye: darkness under its clouds, rain, the brightest flash, how much stronger the wind is.
+    storm_here: vec4f,
+    // The way rain falls past the eye, and how far it has fallen.
+    storm_fall: vec4f,
+    // Lightning: where, relative to the eye, and how bright.
+    bolts: array<vec4f, 4>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 

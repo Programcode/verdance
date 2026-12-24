@@ -21,6 +21,10 @@ struct CloudField {
     high: vec4f,
     // x: how much of the picture is the far layer, 0 marched to 1 far. y: how much to fray the globe map
     far_away: vec4f,
+    // The great storm's own map, like the first three.
+    storm: vec4f,
+    storm_east: vec4f,
+    storm_north: vec4f,
 };
 @group(1) @binding(0) var<uniform> field: CloudField;
 @group(1) @binding(1) var weather_globe: texture_cube<f32>;
@@ -30,6 +34,7 @@ struct CloudField {
 @group(1) @binding(7) var fine_noise: texture_3d<f32>;
 @group(1) @binding(8) var tiled: sampler;
 @group(1) @binding(9) var smooth_edge: sampler;
+@group(1) @binding(10) var weather_storm: texture_2d<f32>;
 
 const CLOUD_BASE: f32 = 1450.0;
 const CLOUD_TOP: f32 = 12600.0;
@@ -78,6 +83,10 @@ fn bulge(p: vec3f) -> vec3f {
 // Metres covered by one texel of the weather maps.
 const GLOBE_TEXEL: f32 = 9770.0;
 const SITE_TEXEL: f32 = 547.0;
+const STORM_TEXEL: f32 = 645.0;
+
+// How much the last look at the weather was at the great storm's own map.
+var<private> stormy: f32 = 0.0;
 
 var<private> frayed: f32 = 0.0;
 var<private> frayed_at: vec3f = vec3f(1e12);
@@ -87,12 +96,22 @@ fn weather_at(p: vec3f, blur: f32) -> vec4f {
     let dir = up_at(p + bulge(p));
     var near = vec4f(0.0);
     var outside = 1.0;
+    stormy = 0.0;
     if dot(dir, field.site.xyz) > 0.9 {
         let at = vec2f(dot(dir, field.east.xyz), dot(dir, field.north.xyz)) * frame.planet_radius / field.site.w;
         let edge = max(abs(at.x), abs(at.y));
         if edge < 0.97 {
             near = textureSampleLevel(weather_site, smooth_edge, at * 0.5 + 0.5, max(log2(blur * 0.6 / SITE_TEXEL), 0.0));
             outside = smoothstep(0.8, 0.97, edge);
+            if outside <= 0.0 { return near; }
+        }
+    } else if dot(dir, field.storm.xyz) > 0.998 {
+        let at = vec2f(dot(dir, field.storm_east.xyz), dot(dir, field.storm_north.xyz)) * frame.planet_radius / field.storm.w;
+        let edge = max(abs(at.x), abs(at.y));
+        if edge < 0.97 {
+            near = textureSampleLevel(weather_storm, smooth_edge, at * 0.5 + 0.5, max(log2(blur * 0.6 / STORM_TEXEL), 0.0));
+            outside = smoothstep(0.8, 0.97, edge);
+            stormy = 1.0 - outside;
             if outside <= 0.0 { return near; }
         }
     }
@@ -123,7 +142,8 @@ fn layer_of(w: vec4f) -> Layer {
     let base = CLOUD_BASE + 250.0 * w.a;
     let heaped = smoothstep(0.1, 0.65, w.g);
     let tower = smoothstep(0.62, 1.0, w.g);
-    return Layer(base, base + mix(550.0, 2500.0, heaped) + tower * 4600.0 + smoothstep(0.86, 1.0, w.g) * 3600.0);
+    // The great storm hangs in rags underneath.
+    return Layer(base + stormy * 900.0 * w.a, base + mix(550.0, 2500.0, heaped) + tower * 4600.0 + smoothstep(0.86, 1.0, w.g) * 3600.0);
 }
 
 // Cover at a height: flat below, rounding off towards the top. 0 means certainly empty.

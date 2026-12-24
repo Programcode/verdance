@@ -247,7 +247,9 @@ impl Post {
         };
         gpu.queue.write_buffer(&self.resolve_uniform, 0, bytemuck::bytes_of(&resolve));
         let snap = (cut || self.still > 0) as u32 as f32;
-        let meter = [step, snap, self.exposure_bias, self.sunlit];
+        // A dark sky should look dark.
+        let bias = self.exposure_bias - 1.4 * globals.frame.storm.here[0];
+        let meter = [step, snap, bias, self.sunlit];
         gpu.queue.write_buffer(&self.meter_uniform, 0, bytemuck::cast_slice(&meter));
         self.cut = false;
 

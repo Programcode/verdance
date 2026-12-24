@@ -125,7 +125,8 @@ fn moonlight(normal: vec3f) -> vec3f {
 // The same from thousands of kilometres up. Really it is far too dim to see beside the sunlit half,
 // but without it the night side is a hole among the stars.
 fn night_from_afar(up: vec3f, normal: vec3f) -> vec3f {
-    let far = smoothstep(9.0e5, 5.0e6, frame.eye_height);
+    // Low orbit over the great storm needs it too, or only its lightning would show.
+    let far = max(smoothstep(9.0e5, 5.0e6, frame.eye_height), frame.storm.w * smoothstep(1.5e5, 4.5e5, frame.eye_height));
     if far <= 0.0 { return vec3f(0.0); }
     let to_moon = normalize(frame.moon.xyz - frame.planet_center);
     let night = 1.0 - smoothstep(-0.12, 0.10, dot(up, frame.sun_dir));
@@ -203,8 +204,64 @@ fn moon_shade(pos: vec3f, n: vec3f, up: vec3f, bright: f32) -> vec3f {
     return planet + bounce * vec3f(1.25, 2.3, 3.5);
 }
 
+// Kilometres from the great storm's middle along the ground.
+fn storm_away(pos: vec3f) -> f32 {
+    let up = up_at(pos);
+    let away = pos - frame.storm.xyz;
+    return length(away - up * dot(away, up)) * 1e-3;
+}
+
+// How dark its clouds make a place, 0 to 1. Both shapes match storm.rs.
+fn storm_gloom(pos: vec3f) -> f32 {
+    if frame.storm.w <= 0.0 { return 0.0; }
+    let away = storm_away(pos);
+    return smoothstep(20.0, 36.0, away) * (1.0 - smoothstep(106.0, 146.0, away)) * (1.0 - smoothstep(2.2, 8.5, height_km(pos)));
+}
+
+fn storm_rain(pos: vec3f) -> f32 {
+    if frame.storm.w <= 0.0 { return 0.0; }
+    let away = storm_away(pos);
+    return smoothstep(23.0, 31.0, away) * (1.0 - smoothstep(95.0, 135.0, away)) * (1.0 - smoothstep(1.2, 3.2, height_km(pos)));
+}
+
+fn height_km(pos: vec3f) -> f32 {
+    let u = dot(pos, pos) - 2.0 * dot(pos, frame.planet_center);
+    return (frame.eye_height + u / (length(pos - frame.planet_center) + frame.planet_radius + frame.eye_height)) * 0.001;
+}
+
+const BOLT_COLOR: vec3f = vec3f(0.78, 0.86, 1.15);
+
+// Lightning on a surface: from above, through the clouds.
+fn bolt_light(pos: vec3f, normal: vec3f) -> vec3f {
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let bolt = frame.bolts[i];
+        if bolt.w <= 0.0 { continue; }
+        let to = bolt.xyz - pos;
+        let d2 = dot(to, to);
+        sum += bolt.w * (0.6 + 0.4 * dot(to, normal) / sqrt(d2 + 1.0)) / (1.0 + d2 / 1.0e8);
+    }
+    return BOLT_COLOR * sum * 1.3;
+}
+
 // Light from the whole sky on a surface facing `normal`, including light bounced off the ground.
 fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
+    let sky = steady_irradiance(pos, normal);
+    if frame.storm.w <= 0.0 || frame.storm_here.z <= 0.0 { return sky; }
+    return sky + frame.sun_illuminance * bolt_light(pos, normal) * (0.25 + 0.75 * storm_gloom(pos));
+}
+
+// The same without lightning, for what is averaged over several frames.
+fn steady_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
+    let sky = clear_irradiance(pos, normal);
+    let gloom = storm_gloom(pos);
+    if gloom <= 0.0 { return sky; }
+    // Under kilometres of cloud little is left of the sky's light, and none of its blue.
+    let grey = dot(sky, vec3f(0.25, 0.6, 0.15)) * vec3f(0.80, 1.0, 1.02);
+    return mix(sky, grey * 0.24 * (0.75 + 0.25 * dot(normal, up_at(pos))), gloom);
+}
+
+fn clear_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let up = up_at(pos);
     let at = air_place(pos);
     let space = smoothstep(AIR_KM, 3.0 * AIR_KM, at.x);
@@ -308,7 +365,7 @@ struct Air {
 
 fn air_from(main: vec4f, haze: vec4f, mu_sun: f32) -> Air {
     return Air(
-        (main.rgb + haze.rgb * haze_phase(mu_sun)) * frame.sun_illuminance,
+        (main.rgb + haze.rgb * haze_phase(mu_sun)) * frame.sun_illuminance * (1.0 - 0.85 * frame.storm_here.x),
         exp(-RAYLEIGH * main.a - vec3f(haze.a)),
     );
 }

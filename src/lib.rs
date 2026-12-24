@@ -34,6 +34,7 @@ pub mod ship;
 pub mod ship_trip;
 pub mod sky;
 pub mod smoke;
+pub mod storm;
 pub mod terrain;
 pub mod trip;
 pub mod view;

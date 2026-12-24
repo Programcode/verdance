@@ -109,7 +109,7 @@ fn wind_at(pos: vec3f) -> Wind {
     let b = sin(dot(p, vec3f(-41.0, 53.0, 37.0)) - frame.time * 0.83 + a * 1.3);
     let c = sin(dot(p, vec3f(131.0, 97.0, -113.0)) - frame.time * 1.9 + b);
     let across = cross(up, along);
-    return Wind(normalize(along + across * 0.35 * b), clamp(0.42 + 0.3 * a + 0.2 * b + 0.08 * c, 0.05, 1.0));
+    return Wind(normalize(along + across * 0.35 * b), clamp(0.42 + 0.3 * a + 0.2 * b + 0.08 * c, 0.05, 1.0) * (1.0 + frame.storm_here.w));
 }
 
 fn blow(local: vec3f, sway: f32, flutter: f32, phase: f32, normal: vec3f, s: Stand) -> vec3f {
