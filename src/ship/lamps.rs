@@ -139,14 +139,14 @@ fn inside(c: &Corner, sources: &[Source], solids: &[[Vec3A; 2]]) -> Light {
         1 => vec3(1.0, 0.98, 1.05),
         2 => vec3(1.5, 1.0, 0.60),
         design::CABIN_ROOM => vec3(0.5, 0.45, 0.4),
-        design::HELM_ROOM => vec3(1.7, 1.25, 0.9),
+        design::HELM_ROOM => vec3(1.55, 1.12, 0.80),
         _ => vec3(1.1, 1.12, 1.25),
     };
     sum += round * (0.25 + 0.75 * free as f32 / RAYS as f32);
     // The lift and the car go outside, and they are all glass. The helm nearly so.
     let sky = match c.room {
         design::CABIN_ROOM => 0.4,
-        design::HELM_ROOM => 0.2,
+        design::HELM_ROOM => 0.16,
         _ => 0.0,
     };
     Light { lamps: sum, sky, planet, sun }

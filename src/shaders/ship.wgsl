@@ -162,21 +162,21 @@ fn stains(n: vec3f, size: f32) -> f32 {
     return (w.z * stain(n.xy * size + 3.0) + w.x * stain(n.yz * size + 17.0) + w.y * stain(n.zx * size + 41.0)) / (w.x + w.y + w.z);
 }
 
-// The three worlds over the table at the helm. They turn, and the sun stands where it really does. `facing` is 1 in the
-// middle of the ball and 0 at its edge.
-fn little_world(skin: f32, own: vec3f, facing: f32) -> vec3f {
+// The three worlds over the table at the helm, with the sun where it really stands. `facing` is 1 in the middle of the ball
+// and 0 at its edge. The planet comes with a map in `paint`, and clouds go round it here.
+fn little_world(skin: f32, own: vec3f, facing: f32, paint: vec3f) -> vec3f {
     let a = frame.time * 0.05;
     let n = vec3f(own.x * cos(a) - own.z * sin(a), own.y, own.x * sin(a) + own.z * cos(a));
-    let day = 0.07 + 0.93 * smoothstep(-0.12, 0.5, dot(turned(own), frame.sun_dir));
+    let day = 0.07 + 0.93 * smoothstep(-0.12, 0.45, dot(turned(own), frame.sun_dir));
     let rim = pow(1.0 - saturate(facing), 3.0);
     let fine = stains(n, 11.0);
     if skin < 5.5 {
-        let land = smoothstep(0.50, 0.54, stains(n, 2.6) * 0.68 + stains(n, 6.5) * 0.24 + fine * 0.08);
-        let snow = smoothstep(0.80, 0.90, abs(n.y) + 0.12 * (fine - 0.5));
-        let ground = mix(vec3f(0.035, 0.17, 0.045), vec3f(0.20, 0.17, 0.07), smoothstep(0.45, 0.75, stains(n, 5.0)));
-        let cloud = smoothstep(0.52, 0.80, stains(n * vec3f(1.0, 2.2, 1.0), 4.2) * 0.65 + fine * 0.35);
-        let base = mix(mix(vec3f(0.01, 0.11, 0.21), ground, land), vec3f(0.6, 0.65, 0.7), max(snow, cloud * 0.85));
-        return (base * 3.4 + vec3f(0.10, 0.45, 0.95) * rim * 2.2) * day;
+        // Banks with ragged edges, stretched along the wind.
+        let m = n * vec3f(1.0, 1.9, 1.0);
+        let bank = stains(m, 3.1) * 0.55 + stains(m + 5.0, 8.0) * 0.28 + stains(m, 23.0) * 0.17;
+        let cloud = smoothstep(0.47, 0.66, bank);
+        let air = vec3f(0.035, 0.085, 0.20) * (0.35 + 1.6 * rim);
+        return (mix(paint, vec3f(0.62, 0.60, 0.57), cloud * 0.92) * 2.6 + air * 1.5) * day;
     }
     if skin < 6.5 {
         let lava = smoothstep(0.50, 0.62, stains(n, 2.8));
@@ -223,7 +223,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
         }
     }
     if skin > 4.5 {
-        shown = little_world(skin, own, dot(own, vec3f(dot(v, place_x()), dot(v, place_y()), dot(v, place_z()))));
+        shown = little_world(skin, own, dot(own, vec3f(dot(v, place_x()), dot(v, place_y()), dot(v, place_z()))), in.paint.rgb);
         color = vec3f(0.02);
         given = 0.0;
     } else if skin > 3.5 {

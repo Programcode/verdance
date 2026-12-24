@@ -177,7 +177,8 @@ impl Renderer {
             let lander = threads.spawn(|| timed("lander", || Lander::new(gpu, g, s)));
             let sun = Sun::new(&planet).at(0.0);
             let berth = Berth::new(&planet, sun);
-            let ship = threads.spawn(move || timed("ship", || Ship::new(gpu, g, s, berth, sun)));
+            let map = planet.clone();
+            let ship = threads.spawn(move || timed("ship", || Ship::new(gpu, g, s, map, berth, sun)));
             let props = threads.spawn(|| timed("props", || Props::new(gpu, g, s)));
             let forest = threads.spawn(|| timed("forest", || Forest::new(gpu, g, s, planet.clone())));
             let sky = threads.spawn(|| timed("sky", || Sky::new(gpu, g, t, s)));

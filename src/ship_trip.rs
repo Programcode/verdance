@@ -60,9 +60,9 @@ pub enum Stage {
 
 /// On the way with the ship: x and z.
 const TO_CAR: [[f64; 2]; 3] = [[45.3, -33.0], [45.3, -50.4], [48.9, -50.6]];
-const TO_TABLE: [[f64; 2]; 3] = [[13.6, -892.0], [9.0, -896.0], [1.9, -902.6]];
-const TO_WHEEL: [[f64; 2]; 3] = [[2.4, -906.5], [-0.4, -909.5], [-1.7, -914.0]];
-const TO_SIDE: [[f64; 2]; 2] = [[5.0, -911.5], [11.7, -906.6]];
+const TO_TABLE: [[f64; 2]; 3] = [[9.6, -892.0], [5.8, -897.0], [1.6, -902.1]];
+const TO_WHEEL: [[f64; 2]; 3] = [[2.1, -904.6], [1.2, -907.6], [-1.5, -911.0]];
+const TO_SIDE: [[f64; 2]; 2] = [[3.2, -909.4], [8.5, -906.6]];
 /// Where it goes.
 const BOUND: usize = EMBER;
 
@@ -856,7 +856,7 @@ mod tests {
                 aboard(p, bodies);
             }
         };
-        for (x, z) in [(9.0, -908.0), (10.0, -892.0), (18.5, -892.0)] {
+        for (x, z) in [(4.0, -908.5), (4.0, -898.0), (8.6, -892.0), (18.5, -892.0)] {
             walk(&mut p, x, z);
         }
         assert_eq!(p.hint(), Some(crate::flight::Hint::TakeLift));
@@ -869,6 +869,24 @@ mod tests {
             walk(&mut p, x, z);
         }
         assert!(berth.inside(p.own_eye().position).z > -12.0, "no way back to the bay");
+    }
+
+    /// From the door to the table all three worlds can be seen and chosen.
+    #[test]
+    fn no_globe_hides_another() {
+        for w in TO_TABLE.windows(2) {
+            for k in 0..=10 {
+                let at = DVec2::from(w[0]).lerp(DVec2::from(w[1]), k as f64 / 10.0);
+                let eye = dvec3(at.x, HELM_FLOOR as f64 + 1.65, at.y);
+                for (i, (a, ra)) in GLOBES.iter().enumerate() {
+                    for (b, rb) in &GLOBES[..i] {
+                        let (a, b) = (a.as_dvec3() - eye, b.as_dvec3() - eye);
+                        let gap = a.angle_between(b) - (*ra as f64 / a.length()).asin() - (*rb as f64 / b.length()).asin();
+                        assert!(gap > 0.0, "one before the other from {at:.1}");
+                    }
+                }
+            }
+        }
     }
 
     /// Somebody in a hurry at a real keyboard and mouse, with frames that take now 7 and now 100 ms: from the platform

@@ -303,23 +303,22 @@ impl Build {
         self.tapered(&points.iter().map(|p| (*p, radius)).collect::<Vec<_>>(), sides, paint);
     }
 
-    /// A smooth ball.
-    pub fn ball(&mut self, middle: Vec3, radius: f32, paint: Paint) {
-        const ROUND: u32 = 36;
-        const UP: u32 = 20;
+    /// A smooth ball, cut into `round` pieces about its middle and half as many up.
+    pub fn ball(&mut self, middle: Vec3, radius: f32, round: u32, paint: Paint) {
+        let up_to = round / 2;
         let first = self.corners.len() as u32;
-        for j in 0..=UP {
-            let (up, flat) = (j as f32 / UP as f32 * std::f32::consts::PI).sin_cos();
-            for i in 0..=ROUND {
-                let (s, c) = (i as f32 / ROUND as f32 * std::f32::consts::TAU).sin_cos();
+        for j in 0..=up_to {
+            let (up, flat) = (j as f32 / up_to as f32 * std::f32::consts::PI).sin_cos();
+            for i in 0..=round {
+                let (s, c) = (i as f32 / round as f32 * std::f32::consts::TAU).sin_cos();
                 let out = vec3(c * up, -flat, s * up);
                 self.corner(middle + out * radius, out, paint);
             }
         }
-        for j in 0..UP {
-            for i in 0..ROUND {
-                let a = first + j * (ROUND + 1) + i;
-                let b = a + ROUND + 1;
+        for j in 0..up_to {
+            for i in 0..round {
+                let a = first + j * (round + 1) + i;
+                let b = a + round + 1;
                 self.triangles.push(([a, b, b + 1], self.size));
                 self.triangles.push(([a, b + 1, a + 1], self.size));
             }

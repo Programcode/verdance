@@ -2,11 +2,14 @@
 //!
 //! Places inside are in metres on the ship's own axes, see `build`. Its origin is on the deck of the landing bay.
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 use std::sync::mpsc::{Receiver, channel};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DAffine3, DMat3, DQuat, DVec3, Mat3, Vec3, dvec3, vec3};
+
+use rayon::prelude::*;
 
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
 use crate::planet::{PLANET_RADIUS, Planet};
@@ -22,7 +25,7 @@ pub mod lift;
 mod moving;
 pub mod voyage;
 
-use build::{Build, Size};
+use build::{Build, Size, Skin};
 use lamps::Light;
 use voyage::Carry;
 use moving::Mover;
@@ -236,17 +239,18 @@ const FROST: u32 = 5 * 22;
 const JETS: u32 = 9 * 22;
 
 impl Ship {
-    pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, berth: Berth, sun: DVec3) -> Self {
+    pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>, berth: Berth, sun: DVec3) -> Self {
         // Nobody sees the ship in the first minute, so the start does not wait for it.
         let (send, making) = channel();
         let sun = (berth.rotation.inverse() * sun).as_vec3();
-        let planet = (berth.rotation.inverse() * -berth.position.normalize()).as_vec3();
+        let down = (berth.rotation.inverse() * -berth.position.normalize()).as_vec3();
         std::thread::spawn(move || {
             let build = &*BUILT;
             // Two threads of its own leave the rest to the ground and the plants of the first view.
             let threads = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("no threads for the ship's lamps");
-            let light = threads.install(|| lamps::bake(build, sun, planet));
-            send.send(pack(build, &light)).ok();
+            let light = threads.install(|| lamps::bake(build, sun, down));
+            let map = threads.install(|| little_map(build, &planet, &berth));
+            send.send(pack(build, &light, &map)).ok();
         });
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -612,8 +616,29 @@ fn range(size: Size) -> f64 {
     }
 }
 
-/// Sort triangles into parts of the same size that lie together.
-fn pack(build: &Build, light: &[Light]) -> Packed {
+/// The planet's own coasts and mountains, for the globe over the table at the helm: the corners that need a colour, and
+/// the colour. The place under the first berth is on top, where the bead floats that stands for the ship.
+fn little_map(build: &Build, planet: &Planet, berth: &Berth) -> HashMap<usize, [f32; 3]> {
+    let turn = DQuat::from_rotation_arc(DVec3::Y, berth.position.normalize());
+    let globe = build.corners.par_iter().enumerate().filter(|(_, c)| c.paint.skin == Skin::Planet);
+    globe
+        .map(|(i, c)| {
+            let s = planet.surface(turn * c.normal.as_dvec3().normalize(), 40_000.0);
+            let deep = (s.water - s.height) as f32;
+            let color = if deep > 0.0 {
+                vec3(0.030, 0.13, 0.16).lerp(vec3(0.010, 0.036, 0.085), (deep / 900.0).clamp(0.0, 1.0).sqrt())
+            } else {
+                let dry = vec3(0.19, 0.135, 0.075).lerp(vec3(0.085, 0.10, 0.045), s.moisture.clamp(0.0, 1.0));
+                let ground = dry.lerp(vec3(0.022, 0.060, 0.026), s.forest.clamp(0.0, 1.0));
+                ground.lerp(vec3(0.13, 0.115, 0.10), s.rock.clamp(0.0, 1.0) * 0.7).lerp(vec3(0.60, 0.62, 0.65), s.snow.max(s.cold * 0.8).clamp(0.0, 1.0))
+            };
+            (i, color.to_array())
+        })
+        .collect()
+}
+
+/// Sort triangles into parts of the same size that lie together. `map` has colours of its own for some corners.
+fn pack(build: &Build, light: &[Light], map: &HashMap<usize, [f32; 3]>) -> Packed {
     let cell = |size| if size == Size::Inside { 24.0 } else { 160.0 };
     let mut keyed: Vec<((Size, Mover), [i32; 3], [u32; 3])> = (build.triangles.iter())
         .map(|(t, size)| {
@@ -638,13 +663,14 @@ fn pack(build: &Build, light: &[Light]) -> Packed {
     }
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let half = |v: f32| ((v / lamps::BRIGHTEST).clamp(0.0, 1.0).sqrt() * 65_535.0) as u16;
-    let vertices = (build.corners.iter().zip(light))
-        .map(|(c, light)| {
+    let vertices = (build.corners.iter().zip(light).enumerate())
+        .map(|(i, (c, light))| {
+            let color = map.get(&i).unwrap_or(&c.paint.color);
             let n = (c.normal * 127.0).round();
             Vertex {
                 pos: c.pos.to_array(),
                 normal: [n.x as i8, n.y as i8, n.z as i8, 0],
-                paint: [c.paint.color[0].sqrt(), c.paint.color[1].sqrt(), c.paint.color[2].sqrt(), c.paint.rough].map(byte),
+                paint: [color[0].sqrt(), color[1].sqrt(), color[2].sqrt(), c.paint.rough].map(byte),
                 finish: [byte(c.paint.metal), (c.paint.glow * 8.0).min(255.0) as u8, c.paint.skin as u8, c.mover as u8 | (c.paint.beat as u8) << 4],
                 light: light.lamps.extend(light.sky * lamps::BRIGHTEST).to_array().map(half),
                 day: [light.planet, light.sun].map(half),
