@@ -48,6 +48,8 @@ const SNOW: i32 = 5;
 const SAND: i32 = 6;
 const CANOPY: i32 = 7;
 const ROOTS: i32 = 8;
+// 9 floats on water.
+const MOON_DUST: i32 = 10;
 
 // How much closer things stand out: metres from lowest to highest point of each material.
 fn thickness(material: i32) -> f32 {
@@ -59,6 +61,7 @@ fn thickness(material: i32) -> f32 {
         case 5: { return 0.10; }
         case 6: { return 0.02; }
         case 8: { return 0.20; }
+        case 10: { return 0.09; }
         default: { return 0.0; }
     }
 }

@@ -8,6 +8,7 @@
 
 mod build;
 mod ground;
+pub mod rocks;
 mod tree;
 
 use std::collections::HashMap;
@@ -157,6 +158,7 @@ pub struct Terrain {
     pipeline: wgpu::RenderPipeline,
     /// For ground without air: grey dust, no sky light.
     dust_pipeline: wgpu::RenderPipeline,
+    pub rocks: rocks::Rocks,
     shadow_pipeline: wgpu::RenderPipeline,
     ground: wgpu::BindGroup,
     /// Close-up materials, which also supply what floats on water.
@@ -276,7 +278,7 @@ impl Terrain {
         });
         let common = include_str!("shaders/ground.wgsl");
         let module = gpu.shader_parts("terrain", &[shadow::WGSL, TILE_SHADER, common, include_str!("shaders/terrain.wgsl")]);
-        let dust = gpu.shader_parts("moon ground", &[shadow::WGSL, TILE_SHADER, common, include_str!("shaders/moon_ground.wgsl")]);
+        let dust = gpu.shader_parts("moon ground", &[shadow::WGSL, TILE_SHADER, common, include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
         let greater = wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
@@ -291,9 +293,10 @@ impl Terrain {
             "terrain shadow",
             &[shadow::CASTER_WGSL, TILE_SHADER, include_str!("shaders/terrain_shadow.wgsl")],
         );
-        let groups = [Some(&globals.layout), Some(&shadow.caster_layout)];
+        let caster_groups = [Some(&globals.layout), Some(&shadow.caster_layout)];
+        let rocks = rocks::Rocks::new(gpu, &groups, &caster_groups);
         let shadow_pipeline =
-            self::pipeline(gpu, "terrain shadow", &casting, &groups, None, shadow::caster_depth());
+            self::pipeline(gpu, "terrain shadow", &casting, &caster_groups, None, shadow::caster_depth());
 
         let buffer = |label, size: usize, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -311,6 +314,7 @@ impl Terrain {
         let mut terrain = Self {
             pipeline,
             dust_pipeline,
+            rocks,
             shadow_pipeline,
             ground,
             materials: textures.color,
@@ -410,6 +414,8 @@ impl Terrain {
 
         let instances: Vec<Instance> = self.drawn.iter().map(|d| self.instance(d.id)).collect();
         gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
+        let nearest = self.globes.iter().min_by(|a, b| a.body.altitude(self.eye).total_cmp(&b.body.altitude(self.eye)));
+        self.rocks.update(gpu, &*nearest.expect("there is always a planet").body, self.eye);
         self.stats.tiles_loaded = self.tiles.len();
         self.stats.tiles_drawn = self.drawn.len();
         self.stats.finest_level = self.drawn.iter().map(|d| d.id.level).max().unwrap_or(0);
@@ -781,12 +787,14 @@ impl Terrain {
         pass.set_bind_group(2, &self.ground, &[]);
         let (draws, triangles) = self.draw_tiles(pass, &globals.frame.view_proj, true);
         (self.stats.draws, self.stats.triangles) = (draws, triangles);
+        self.rocks.draw(pass);
     }
 
     /// Groups 0 and 1 are already bound by `Shadow::begin`.
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
         pass.set_pipeline(&self.shadow_pipeline);
         self.draw_tiles(pass, &cascade.view_proj, false);
+        self.rocks.draw_shadow(pass);
     }
 
     fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4, shaded: bool) -> (u32, u32) {

@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3, vec3};
 use rayon::prelude::*;
 
 const N: usize = 512;
-const LAYERS: u32 = 10;
+const LAYERS: u32 = 11;
 
 /// One material before it becomes textures. Heights are metres.
 struct Patch {
@@ -22,7 +22,7 @@ pub struct GroundTextures {
 }
 
 pub fn create(gpu: &Gpu) -> GroundTextures {
-    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat];
+    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust];
     let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
     let array = |label, format| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -137,6 +137,11 @@ fn hash(x: i32, y: i32, seed: u32) -> u32 {
     n = (n ^ (n >> 15)).wrapping_mul(0x2C1B_3C6D);
     n = (n ^ (n >> 12)).wrapping_mul(0x297A_2D39);
     n ^ (n >> 15)
+}
+
+/// An even random number 0..1 for a place.
+pub(super) fn chance(x: i32, y: i32, seed: u32) -> f32 {
+    unit(hash(x, y, seed))
 }
 
 fn unit(n: u32) -> f32 {
@@ -506,7 +511,58 @@ fn afloat() -> Patch {
     p
 }
 
+/// Moon dust: fine as flour, pocked by impacts of every size, with crumbs and a few sharp stones. 3 m across.
+/// Its colour is how much lighter or darker than the ground it lies on, 0.5 for the same.
+fn dust() -> Patch {
+    let mut p = Patch::new(3.0, |p| {
+        let swell = fbm(p, 3, 4, 111);
+        let clumps = fbm(p, 24, 4, 112);
+        let grain = fbm(p, 90, 2, 113);
+        (swell * 0.05 + clumps * 0.010 + grain * 0.0012, Vec3::splat(0.5 + 0.12 * swell + 0.20 * clumps + 0.05 * grain), 0.95)
+    });
+    // Oldest first, so young pits cut into old ones and stay sharp.
+    let count = 900;
+    for (n, (at, r, _)) in p.scatter(count, 114).enumerate() {
+        let radius = 0.008 * (0.03 + r[0]).powf(-0.75).min(26.0);
+        let young = n as f32 / count as f32;
+        p.pit(at, radius, 0.08 + 0.18 * young * young, 0.10 * young * r[1]);
+    }
+    for (pass, count) in [(1, 900), (0, 60)] {
+        for (at, r, id) in p.scatter(count, 115 + pass) {
+            let size = [0.030, 0.007][pass as usize] * (0.35 + 0.9 * r[0] * r[0]);
+            let tone = Vec3::splat(0.42 + 0.22 * r[1]);
+            p.stamp(at, Vec2::new(size, size * (0.6 + 0.4 * r[2])), r[3] * 6.3, |q| {
+                // Broken, so flat faces meet at edges.
+                let d = (0..5).map(|k| q.dot(Vec2::from_angle(k as f32 * 1.26 + unit(hash(k, 3, id)) * 0.9)) * 1.15).fold(0.0, f32::max);
+                let top = 0.55 + 0.35 * q.dot(Vec2::from_angle(r[4] * 6.3));
+                (d < 1.0).then(|| (size * top.min((1.0 - d) * 2.2) - size * 0.1, tone, 0.85))
+            });
+        }
+    }
+    p
+}
+
 impl Patch {
+    /// A small impact: a bowl, a raised rim and fresh dust around it. `depth` is over radius.
+    fn pit(&mut self, at: Vec2, radius: f32, depth: f32, bright: f32) {
+        let px = N as f32 / self.period;
+        let reach = (radius * 1.8 * px).ceil() as i32;
+        let (cx, cy) = ((at.x * px) as i32, (at.y * px) as i32);
+        for y in -reach..=reach {
+            for x in -reach..=reach {
+                let d = Vec2::new(x as f32, y as f32).length() / px / radius;
+                if d > 1.8 {
+                    continue;
+                }
+                let rim = 0.28 * (-((d - 1.0) / 0.35).powi(2)).exp();
+                let bowl = if d < 1.0 { (d * d - 1.0) * (1.0 - 0.28) } else { 0.0 };
+                let k = (cy + y).rem_euclid(N as i32) as usize * N + (cx + x).rem_euclid(N as i32) as usize;
+                self.height[k] += (bowl + rim) * depth * radius;
+                self.color[k] += Vec3::splat(bright * (1.0 - smooth(0.6, 1.8, d)));
+            }
+        }
+    }
+
     /// One short length of root: a ridged half-cylinder at an absolute height.
     fn lay_root(&mut self, at: Vec2, heading: f32, thick: f32, rise: f32, seed: u32) {
         let px = N as f32 / self.period;
@@ -552,6 +608,7 @@ pub fn save_previews(folder: &std::path::Path) {
         ("canopy", canopy),
         ("roots", roots),
         ("afloat", afloat),
+        ("dust", dust),
     ];
     makers.par_iter().for_each(|(name, make)| {
         let (color, shape) = &mips(make())[0];

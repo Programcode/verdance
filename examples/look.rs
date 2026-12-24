@@ -3,7 +3,7 @@
 //!
 //! Metres ahead (towards the summit) and right of the landing, and above the ground there. Degrees
 //! right of the summit, and up. BARE=1 leaves the plants out, which is much quicker. MOON=1 stands on the
-//! moon instead, where ahead is towards the planet.
+//! moon instead, where ahead is towards the planet. ROCK=1 then walks up to the nearest large boulder.
 
 use std::sync::Arc;
 
@@ -46,6 +46,16 @@ fn main() {
         let level = forward * yaw.cos() + forward.cross(dir) * yaw.sin();
         let look = level * pitch.cos() + dir * pitch.sin();
         let view = View { eye, rotation: View::look_at(eye, eye + look * 100.0, dir), fov_y: 0.95, sun_dir, time };
+        let mut view = view;
+        if std::env::var_os("ROCK").is_some() {
+            settle(&gpu, &mut renderer, &view);
+            let rock = renderer.terrain.rocks.nearest(view.eye, 1.4).expect("a boulder nearby");
+            // Four steps away, with the sun from the side.
+            let side = tangent(body.up(rock) + sun_dir.as_dvec3(), body.up(rock)).cross(body.up(rock));
+            let dir = body.up(rock + side * 5.0);
+            view.eye = body.center() + dir * (body.radius() + body.height(dir, 0.0) + n[2]);
+            view.rotation = View::look_at(view.eye, rock, dir);
+        }
         let start = std::time::Instant::now();
         settle(&gpu, &mut renderer, &view);
         let t = &renderer.terrain.stats;

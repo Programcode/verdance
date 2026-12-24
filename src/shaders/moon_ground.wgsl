@@ -1,9 +1,5 @@
 // Ground without air: grey dust, dark lava, bright young craters and bare rock.
-// Colours and light follow `moon_in_sky` in moon.wgsl, so the moon you reach is the one you saw.
-
-fn body_up(p: vec3f) -> vec3f { return normalize(p - frame.moon.xyz); }
-
-fn brightness(c: vec3f) -> f32 { return dot(c, vec3f(0.3, 0.6, 0.1)); }
+// Colours follow `moon_in_sky` in moon.wgsl, so the moon you reach is the one you saw.
 
 @fragment
 fn fs(in: Out) -> @location(0) vec4f {
@@ -27,10 +23,14 @@ fn fs(in: Out) -> @location(0) vec4f {
 
     var albedo = moon_albedo(cover.z, cover.w, cover.y);
 
-    // Dust and stones give the grain, the colour above the shade.
-    let near = 1.0 - smoothstep(30.0, 160.0, dist);
-    var g = matter(s, SAND, 2.0);
-    var grain = mix(1.0, 0.82 + 0.36 * g.height, near);
+    // Pitted dust and stones, laid down at two sizes so neither is seen to repeat. The layer's colour is twice
+    // how bright it is beside the ground around it.
+    let near = 1.0 - smoothstep(40.0, 220.0, dist);
+    var g = matter(s, MOON_DUST, 3.0);
+    let turned = Spot(s.p.yxz, s.dx.yxz, s.dy.yxz, s.n.yxz, s.eye.yxz, s.sun.yxz, 0.0);
+    let wide = matter(turned, MOON_DUST, 19.0);
+    g.n = normalize(g.n + (wide.n.yxz - s.n) * 0.8);
+    var grain = mix(1.0, 4.0 * brightness(g.color) * brightness(wide.color), near);
     let bare = saturate(cover.x + smoothstep(0.20, 0.34, 1.0 - s.n.z)) * (1.0 - 0.6 * cover.y);
     if bare > 0.01 {
         // Rock keeps structure at every distance by fading between ever larger copies of itself.
@@ -49,13 +49,6 @@ fn fs(in: Out) -> @location(0) vec4f {
     albedo *= mix(grain, 1.0, far);
 
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
-    // Close by the ground itself decides where the sun reaches, from space the round of the moon.
-    let broad = normalize(mix(lie.ground, up, far));
-    let open = mix(saturate(g.open * (1.0 - 0.4 * max(hollow, 0.0))), 1.0, far);
-    let direct = moon_sunlight(n, broad, v) * shadow_at(in.pos, lie.ground) * mix(g.sunny, 1.0, far);
-    // No sky to light the shade. Only the planet's day side, and what sunlit ground around throws back.
-    let around = moon_shade(in.pos, n, up, brightness(albedo)) * open;
-
-    let total = albedo * frame.sun_illuminance / 3.14159 * (direct + around);
-    return vec4f(total, brightness(around) / max(brightness(direct + around), 1e-6));
+    let open = saturate(g.open * (1.0 - 0.4 * max(hollow, 0.0)));
+    return moon_light(in.pos, v, lie.ground, n, albedo, open, g.sunny, far);
 }
