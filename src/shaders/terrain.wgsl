@@ -65,18 +65,21 @@ fn slabs(face: vec2f, grain: f32, grown: f32) -> Slabs {
     var sizes = array(vec3f(61.0, 230.0, 1.0), vec3f(18.0, 71.0, 0.8), vec3f(5.3, 17.0, 0.6), vec3f(1.6, 4.1, 0.45));
     for (var i = 0; i < 4; i++) {
         let size = sizes[i].xy;
-        let seen = 1.0 - smoothstep(size.x * 0.10, size.x * 0.35, grain);
-        if seen <= 0.0 {
+        let seen = 1.0 - smoothstep(size.x * 0.08, size.x * 0.24, grain);
+        if seen <= 0.15 {
             break;
         }
         let much = seen * select(1.0, grown, i < 2);
         let o = f32(i) * 431.0;
         // Long cracks that wander, each at its own distance from the next.
-        let u = q.x / size.x + (wide_noise(vec2f(q.x, q.y * 0.2) + o, size.x * 2.3) - 0.5) * 1.5 + (wide_noise(vec2f(q.x, q.y * 0.4) + o * 2.0, size.x * 8.0) - 0.5) * 5.0;
+        let bend = wide_noise(vec2f(q.x, q.y * 0.2) + o, size.x * 2.3) - 0.5;
+        let u = q.x / size.x + bend * 1.5 + (wide_noise(vec2f(q.x, q.y * 0.4) + o * 2.0, size.x * 8.0) - 0.5) * 5.0;
         // Ledges lean with the beds and stop at the cracks.
         let column = floor(u);
-        let v = q.y / size.y + (0.12 + 0.3 * hash12(vec2f(column, 61.0 + o))) * q.x / size.x + 7.0 * hash12(vec2f(column, 17.0 + o)) + (wide_noise(q + o * 3.0, size.y * 1.6) - 0.5) * 1.6;
-        let open = vec2f(wide_noise(vec2f(q.x, q.y * 0.35) + o * 5.0, size.x * 3.1), wide_noise(q + o * 7.0, size.y * 0.8));
+        let v = q.y / size.y + (0.12 + 0.3 * hash12(vec2f(column, 61.0 + o))) * q.x / size.x + 7.0 * hash12(vec2f(column, 17.0 + o)) + bend * 1.4;
+        // Where the cracks are open the ledges are whole, and the other way round.
+        let gap = wide_noise(vec2f(q.x, q.y * 0.35) + o * 5.0, size.x * 3.1);
+        let open = vec2f(gap, 1.0 - gap);
         let edge = vec2f(min(fract(u), 1.0 - fract(u)) * size.x, min(fract(v), 1.0 - fract(v)) * size.y);
         let wide = vec2f(size.x * 0.014 + grain * 0.6);
         let line = (1.0 - smoothstep(wide * 0.4, wide * 1.6, edge)) * smoothstep(vec2f(0.45, 0.45), vec2f(0.66, 0.62), open) * vec2f(1.0, 0.7);

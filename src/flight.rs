@@ -1532,6 +1532,42 @@ mod tests {
         }
     }
 
+    /// Nor through the stones in the high snow, though the drift in the lee of one may lead up it.
+    #[test]
+    fn stones_in_the_snow_are_solid() {
+        let planet = test_planet();
+        let g = Ground::of(planet);
+        let (pass, ahead) = planet.pass();
+        let aside = ahead.cross(pass);
+        let at = |a: f64, b: f64| (pass * PLANET_RADIUS + ahead * a + aside * b).normalize();
+        let tall = |d: DVec3| planet.height(d, 0.0) - planet.height(d, 4.0);
+        let mut found: Vec<DVec3> = Vec::new();
+        for i in 0..200 * 200 {
+            let d = at((i % 200) as f64 - 100.0, (i / 200) as f64 - 100.0);
+            if tall(d) > 1.2 && found.iter().all(|f| g.arc(*f, d) > 8.0) {
+                found.push(d);
+            }
+        }
+        assert!(found.len() > 2, "only {} stones by the pass", found.len());
+        let world = World::of(test_bodies());
+        let (mut stopped, mut over) = (0, 0);
+        for stone in &found {
+            for k in 0..8 {
+                let way = DQuat::from_axis_angle(*stone, k as f64 * std::f64::consts::FRAC_PI_4) * tangent(ahead, *stone);
+                let start = walk_over(*stone, -way, 5.0);
+                let mut p = Player::on_foot(planet, start, way);
+                for _ in 0..150 {
+                    p.look = tangent(way, p.up());
+                    p.step(&world, &Controls { travel: dvec2(0.0, 1.0), ..Default::default() }, DT);
+                    assert!(p.clearance(&g) > 1.0, "inside a stone");
+                }
+                if g.arc(start, p.up()) < 5.0 { stopped += 1 } else { over += 1 }
+            }
+        }
+        println!("{} stones: stopped {stopped} times, went over or round {over} times", found.len());
+        assert!(stopped > over, "stones hardly stop anyone: {stopped} of {}", stopped + over);
+    }
+
     #[test]
     fn thrown_along_an_arc() {
         let level = |_: usize, _: DVec3| Some(10.0);
