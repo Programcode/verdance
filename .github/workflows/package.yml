@@ -17,6 +17,9 @@ on:
       base:
         description: Also time this commit on the same machine, for a fair before and after
         default: ''
+      minutes:
+        description: Also walk for this many minutes at each quality, for heat and the resolution drop
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -130,6 +133,12 @@ jobs:
           ./new bench --cold walking
       - name: Now
         run: /usr/bin/time -l ./new bench --out numbers/now.json --pictures numbers/now $ARGUMENTS
+      - name: Minutes on end
+        if: inputs.minutes != ''
+        env: { MINUTES: '${{ inputs.minutes }}' }
+        run: |
+          ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-laptop.json
+          VERDANCE_QUALITY=high ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-high.json
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: numbers, path: numbers }

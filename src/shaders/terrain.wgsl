@@ -17,6 +17,10 @@ struct Layer {
     tint: vec3f,
 };
 
+fn pick_amount(i: i32, low: vec4f, middle: vec4f, high: vec4f) -> f32 {
+    return select(select(high, middle, i < 8), low, i < 4)[i & 3];
+}
+
 // How far beds of rock stand out at a height, metres, and how hard they are, 0..1.
 fn strata(bed: f32, grain: f32) -> vec2f {
     var out = vec2f(0.0);
@@ -168,25 +172,15 @@ fn fs(in: Out) -> @location(0) vec4f {
         * (0.75 + 0.5 * pow(saturate(dot(v, frame.sun_dir) * 0.5 + 0.5), 3.0))
         // From high up only the sunlit tops are left to see.
         * mix(1.0, 1.6, smoothstep(12000.0, 45000.0, dist));
-    var layers = array<Layer, 12>(
-        Layer(SOIL, 2.0, 1.0, false, plain),
-        Layer(LITTER, 2.0, litter, false, plain),
-        Layer(ROOTS, 8.0, tangle, false, plain),
-        Layer(MOSS, 2.0, green, false, mossy),
-        Layer(STONES, 2.0, pebbles, false, plain),
-        Layer(SAND, 2.0, cover.z, false, plain),
-        Layer(ROCK, block, bare, false, plain),
-        Layer(ROCK, min(block * 4.0, 4096.0), bare * grown, true, plain),
-        Layer(MOSS, 2.0, ledge, false, mossy),
-        Layer(CANOPY, 128.0, crown, false, leafy),
-        Layer(CANOPY, 256.0, crown * 0.5, true, leafy),
-        Layer(SNOW, 4.0, snow, false, plain),
-    );
+    // From the ground up. Kept in vectors: an array indexed in a loop lives in slow memory.
+    let low_amounts = vec4f(1.0, litter, tangle, green);
+    let middle_amounts = vec4f(pebbles, cover.z, bare, bare * grown);
+    let high_amounts = vec4f(ledge, crown, crown * 0.5, snow);
     // From the top down, find the first layer that still shows.
     var first = 11;
     var seen = 1.0;
     for (; first > 0; first--) {
-        seen *= 1.0 - layers[first].amount;
+        seen *= 1.0 - pick_amount(first, low_amounts, middle_amounts, high_amounts);
         if seen < 0.01 {
             break;
         }
@@ -194,9 +188,23 @@ fn fs(in: Out) -> @location(0) vec4f {
     let dry = saturate(1.0 - moisture * 1.9 + uneven * 0.5);
     var g: Matter;
     for (var i = first; i < 12; i++) {
-        let layer = layers[i];
-        if layer.amount <= 0.004 && i > first {
+        let amount = pick_amount(i, low_amounts, middle_amounts, high_amounts);
+        if amount <= 0.004 && i > first {
             continue;
+        }
+        var layer = Layer(SOIL, 2.0, amount, false, plain);
+        switch i {
+            case 1: { layer.material = LITTER; }
+            case 2: { layer.material = ROOTS; layer.period = 8.0; }
+            case 3, 8: { layer.material = MOSS; layer.tint = mossy; }
+            case 4: { layer.material = STONES; }
+            case 5: { layer.material = SAND; }
+            case 6: { layer.material = ROCK; layer.period = block; }
+            case 7: { layer.material = ROCK; layer.period = min(block * 4.0, 4096.0); layer.turned = true; }
+            case 9: { layer.material = CANOPY; layer.period = 128.0; layer.tint = leafy; }
+            case 10: { layer.material = CANOPY; layer.period = 256.0; layer.turned = true; layer.tint = leafy; }
+            case 11: { layer.material = SNOW; layer.period = 4.0; }
+            default: {}
         }
         var at = s;
         if layer.turned {
