@@ -2,6 +2,7 @@
 
 use crate::gpu::Gpu;
 use glam::{Vec2, Vec3, vec3};
+use crate::planet::cache;
 use rayon::prelude::*;
 
 const N: usize = 512;
@@ -22,8 +23,8 @@ pub struct GroundTextures {
 }
 
 pub fn create(gpu: &Gpu) -> GroundTextures {
-    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust, crust, rubble];
-    let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
+    let painted = painted();
+    let mut painted = &painted[..];
     let array = |label, format| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
@@ -39,18 +40,20 @@ pub fn create(gpu: &Gpu) -> GroundTextures {
     };
     let color = array("ground colour", wgpu::TextureFormat::Rgba8UnormSrgb);
     let shape = array("ground shape", wgpu::TextureFormat::Rgba8Unorm);
-    for (layer, levels) in layers.iter().enumerate() {
-        for (level, pair) in levels.iter().enumerate() {
-            let side = (N >> level) as u32;
-            for (texture, data) in [(&color, &pair.0), (&shape, &pair.1)] {
+    for layer in 0..LAYERS {
+        for level in 0..=N.ilog2() {
+            let side = N as u32 >> level;
+            for texture in [&color, &shape] {
+                let (data, rest) = painted.split_at((side * side * 4) as usize);
+                painted = rest;
                 gpu.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture,
-                        mip_level: level as u32,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                        mip_level: level,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    bytemuck::cast_slice(data),
+                    data,
                     wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: None },
                     wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
                 );
@@ -64,6 +67,21 @@ pub fn create(gpu: &Gpu) -> GroundTextures {
         })
     };
     GroundTextures { color: view(color), shape: view(shape) }
+}
+
+/// All of it, in the order it goes to the graphics card. Painting keeps every core busy for a second or two, so it is
+/// kept for the next start.
+fn painted() -> Vec<u8> {
+    let name = cache::name("ground", 1, &[include_str!("ground.rs"), include_str!("../planet/noise.rs")]);
+    let long = LAYERS as usize * 2 * 4 * (0..=N.ilog2()).map(|level| (N >> level).pow(2)).sum::<usize>();
+    if let Some((bytes, _)) = cache::find(&name, |bytes| (bytes.len() == long).then(|| bytes.to_vec())) {
+        return bytes;
+    }
+    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust, crust, rubble];
+    let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
+    let bytes = layers.iter().flatten().flat_map(|(color, shape)| [color, shape]).flat_map(|level| bytemuck::cast_slice(level)).copied().collect::<Vec<u8>>();
+    cache::replace("ground", &name, &bytes);
+    bytes
 }
 
 type Level = (Vec<[u8; 4]>, Vec<[u8; 4]>);

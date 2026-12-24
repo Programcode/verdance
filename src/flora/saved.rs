@@ -32,15 +32,7 @@ impl Flora {
 
     /// Save these for the next run, in place of older ones.
     pub fn save(mut self, seed: u32) {
-        let Some(folder) = cache::folder() else { return };
-        for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            if old.file_name().to_string_lossy().starts_with("plants-") {
-                let _ = std::fs::remove_file(old.path());
-            }
-        }
-        if let Err(e) = cache::write(&folder.join(cache::name("plants", seed, CODE)), &pack(&mut self)) {
-            eprintln!("could not keep the plants: {e}");
-        }
+        cache::replace("plants", &cache::name("plants", seed, CODE), &pack(&mut self));
     }
 }
 

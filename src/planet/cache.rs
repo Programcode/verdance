@@ -66,6 +66,19 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// Keeps a file for the next run, in place of older ones of its kind.
+pub fn replace(what: &str, name: &str, bytes: &[u8]) {
+    let Some(folder) = folder() else { return };
+    for old in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        if old.file_name().to_string_lossy().starts_with(&format!("{what}-")) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    if let Err(e) = write(&folder.join(name), bytes) {
+        eprintln!("could not keep the {what}: {e}");
+    }
+}
+
 /// Reads the grids the game came with or kept earlier, or makes and keeps them.
 pub fn keep(seed: u32, layers: &[Layer], make: impl FnOnce() -> Vec<f32>) -> Vec<f32> {
     let name = name("planet", seed, CODE) + ".grids";
