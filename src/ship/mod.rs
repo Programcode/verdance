@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, channel};
 use bytemuck::{Pod, Zeroable};
 use glam::{DAffine3, DMat3, DQuat, DVec3, Mat3, Vec3, dvec3};
 
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later, OVER_BACKGROUND, texture_entry};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets, color_pass};
 use crate::shadow::{self, Cascade, Glow, Shadow};
@@ -122,10 +122,8 @@ pub struct Ship {
     made: Option<[wgpu::Buffer; 2]>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    pipeline: wgpu::RenderPipeline,
-    caster: wgpu::RenderPipeline,
-    spark: wgpu::RenderPipeline,
-    frost: wgpu::RenderPipeline,
+    /// The hull, its shadow, the light it is from afar, and frost.
+    pipelines: Later<[wgpu::RenderPipeline; 4]>,
     frost_layout: wgpu::BindGroupLayout,
     /// How far the lift is on its way up, in seconds. See `lift`.
     pub lift: f64,
@@ -177,106 +175,112 @@ impl Ship {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
-        let pipeline = |label, group, module: &wgpu::ShaderModule, attributes: &[wgpu::VertexAttribute], depth, fragment| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(&globals.layout), Some(group), Some(&layout)],
-                ..Default::default()
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes,
-                    })],
-                },
-                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-                depth_stencil: Some(depth),
-                multisample: Default::default(),
-                fragment,
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let lit = gpu.shader_parts("ship", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("../shaders/ship.wgsl")]);
-        let cold = gpu.shader_parts("ship frost", &[include_str!("../shaders/ship_frost.wgsl")]);
-        let flat = gpu.shader_parts("ship shadow", &[shadow::CASTER_WGSL, include_str!("../shaders/ship_shadow.wgsl")]);
-        let nearest = wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        };
-        let all = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4, 3 => Uint8x4, 4 => Unorm16x4];
-        let target = wgpu::FragmentState {
-            module: &lit,
-            entry_point: Some("fs"),
-            compilation_options: Default::default(),
-            targets: &[Some(HDR_FORMAT.into())],
-        };
-        let spark_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ship spark"),
-            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
-            ..Default::default()
-        });
-        let spark = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ship spark"),
-            layout: Some(&spark_layout),
-            vertex: wgpu::VertexState { module: &lit, entry_point: Some("spark_vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: Some(nearest.clone()),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &lit,
-                entry_point: Some("spark_fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
         let frost_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ship frost"),
             entries: &[texture_entry(0, wgpu::TextureSampleType::Depth)],
         });
-        let frost_groups = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ship frost"),
-            bind_group_layouts: &[Some(&globals.layout), Some(&frost_layout), Some(&layout)],
-            ..Default::default()
-        });
-        let frost = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ship frost"),
-            layout: Some(&frost_groups),
-            vertex: wgpu::VertexState { module: &cold, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &cold,
+        let groups = [&globals.layout, &shadow.layout, &shadow.caster_layout, &layout, &frost_layout].map(Clone::clone);
+        let pipelines = gpu.later(move |gpu| {
+            let device = &gpu.device;
+            let [globals, lit_group, dark, own, depth] = &groups;
+            let pipeline = |label, group, module: &wgpu::ShaderModule, attributes: &[wgpu::VertexAttribute], depth, fragment| {
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(globals), Some(group), Some(own)],
+                    ..Default::default()
+                });
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: size_of::<Vertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes,
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                    depth_stencil: Some(depth),
+                    multisample: Default::default(),
+                    fragment,
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let lit = gpu.shader_parts("ship", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("../shaders/ship.wgsl")]);
+            let cold = gpu.shader_parts("ship frost", &[include_str!("../shaders/ship_frost.wgsl")]);
+            let flat = gpu.shader_parts("ship shadow", &[shadow::CASTER_WGSL, include_str!("../shaders/ship_shadow.wgsl")]);
+            let nearest = wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            };
+            let all = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4, 3 => Uint8x4, 4 => Unorm16x4];
+            let target = wgpu::FragmentState {
+                module: &lit,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(OVER_BACKGROUND), write_mask: wgpu::ColorWrites::COLOR })],
-            }),
-            multiview_mask: None,
-            cache: None,
+                targets: &[Some(HDR_FORMAT.into())],
+            };
+            let spark_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ship spark"),
+                bind_group_layouts: &[Some(globals), Some(lit_group), Some(own)],
+                ..Default::default()
+            });
+            let spark = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ship spark"),
+                layout: Some(&spark_layout),
+                vertex: wgpu::VertexState { module: &lit, entry_point: Some("spark_vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: Some(nearest.clone()),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &lit,
+                    entry_point: Some("spark_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let frost_groups = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ship frost"),
+                bind_group_layouts: &[Some(globals), Some(depth), Some(own)],
+                ..Default::default()
+            });
+            let frost = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ship frost"),
+                layout: Some(&frost_groups),
+                vertex: wgpu::VertexState { module: &cold, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &cold,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(OVER_BACKGROUND), write_mask: wgpu::ColorWrites::COLOR })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let hull = pipeline("ship", lit_group, &lit, &all, nearest, Some(target));
+            [hull, pipeline("ship shadow", dark, &flat, &[all[0], all[3]], shadow::caster_depth(), None), spark, frost]
         });
         Self {
-            spark,
-            frost,
+            pipelines,
             frost_layout,
             lift: 0.0,
             places: moving::places(0.0, 0.0),
@@ -285,8 +289,6 @@ impl Ship {
             seen: Vec::new(),
             making: Some(making),
             made: None,
-            pipeline: pipeline("ship", &shadow.layout, &lit, &all, nearest, Some(target)),
-            caster: pipeline("ship shadow", &shadow.caster_layout, &flat, &[all[0], all[3]], shadow::caster_depth(), None),
             uniform,
             bind_group,
             away: f64::MAX,
@@ -374,14 +376,15 @@ impl Ship {
         if self.away > FARTHEST {
             return;
         }
+        let Some([hull, _, spark, _]) = self.pipelines.get() else { return };
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         if !self.seen.is_empty() {
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(hull);
             self.triangles(pass, &self.seen);
         }
         if self.away > 30_000.0 {
-            pass.set_pipeline(&self.spark);
+            pass.set_pipeline(spark);
             pass.set_bind_group(2, &self.bind_group, &[]);
             pass.draw(0..4, 0..1);
         }
@@ -398,8 +401,8 @@ impl Ship {
                 add(&mut ranges, p);
             }
         }
-        if !ranges.is_empty() {
-            pass.set_pipeline(&self.caster);
+        if let Some([_, caster, ..]) = self.pipelines.get().filter(|_| !ranges.is_empty()) {
+            pass.set_pipeline(caster);
             self.triangles(pass, &ranges);
         }
     }
@@ -409,22 +412,42 @@ impl Ship {
         if self.away > FROST_RANGE {
             return;
         }
+        let mut pass = color_pass(encoder, "ship frost", &targets.hdr, wgpu::LoadOp::Load);
+        pass.set_bind_group(0, &globals.bind_group, &[]);
+        self.puffs(gpu, targets, 6, &mut pass);
+    }
+
+    /// Use the frost without drawing any. Group 0 is bound.
+    pub fn touch_frost(&self, gpu: &Gpu, targets: &Targets, pass: &mut wgpu::RenderPass<'_>) {
+        self.puffs(gpu, targets, 1, pass);
+    }
+
+    fn puffs(&self, gpu: &Gpu, targets: &Targets, corners: u32, pass: &mut wgpu::RenderPass<'_>) {
+        let Some([.., frost]) = self.pipelines.get() else { return };
         let depth = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ship frost"),
             layout: &self.frost_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.depth) }],
         });
-        let mut pass = color_pass(encoder, "ship frost", &targets.hdr, wgpu::LoadOp::Load);
-        pass.set_pipeline(&self.frost);
-        pass.set_bind_group(0, &globals.bind_group, &[]);
+        pass.set_pipeline(frost);
         pass.set_bind_group(1, &depth, &[]);
         pass.set_bind_group(2, &self.bind_group, &[]);
-        pass.draw(0..6, 0..FROST);
+        pass.draw(0..corners, 0..FROST);
     }
 
     /// Use everything without drawing it. See `Renderer::keep_at_hand`.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
+        let Some([hull, _, spark, _]) = self.pipelines.get() else { return };
+        pass.set_bind_group(2, &self.bind_group, &[]);
+        pass.set_pipeline(spark);
+        pass.draw(0..1, 0..1);
+        pass.set_pipeline(hull);
+        self.triangles(pass, std::slice::from_ref(&(0..1)));
+    }
+
+    pub fn touch_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some([_, caster, ..]) = self.pipelines.get() else { return };
+        pass.set_pipeline(caster);
         self.triangles(pass, std::slice::from_ref(&(0..1)));
     }
 

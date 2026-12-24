@@ -18,7 +18,7 @@ use glam::{DVec3, Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 use crate::flora::{Flora, Kind, TextureArray, Vertex};
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later, both};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Cascade, Glow, Shadow};
@@ -102,10 +102,18 @@ struct Viewpoint {
 }
 
 struct Cull {
-    layout: wgpu::BindGroupLayout,
     count: wgpu::ComputePipeline,
     offsets: wgpu::ComputePipeline,
     list: wgpu::ComputePipeline,
+}
+
+/// What the driver takes a while over. From orbit there are no plants to see, so it comes after the first view.
+struct Made {
+    cull: Cull,
+    pipelines: Pipelines,
+    casters: Pipelines,
+    textures: wgpu::BindGroup,
+    texture_bytes: u64,
 }
 
 struct Pipelines {
@@ -165,15 +173,11 @@ pub struct Forest {
     bins: u32,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    textures: wgpu::BindGroup,
-    cull: Cull,
-    pipelines: Pipelines,
-    casters: Pipelines,
+    made: Later<Made>,
     main: Viewpoint,
     /// One per shadow map.
     shadows: Vec<Viewpoint>,
     bin_step: u32,
-    texture_bytes: u64,
     /// Multiplies the distance at which plants swap to simpler meshes.
     pub detail: f32,
     /// The same for trees alone, less where they crowd round the eye. Set by `stream`.
@@ -184,29 +188,15 @@ pub struct Forest {
 impl Forest {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
         let device = &gpu.device;
-        // Plants grow while the driver works through the shaders. Neither needs the other.
+        // Plants grow while everything else is set up.
         let growing = std::thread::spawn(|| match Flora::load(SEED) {
             Some((flora, _)) => (flora, true),
             None => (Flora::build(SEED), false),
         });
         let draw_layout = draw_layout(device);
         let texture_layout = texture_layout(device);
-        let module = gpu.shader_parts("forest", &[shadow::WGSL, COMMON, DRAW]);
-        let layouts = |group_1| [Some(&globals.layout), group_1, Some(&draw_layout), Some(&texture_layout)];
-        let (lit, shaded) = (layouts(Some(&shadow.layout)), layouts(Some(&shadow.caster_layout)));
-        let (pipelines, casters, cull, baker) = std::thread::scope(|threads| {
-            let casters = threads.spawn(|| Pipelines::new(device, &module, &shaded, true));
-            let cull = threads.spawn(|| Cull::new(gpu));
-            let baker = threads.spawn(|| impostor::Baker::new(gpu, &texture_layout));
-            let pipelines = Pipelines::new(device, &module, &lit, false);
-            (
-                pipelines,
-                casters.join().expect("plant shadows could not be set up"),
-                cull.join().expect("picking plants could not be set up"),
-                baker.join().expect("the far trees could not be set up"),
-            )
-        });
-        let (mut flora, saved) = growing.join().expect("the plants could not grow");
+        let cull_layout = cull_layout(device);
+        let (flora, saved) = growing.join().expect("the plants could not grow");
         let placement = Arc::new(Placement::new(&planet, place::plants(&flora)));
         let mut stream = Stream::new(device, planet.clone(), placement.clone());
 
@@ -283,58 +273,65 @@ impl Forest {
             usage: wgpu::BufferUsages::UNIFORM,
         });
 
-        let maps = [
-            upload(gpu, &flora.textures.albedo, impostor::ALBEDO),
-            upload(gpu, &flora.textures.detail, impostor::DETAIL),
-        ];
-        let near = sampler(device, wgpu::AddressMode::Repeat, 8);
-        let far = sampler(device, wgpu::AddressMode::ClampToEdge, 1);
-        let textures = |atlas: [&wgpu::TextureView; 2]| {
-            use wgpu::BindingResource::{Sampler, TextureView};
-            let all = [
-                TextureView(&maps[0].0),
-                TextureView(&maps[1].0),
-                Sampler(&near),
-                TextureView(atlas[0]),
-                TextureView(atlas[1]),
-                Sampler(&far),
-            ];
-            let entries: Vec<_> =
-                all.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("plant textures"), layout: &texture_layout, entries: &entries })
-        };
-        let blank = impostor::blank(gpu);
-        let baking = textures([&blank[0], &blank[1]]);
-        let atlas = impostor::bake(gpu, &baker, &subjects, (&vertices, &indices), &baking);
-        let textures = textures([&atlas.albedo, &atlas.detail]);
-        let texture_bytes = maps[0].1 + maps[1].1 + atlas.bytes;
-
-        let view = |most| Viewpoint::new(device, &cull, &draw_layout, &stream, &shape_buffer, &bin_buffer, bins, most);
+        let view = |most| Viewpoint::new(device, &cull_layout, &draw_layout, &stream, &shape_buffer, &bin_buffer, bins, most);
         let main = view(VISIBLE);
         let shadows = (0..shadow::MAX_LEVELS).map(|_| view(CASTING)).collect();
-        // Pixels and vertices are on the GPU now.
+        // Vertices are on the graphics card now, and pixels will be.
         let known = Flora { meshes: flora.meshes.clone(), species: flora.species.clone(), ..Default::default() };
-        let whole = std::mem::replace(&mut flora, known);
-        if !saved {
-            std::thread::spawn(move || whole.save(SEED));
-        }
+        let shared = [&globals.layout, &shadow.layout, &shadow.caster_layout].map(Clone::clone);
+        let meshes = (vertices.clone(), indices.clone());
+        let made = gpu.later(move |gpu| {
+            let (device, (vertices, indices)) = (&gpu.device, meshes);
+            let [globals, lit, shaded] = &shared;
+            let module = gpu.shader_parts("forest", &[shadow::WGSL, COMMON, DRAW]);
+            let layouts = |group_1| [Some(globals), Some(group_1), Some(&draw_layout), Some(&texture_layout)];
+            let ((pipelines, casters), (cull, baker)) = both(
+                || both(|| Pipelines::new(device, &module, &layouts(lit), false), || Pipelines::new(device, &module, &layouts(shaded), true)),
+                || both(|| Cull::new(gpu, &cull_layout), || impostor::Baker::new(gpu, &texture_layout)),
+            );
+            let maps = [
+                upload(gpu, &flora.textures.albedo, impostor::ALBEDO),
+                upload(gpu, &flora.textures.detail, impostor::DETAIL),
+            ];
+            let near = sampler(device, wgpu::AddressMode::Repeat, 8);
+            let far = sampler(device, wgpu::AddressMode::ClampToEdge, 1);
+            let textures = |atlas: [&wgpu::TextureView; 2]| {
+                use wgpu::BindingResource::{Sampler, TextureView};
+                let all = [
+                    TextureView(&maps[0].0),
+                    TextureView(&maps[1].0),
+                    Sampler(&near),
+                    TextureView(atlas[0]),
+                    TextureView(atlas[1]),
+                    Sampler(&far),
+                ];
+                let entries: Vec<_> =
+                    all.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
+                device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("plant textures"), layout: &texture_layout, entries: &entries })
+            };
+            let blank = impostor::blank(gpu);
+            let baking = textures([&blank[0], &blank[1]]);
+            let atlas = impostor::bake(gpu, &baker, &subjects, (&vertices, &indices), &baking);
+            let textures = textures([&atlas.albedo, &atlas.detail]);
+            let texture_bytes = maps[0].1 + maps[1].1 + atlas.bytes;
+            if !saved {
+                std::thread::spawn(move || flora.save(SEED));
+            }
+            Made { cull, pipelines, casters, textures, texture_bytes }
+        });
         Self {
             planet,
             placement,
             stream,
-            flora,
+            flora: known,
             args,
             bins,
             vertices,
             indices,
-            textures,
-            cull,
-            pipelines,
-            casters,
+            made,
             main,
             shadows,
             bin_step,
-            texture_bytes,
             detail: 1.6,
             tree_detail: 1.0,
             crowd: 0.0,
@@ -387,6 +384,7 @@ impl Forest {
     /// Pick what this frame draws. Runs before any pass that draws plants.
     pub fn cull(&mut self, gpu: &Gpu, globals: &Globals, targets: &Targets, encoder: &mut wgpu::CommandEncoder) {
         self.stream.place_cells(&gpu.queue, &globals.view);
+        let Some(made) = self.made.get() else { return };
         let m = globals.frame.view_proj;
         let pixel = globals.view.fov_y / targets.size.1 as f32;
         let uniform = ViewUniform {
@@ -401,27 +399,44 @@ impl Forest {
             trees: Vec4::splat(self.tree_detail),
         };
         self.main.prepare(gpu, &self.stream, globals.view.eye, uniform, &self.args, encoder);
-        self.main.pick(&self.cull, encoder);
+        self.main.pick(&made.cull, encoder);
     }
 
     pub fn draw(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
-        self.draw_view(&self.main, &self.pipelines, pass);
+        self.draw_parts(&self.main, false, pass, 0..3);
     }
 
     /// Use what every plant is drawn from, without drawing one. See `Renderer::keep_at_hand`.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipelines.solid);
-        pass.set_bind_group(2, &self.main.draw, &[FAR_RINGS as u32 * self.bin_step]);
-        pass.set_bind_group(3, &self.textures, &[]);
+        let Some(made) = self.made.get() else { return };
+        self.touch_with(made, &self.main, &made.pipelines, pass);
+    }
+
+    /// The same for its shadows in every map.
+    pub fn touch_shadows(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(made) = self.made.get() else { return };
+        self.shadows.iter().for_each(|v| self.touch_with(made, v, &made.casters, pass));
+    }
+
+    fn touch_with(&self, made: &Made, view: &Viewpoint, pipelines: &Pipelines, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(3, &made.textures, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..1, 0, 0..1);
+        pass.set_bind_group(2, &view.draw, &[FAR_RINGS as u32 * self.bin_step]);
+        for pipeline in [&pipelines.solid, &pipelines.leaf] {
+            pass.set_pipeline(pipeline);
+            pass.draw_indexed(0..1, 0, 0..1);
+        }
+        pass.set_bind_group(2, &view.draw, &[0]);
+        pass.set_pipeline(&pipelines.far);
+        pass.draw(0..1, 0..1);
     }
 
     /// Pick the plants that cast into each map being redrawn. Runs before the shadow passes.
     pub fn cull_shadows(&mut self, gpu: &Gpu, globals: &Globals, cascades: &[Cascade], encoder: &mut wgpu::CommandEncoder) {
+        let Some(made) = self.made.get() else { return };
         for c in cascades {
             let texel = c.texel as f32;
             let uniform = ViewUniform {
@@ -443,34 +458,29 @@ impl Forest {
                 continue;
             }
             v.prepare(gpu, &self.stream, globals.view.eye, uniform, &self.args, encoder);
-            v.pick(&self.cull, encoder);
+            v.pick(&made.cull, encoder);
         }
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
-        self.draw_view(&self.shadows[cascade.index], &self.casters, pass);
+        self.draw_parts(&self.shadows[cascade.index], true, pass, 0..3);
     }
 
     /// Some of what `draw` or `draw_shadow` does in one go, for timing: solid parts, leaves, far trees.
     pub fn draw_part(&self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>, parts: Range<usize>) {
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
-        self.draw_parts(&self.main, &self.pipelines, pass, parts);
+        self.draw_parts(&self.main, false, pass, parts);
     }
 
     pub fn draw_shadow_part(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade, part: usize) {
-        self.draw_parts(&self.shadows[cascade.index], &self.casters, pass, part..part + 1);
+        self.draw_parts(&self.shadows[cascade.index], true, pass, part..part + 1);
     }
 
-    fn draw_view(&self, v: &Viewpoint, p: &Pipelines, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_parts(v, p, pass, 0..3);
-    }
-
-    fn draw_parts(&self, v: &Viewpoint, p: &Pipelines, pass: &mut wgpu::RenderPass<'_>, parts: Range<usize>) {
-        if v.pages.is_empty() {
-            return;
-        }
-        pass.set_bind_group(3, &self.textures, &[]);
+    fn draw_parts(&self, v: &Viewpoint, casts: bool, pass: &mut wgpu::RenderPass<'_>, parts: Range<usize>) {
+        let Some(made) = self.made.get().filter(|_| !v.pages.is_empty()) else { return };
+        let p = if casts { &made.casters } else { &made.pipelines };
+        pass.set_bind_group(3, &made.textures, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         // Solid parts first: trunks and rocks hide a lot of leaves.
@@ -570,7 +580,7 @@ impl Forest {
         }
         let buffers = [&self.stream.plants, &self.stream.cell_buffer, &self.vertices, &self.indices, ];
         let views = self.shadows.iter().chain([&self.main]).map(|v| v.visible.size() + v.chunks.size()).sum::<u64>();
-        let bytes = self.texture_bytes + views + buffers.iter().map(|b| b.size()).sum::<u64>();
+        let bytes = self.made.get().map_or(0, |m| m.texture_bytes) + views + buffers.iter().map(|b| b.size()).sum::<u64>();
         out.megabytes = bytes as f64 / 1e6;
         (out.crowd, out.tree_detail) = (self.crowd, self.tree_detail);
         out
@@ -705,6 +715,11 @@ fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat) -> (wgpu
             );
             bytes += data.len() as u64;
         }
+        if gpu.playing {
+            // All layers in one go held the next frame for a third of a second.
+            gpu.queue.submit([]);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -713,28 +728,31 @@ fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat) -> (wgpu
     (view, bytes)
 }
 
+fn cull_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let c = wgpu::ShaderStages::COMPUTE;
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("forest cull"),
+        entries: &[
+            uniform_entry(0, c, false),
+            storage_entry(1, c, true),
+            storage_entry(2, c, true),
+            storage_entry(3, c, true),
+            storage_entry(4, c, true),
+            storage_entry(5, c, false),
+            storage_entry(6, c, false),
+            storage_entry(7, c, false),
+            uniform_entry(8, c, false),
+        ],
+    })
+}
+
 impl Cull {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> Self {
         let device = &gpu.device;
-        let c = wgpu::ShaderStages::COMPUTE;
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("forest cull"),
-            entries: &[
-                uniform_entry(0, c, false),
-                storage_entry(1, c, true),
-                storage_entry(2, c, true),
-                storage_entry(3, c, true),
-                storage_entry(4, c, true),
-                storage_entry(5, c, false),
-                storage_entry(6, c, false),
-                storage_entry(7, c, false),
-                uniform_entry(8, c, false),
-            ],
-        });
         let module = gpu.shader_parts("forest cull", &[COMMON, include_str!("shaders/forest_cull.wgsl")]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("forest cull"),
-            bind_group_layouts: &[None, Some(&layout)],
+            bind_group_layouts: &[None, Some(layout)],
             ..Default::default()
         });
         let step = |entry| {
@@ -747,7 +765,7 @@ impl Cull {
                 cache: None,
             })
         };
-        Self { count: step("count"), offsets: step("offsets"), list: step("list"), layout }
+        Self { count: step("count"), offsets: step("offsets"), list: step("list") }
     }
 }
 
@@ -806,7 +824,7 @@ impl Viewpoint {
     #[allow(clippy::too_many_arguments)]
     fn new(
         device: &wgpu::Device,
-        cull: &Cull,
+        cull: &wgpu::BindGroupLayout,
         draw_layout: &wgpu::BindGroupLayout,
         stream: &Stream,
         shapes: &wgpu::Buffer,
@@ -836,7 +854,7 @@ impl Viewpoint {
         };
         let cull = group(
             "forest cull",
-            &cull.layout,
+            cull,
             &[&uniform, &stream.cell_buffer, &stream.plants, shapes, &chunks, &counts, &visible, &draws, &limits],
         );
         let shared = [&uniform, &stream.cell_buffer, &stream.plants, shapes, &visible];

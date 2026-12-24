@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec3, dvec2};
 
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Shadow};
@@ -197,8 +197,8 @@ impl Flock {
 
 pub struct Life {
     flocks: Vec<Flock>,
-    birds: wgpu::RenderPipeline,
-    drift: wgpu::RenderPipeline,
+    /// Birds and drift.
+    pipelines: Later<[wgpu::RenderPipeline; 2]>,
     vertices: wgpu::Buffer,
     vertex_count: u32,
     instances: wgpu::Buffer,
@@ -243,67 +243,64 @@ impl Life {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
-        let module = gpu.shader_parts("life", &[shadow::WGSL, include_str!("shaders/life.wgsl")]);
-        let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("life"),
-            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
-            ..Default::default()
+        let groups = [&globals.layout, &shadow.layout, &layout].map(Clone::clone);
+        let pipelines = gpu.later(move |gpu| {
+            let module = gpu.shader_parts("life", &[shadow::WGSL, include_str!("shaders/life.wgsl")]);
+            let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("life"),
+                bind_group_layouts: &groups.each_ref().map(Some),
+                ..Default::default()
+            });
+            let bird_buffers = [
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<BirdVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Bird>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
+                }),
+            ];
+            let pipeline = |label, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], write, blend| {
+                gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(vs),
+                        compilation_options: Default::default(),
+                        buffers,
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(write),
+                        depth_compare: Some(wgpu::CompareFunction::Greater),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fs),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let birds = pipeline("birds", "bird_vs", "bird_fs", &bird_buffers, true, None);
+            [birds, pipeline("drift", "drift_vs", "drift_fs", &[], false, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING))]
         });
-        let bird_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<BirdVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Bird>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
-            }),
-        ];
-        let pipeline = |label, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], write, blend| {
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(write),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         Self {
-            birds: pipeline("birds", "bird_vs", "bird_fs", &bird_buffers, true, None),
-            drift: pipeline(
-                "drift",
-                "drift_vs",
-                "drift_fs",
-                &[],
-                false,
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            ),
+            pipelines,
             flocks,
             vertices,
             vertex_count: mesh.len() as u32,
@@ -355,7 +352,8 @@ impl Life {
         if self.instance_count == 0 {
             return;
         }
-        pass.set_pipeline(&self.birds);
+        let Some([birds, _]) = self.pipelines.get() else { return };
+        pass.set_pipeline(birds);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         pass.set_bind_group(2, &self.bind_group, &[]);
@@ -366,10 +364,11 @@ impl Life {
 
     /// Use what birds and drift are drawn from, without drawing any. See `Renderer::keep_at_hand`.
     pub fn touch(&self, pass: &mut wgpu::RenderPass) {
+        let Some([birds, drift]) = self.pipelines.get() else { return };
         pass.set_bind_group(2, &self.bind_group, &[]);
-        pass.set_pipeline(&self.drift);
+        pass.set_pipeline(drift);
         pass.draw(0..1, 0..1);
-        pass.set_pipeline(&self.birds);
+        pass.set_pipeline(birds);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
         pass.draw(0..1, 0..1);
@@ -383,6 +382,7 @@ impl Life {
         if ranges.iter().all(|r| r.1 == 0) {
             return;
         }
+        let Some([_, drift]) = self.pipelines.get() else { return };
         let keep = wgpu::StoreOp::Store;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("drift"),
@@ -399,7 +399,7 @@ impl Life {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&self.drift);
+        pass.set_pipeline(drift);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         pass.set_bind_group(2, &self.bind_group, &[]);

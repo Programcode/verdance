@@ -92,8 +92,9 @@ impl Governor {
     /// Take in how long the last frame took. True when `scale` has changed.
     pub fn frame(&mut self, seconds: f32) -> bool {
         // A single hitch is loading, not a slow graphics card.
-        let ms = (seconds * 1e3).min(80.0);
-        self.average += (ms - self.average) * seconds.min(0.2);
+        let seconds = seconds.min(0.08);
+        let ms = seconds * 1e3;
+        self.average += (ms - self.average) * seconds;
         self.strain = if self.average > Self::SLOW {
             self.strain.max(0.0) + seconds
         } else if self.average < Self::EASY {

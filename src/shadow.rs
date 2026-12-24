@@ -415,7 +415,15 @@ impl Shadow {
         cascade: &Cascade,
         clear: bool,
     ) -> wgpu::RenderPass<'e> {
-        let level = self.levels.get(cascade.index).unwrap_or(&self.zenith);
+        self.on(self.levels.get(cascade.index).unwrap_or(&self.zenith), globals, encoder, clear)
+    }
+
+    /// A pass over a map that is left as it is, to use casters without drawing one. See `Renderer::use_rest`.
+    pub fn corner<'e>(&self, globals: &Globals, encoder: &'e mut wgpu::CommandEncoder) -> wgpu::RenderPass<'e> {
+        self.on(&self.levels[0], globals, encoder, false)
+    }
+
+    fn on<'e>(&self, level: &Level, globals: &Globals, encoder: &'e mut wgpu::CommandEncoder, clear: bool) -> wgpu::RenderPass<'e> {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow"),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

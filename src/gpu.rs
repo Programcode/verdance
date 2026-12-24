@@ -1,5 +1,7 @@
 //! Device setup and the few helpers every pass shares.
 
+use std::sync::{Arc, Mutex, OnceLock};
+
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -24,12 +26,27 @@ pub fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> 
     })
 }
 
+/// Something the first view does without, made while it is already on screen. Empty until then.
+pub struct Later<T>(Arc<OnceLock<T>>);
+
+impl<T> Later<T> {
+    pub fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
+}
+
+type Job = Box<dyn FnOnce(bool) + Send>;
+
+#[derive(Clone)]
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     /// True on a CPU renderer, whose timings say nothing about real hardware.
     pub software: bool,
+    put_off: Arc<Mutex<Vec<Job>>>,
+    /// Someone is already flying, so what is made now must leave room for frames.
+    pub playing: bool,
 }
 
 impl Gpu {
@@ -51,7 +68,30 @@ impl Gpu {
             ..Default::default()
         }))
         .expect("the graphics device could not start");
-        Self { software: info.device_type == wgpu::DeviceType::Cpu, adapter, device, queue }
+        Self { software: info.device_type == wgpu::DeviceType::Cpu, adapter, device, queue, put_off: Default::default(), playing: false }
+    }
+
+    /// Put this off until `catch_up`. On a first start the driver takes seconds over the shaders, and the view from orbit
+    /// needs only half of them.
+    pub fn later<T: Send + Sync + 'static>(&self, make: impl FnOnce(&Gpu) -> T + Send + 'static) -> Later<T> {
+        let place = Arc::new(OnceLock::new());
+        let (gpu, own) = (self.clone(), place.clone());
+        self.put_off.lock().unwrap().push(Box::new(move |playing| {
+            own.set(make(&Gpu { playing, ..gpu })).ok();
+        }));
+        Later(place)
+    }
+
+    /// Make everything that was put off, side by side, and return once it is there.
+    pub fn catch_up(&self) {
+        let jobs = std::mem::take(&mut *self.put_off.lock().unwrap());
+        std::thread::scope(|threads| jobs.into_iter().for_each(|job| drop(threads.spawn(|| job(false)))));
+    }
+
+    /// The same behind someone's back: one after another, so that their frames stay smooth.
+    pub fn catch_up_gently(&self) {
+        let jobs = std::mem::take(&mut *self.put_off.lock().unwrap());
+        jobs.into_iter().for_each(|job| job(true));
     }
 
     /// Compile WGSL with the frame uniform and atmosphere functions in front of it.

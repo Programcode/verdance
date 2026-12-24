@@ -20,7 +20,7 @@ use glam::{DVec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use rayon::prelude::*;
 
 use crate::body::Ground;
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later, both};
 use crate::planet::Planet;
 use crate::renderer::Globals;
 use crate::shadow::{self, Cascade, Shadow};
@@ -165,8 +165,9 @@ impl Globe {
 }
 
 pub struct Terrain {
-    /// One for each body, in the order of `Bodies::list`.
-    pipelines: [wgpu::RenderPipeline; 3],
+    pipeline: wgpu::RenderPipeline,
+    /// One for each body after the planet, in the order of `Bodies::list`.
+    others: Later<[wgpu::RenderPipeline; 2]>,
     pub rocks: rocks::Rocks,
     shadow_pipeline: wgpu::RenderPipeline,
     ground: wgpu::BindGroup,
@@ -277,23 +278,24 @@ impl Terrain {
             stencil: Default::default(),
             bias: Default::default(),
         };
-        let groups = [Some(&globals.layout), Some(&shadow.layout), Some(&ground_layout)];
+        let groups = [&globals.layout, &shadow.layout, &ground_layout].map(Clone::clone);
         let caster_groups = [Some(&globals.layout), Some(&shadow.caster_layout)];
-        let lit = |label, own: &[&str]| {
+        let lit = move |gpu: &Gpu, groups: &[wgpu::BindGroupLayout; 3], label, own: &[&str]| {
             let module = gpu.shader_parts(label, &[&[shadow::WGSL, TILE_SHADER, include_str!("shaders/ground.wgsl")], own].concat());
-            pipeline(gpu, label, &module, &groups, Some("fs"), greater.clone())
+            pipeline(gpu, label, &module, &groups.each_ref().map(Some), Some("fs"), greater.clone())
         };
         let casting = || {
             let module = gpu.shader_parts("terrain shadow", &[shadow::CASTER_WGSL, TILE_SHADER, include_str!("shaders/terrain_shadow.wgsl")]);
             pipeline(gpu, "terrain shadow", &module, &caster_groups, None, shadow::caster_depth())
         };
-        let earth = || lit("terrain", &[include_str!("shaders/from_afar.wgsl"), SURF_SHADER, include_str!("shaders/terrain.wgsl")]);
-        let dust = || lit("moon ground", &[include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
-        let fire = || lit("ember ground", &[include_str!("shaders/ember_light.wgsl"), include_str!("shaders/ember_ground.wgsl")]);
-        let ((earth, (dust, fire)), ((shadow_pipeline, rocks), textures)) = both(
-            || both(earth, || both(dust, fire)),
-            || both(|| both(casting, || rocks::Rocks::new(gpu, &groups, &caster_groups)), || ground::create(gpu)),
-        );
+        let earth = || lit(gpu, &groups, "terrain", &[include_str!("shaders/from_afar.wgsl"), SURF_SHADER, include_str!("shaders/terrain.wgsl")]);
+        let ((earth, shadow_pipeline), textures) = both(|| both(earth, casting), || ground::create(gpu));
+        let rocks = rocks::Rocks::new(gpu, &groups, &caster_groups);
+        let others = gpu.later(move |gpu| {
+            let dust = || lit(gpu, &groups, "moon ground", &[include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
+            let fire = || lit(gpu, &groups, "ember ground", &[include_str!("shaders/ember_light.wgsl"), include_str!("shaders/ember_ground.wgsl")]);
+            both(dust, fire).into()
+        });
         let views = [&relief, &cover, &extra].map(|t| t.create_view(&Default::default()));
         let ground = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ground"),
@@ -322,7 +324,8 @@ impl Terrain {
         gpu.queue.write_buffer(&indices, (SLOTS * index.len() * 2) as u64, bytemuck::cast_slice(&index));
 
         let mut terrain = Self {
-            pipelines: [earth, dust, fire],
+            pipeline: earth,
+            others,
             rocks,
             shadow_pipeline,
             ground,
@@ -811,7 +814,7 @@ impl Terrain {
         self.bind_indices(pass, 0);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
-        for pipeline in &self.pipelines[1..] {
+        for pipeline in self.others.get().into_iter().flatten() {
             pass.set_pipeline(pipeline);
             pass.draw_indexed(0..1, 0, 0..1);
         }
@@ -829,8 +832,10 @@ impl Terrain {
         let mut body = None;
         self.for_each_visible(matrix, |d| &d.bounds, |d, quarters| {
             if shaded && body != Some(d.id.body) {
+                let pipeline = if d.id.body == 0 { Some(&self.pipeline) } else { self.others.get().map(|o| &o[d.id.body as usize - 1]) };
+                let Some(pipeline) = pipeline else { return };
                 body = Some(d.id.body);
-                pass.set_pipeline(&self.pipelines[d.id.body as usize]);
+                pass.set_pipeline(pipeline);
             }
             let slot = self.tiles[&d.id].slot;
             self.bind_tile(pass, d, &self.vertices, slot * VERTS * size_of::<Vertex>());

@@ -276,6 +276,10 @@ pub fn bake(
             from = to;
         }
         gpu.queue.submit([encoder.finish()]);
+        if gpu.playing {
+            // All of them at once would keep the graphics card from the player's frames for most of a second.
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
     }
     let [albedo, detail] = atlas.all();
     let bytes = subjects.len() as u64 * (PAGE as u64 * PAGE as u64 * 8) * 4 / 3;

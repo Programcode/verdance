@@ -4,7 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3, Vec4};
 
-use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
+use crate::gpu::{Gpu, HDR_FORMAT, Later, OVER_BACKGROUND, texture_entry};
 use crate::planet::{PLANET_RADIUS, Planet, east_north_up};
 use crate::quality::Quality;
 use crate::renderer::{Globals, NEAR, Targets, color_pass};
@@ -64,7 +64,7 @@ impl Mist {
 }
 
 struct Pass {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Later<wgpu::RenderPipeline>,
     layout: wgpu::BindGroupLayout,
 }
 
@@ -72,6 +72,7 @@ pub struct Light {
     pub mist: Mist,
     quality: Quality,
     lens: wgpu::Buffer,
+    /// Seen only from nearby, like the mist, so both are made after the first view.
     occlude: Pass,
     occlude_apply: Pass,
     march: Pass,
@@ -114,14 +115,19 @@ impl Light {
         const LENS: &str = include_str!("shaders/lens.wgsl");
         let depth = wgpu::TextureSampleType::Depth;
         let float = wgpu::TextureSampleType::Float { filterable: true };
-        let pass = |label: &str, parts: &[&str], entries: &[_], shadowed: bool, format, blend| {
+        let pass = |label: &'static str, parts: &'static [&'static str], entries: &[_], shadowed: bool, format, blend| {
             let layout = gpu
                 .device
                 .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries });
-            let module = gpu.shader_parts(label, parts);
-            let layouts: &[_] =
-                if shadowed { &[&globals.layout, &shadow.layout, &layout] } else { &[&globals.layout, &layout] };
-            Pass { pipeline: gpu.fullscreen_pipeline(label, &module, layouts, format, blend), layout }
+            let mut layouts = vec![globals.layout.clone(), layout.clone()];
+            if shadowed {
+                layouts.insert(1, shadow.layout.clone());
+            }
+            let pipeline = gpu.later(move |gpu| {
+                let module = gpu.shader_parts(label, parts);
+                gpu.fullscreen_pipeline(label, &module, &layouts.iter().collect::<Vec<_>>(), format, blend)
+            });
+            Pass { pipeline, layout }
         };
         let occlude = pass(
             "occlusion",
@@ -190,7 +196,8 @@ impl Light {
 
     /// Darken crevices. Runs on the opaque image, before water, haze and clouds.
     pub fn draw_occlusion(&self, globals: &Globals, targets: &Targets, encoder: &mut wgpu::CommandEncoder) {
-        fill(encoder, "occlusion", &self.screen.occlusion, &self.occlude, &[&globals.bind_group, &self.screen.occlude]);
+        let (Some(occlude), Some(apply)) = (self.occlude.pipeline.get(), self.occlude_apply.pipeline.get()) else { return };
+        fill(encoder, "occlusion", &self.screen.occlusion, occlude, &[&globals.bind_group, &self.screen.occlude]);
         encoder.copy_texture_to_texture(
             targets.hdr.texture().as_image_copy(),
             self.screen.copy.texture().as_image_copy(),
@@ -200,9 +207,21 @@ impl Light {
             encoder,
             "occlusion apply",
             &targets.hdr,
-            &self.occlude_apply,
+            apply,
             &[&globals.bind_group, &self.screen.occlude_apply],
         );
+    }
+
+    /// Use the mist without drawing any. Group 0 is bound.
+    pub fn touch(&self, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
+        let (Some(march), Some(apply)) = (self.march.pipeline.get(), self.march_apply.pipeline.get()) else { return };
+        pass.set_pipeline(march);
+        pass.set_bind_group(1, &shadow.bind_group, &[]);
+        pass.set_bind_group(2, &self.screen.march, &[]);
+        pass.draw(0..1, 0..1);
+        pass.set_pipeline(apply);
+        pass.set_bind_group(1, &self.screen.march_apply, &[]);
+        pass.draw(0..1, 0..1);
     }
 
     /// Lay sunlit mist over everything else.
@@ -211,15 +230,16 @@ impl Light {
         if globals.frame.eye_height as f64 - self.mist.floor > self.mist.reach as f64 {
             return;
         }
+        let (Some(march), Some(apply)) = (self.march.pipeline.get(), self.march_apply.pipeline.get()) else { return };
         fill(
             encoder,
             "mist",
             &self.screen.mist,
-            &self.march,
+            march,
             &[&globals.bind_group, &shadow.bind_group, &self.screen.march],
         );
         let mut pass = color_pass(encoder, "mist apply", &targets.hdr, wgpu::LoadOp::Load);
-        pass.set_pipeline(&self.march_apply.pipeline);
+        pass.set_pipeline(apply);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &self.screen.march_apply, &[]);
         pass.draw(0..3, 0..1);
@@ -230,11 +250,11 @@ fn fill(
     encoder: &mut wgpu::CommandEncoder,
     label: &str,
     target: &wgpu::TextureView,
-    pass: &Pass,
+    pipeline: &wgpu::RenderPipeline,
     groups: &[&wgpu::BindGroup],
 ) {
     let mut rp = color_pass(encoder, label, target, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
-    rp.set_pipeline(&pass.pipeline);
+    rp.set_pipeline(pipeline);
     for (i, g) in groups.iter().enumerate() {
         rp.set_bind_group(i as u32, *g, &[]);
     }

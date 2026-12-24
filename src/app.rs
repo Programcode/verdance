@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -74,7 +75,7 @@ impl World {
         let shared = Arc::new(Planet::new(1));
         shaped.store(true, Relaxed);
         let planet_took = start.elapsed();
-        let renderer = Renderer::new(gpu, shared.clone(), size, format);
+        let renderer = Renderer::for_orbit(gpu, shared.clone(), size, format);
         eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
         // These last as long as the game.
         let bodies: &'static Bodies = Box::leak(Box::new(Sun::bodies(shared)));
@@ -124,6 +125,9 @@ struct App {
     time: f64,
     screen: Option<Screen>,
     loading: Option<Receiver<World>>,
+    /// Makes what does not show from orbit. Starts once the first view has its ground.
+    rest: Option<JoinHandle<()>>,
+    complete: bool,
     /// The planet is done and the scene is being built.
     shaped: Arc<AtomicBool>,
     world: Option<World>,
@@ -145,6 +149,8 @@ pub fn run(watch: Option<Watch>) {
         time: 0.0,
         screen: None,
         loading: None,
+        rest: None,
+        complete: false,
         shaped: Arc::default(),
         world: None,
         opened: false,
@@ -222,6 +228,12 @@ impl App {
             return;
         };
 
+        if let Some(rest) = self.rest.take_if(|r| r.is_finished()) {
+            rest.join().expect("the rest of the scene could not be made");
+            self.complete = true;
+            world.renderer.use_rest(&s.gpu);
+            s.session.reached("everything");
+        }
         if self.settled {
             self.time += dt;
             if s.governor.frame(whole as f32) {
@@ -269,7 +281,12 @@ impl App {
         // Behind the opening there is nothing to draw yet, so load as much as fits in a frame.
         let start = Instant::now();
         while !self.settled && start.elapsed() < Duration::from_millis(12) {
-            self.settled = world.renderer.stream(&s.gpu, &view) || self.waited > patience;
+            let ready = world.renderer.stream(&s.gpu, &view) || self.waited > patience;
+            if ready && self.rest.is_none() && !self.complete {
+                let gpu = s.gpu.clone();
+                self.rest = Some(std::thread::spawn(move || gpu.catch_up_gently()));
+            }
+            self.settled = ready && (self.tour.is_none() || self.complete);
             if self.settled {
                 s.session.reached("controls");
             } else {

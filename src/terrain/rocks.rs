@@ -10,7 +10,7 @@ use super::tree::{self, TileId, finest_level};
 use super::{TILE_SHADER, shadow};
 use crate::body::Ground;
 use crate::forest::place::Trunk;
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later, both};
 
 /// Metres around the eye that have rocks.
 const REACH: f64 = 260.0;
@@ -42,11 +42,10 @@ struct Instance {
 }
 
 pub struct Rocks {
-    /// Lit as on the moon, and as on the burning world.
-    pipelines: [wgpu::RenderPipeline; 2],
-    /// Which of them to draw with.
+    /// Lit as on the moon, lit as on the burning world, and as shadows.
+    pipelines: Later<[wgpu::RenderPipeline; 3]>,
+    /// Which of the first two to draw with.
     lit: usize,
-    shadow_pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     /// Each shape's triangles, coarse then fine.
@@ -64,61 +63,66 @@ pub struct Rocks {
 
 impl Rocks {
     /// `groups` are the layouts the ground is drawn with, `caster` those of its shadows.
-    pub fn new(gpu: &Gpu, groups: &[Option<&wgpu::BindGroupLayout>], caster: &[Option<&wgpu::BindGroupLayout>]) -> Self {
-        let lit = |light: &str| {
-            let shared = [shadow::WGSL, TILE_SHADER, include_str!("../shaders/ground.wgsl"), light];
-            gpu.shader_parts("rocks", &[&shared[..], &[include_str!("../shaders/rocks.wgsl"), include_str!("../shaders/rocks_lit.wgsl")]].concat())
-        };
-        let cast = gpu.shader_parts("rock shadows", &[shadow::CASTER_WGSL, include_str!("../shaders/rocks.wgsl"), include_str!("../shaders/rocks_shadow.wgsl")]);
-        let pipeline = |label, module: &wgpu::ShaderModule, groups: &[Option<&wgpu::BindGroupLayout>], entry: Option<&str>, depth| {
-            let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: groups,
-                ..Default::default()
-            });
-            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("rock_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: 24,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                        }),
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<Instance>() as u64,
-                            step_mode: wgpu::VertexStepMode::Instance,
-                            attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4],
-                        }),
-                    ],
-                },
-                primitive: Default::default(),
-                depth_stencil: Some(depth),
-                multisample: Default::default(),
-                fragment: entry.map(|entry| wgpu::FragmentState {
-                    module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: const { &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })] },
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let greater = || wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        };
-        let lights = [include_str!("../shaders/moon_light.wgsl"), include_str!("../shaders/ember_light.wgsl")];
-        let make = |light| pipeline("rocks", &lit(light), groups, Some("rock_fs"), greater());
-        let pipelines = both(|| make(lights[0]), || make(lights[1])).into();
+    pub fn new(gpu: &Gpu, groups: &[wgpu::BindGroupLayout; 3], caster: &[Option<&wgpu::BindGroupLayout>; 2]) -> Self {
+        let (groups, caster) = (groups.clone(), caster.map(|g| g.unwrap().clone()));
+        let pipelines = gpu.later(move |gpu| {
+            let (groups, caster) = (groups.each_ref().map(Some), caster.each_ref().map(Some));
+            let lit = |light: &str| {
+                let shared = [shadow::WGSL, TILE_SHADER, include_str!("../shaders/ground.wgsl"), light];
+                gpu.shader_parts("rocks", &[&shared[..], &[include_str!("../shaders/rocks.wgsl"), include_str!("../shaders/rocks_lit.wgsl")]].concat())
+            };
+            let cast = gpu.shader_parts("rock shadows", &[shadow::CASTER_WGSL, include_str!("../shaders/rocks.wgsl"), include_str!("../shaders/rocks_shadow.wgsl")]);
+            let pipeline = |label, module: &wgpu::ShaderModule, groups: &[Option<&wgpu::BindGroupLayout>], entry: Option<&str>, depth| {
+                let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: groups,
+                    ..Default::default()
+                });
+                gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("rock_vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[
+                            Some(wgpu::VertexBufferLayout {
+                                array_stride: 24,
+                                step_mode: wgpu::VertexStepMode::Vertex,
+                                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                            }),
+                            Some(wgpu::VertexBufferLayout {
+                                array_stride: size_of::<Instance>() as u64,
+                                step_mode: wgpu::VertexStepMode::Instance,
+                                attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4],
+                            }),
+                        ],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(depth),
+                    multisample: Default::default(),
+                    fragment: entry.map(|entry| wgpu::FragmentState {
+                        module,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: const { &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })] },
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let greater = || wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            };
+            let lights = [include_str!("../shaders/moon_light.wgsl"), include_str!("../shaders/ember_light.wgsl")];
+            let make = |light| pipeline("rocks", &lit(light), &groups, Some("rock_fs"), greater());
+            let (dust, fire) = both(|| make(lights[0]), || make(lights[1]));
+            [dust, fire, pipeline("rock shadows", &cast, &caster, None, shadow::caster_depth())]
+        });
         let (mut vertices, mut indices, mut meshes) = (Vec::<[Vec3; 2]>::new(), Vec::<u16>::new(), Vec::new());
         for shape in 0..SHAPES {
             meshes.push([1, 3].map(|detail| {
@@ -136,7 +140,6 @@ impl Rocks {
         Self {
             pipelines,
             lit: 0,
-            shadow_pipeline: pipeline("rock shadows", &cast, caster, None, shadow::caster_depth()),
             vertices: buffer("rocks", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
             indices: buffer("rock indices", bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
             meshes,
@@ -212,10 +215,18 @@ impl Rocks {
 
     /// Use what rocks are drawn from, without drawing one.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.touch_with(0..2, pass);
+    }
+
+    pub fn touch_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.touch_with(2..3, pass);
+    }
+
+    fn touch_with(&self, which: Range<usize>, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
-        for pipeline in &self.pipelines {
+        for pipeline in self.pipelines.get().into_iter().flat_map(|p| &p[which.clone()]) {
             pass.set_pipeline(pipeline);
             pass.draw_indexed(0..1, 0, 0..1);
         }
@@ -223,18 +234,16 @@ impl Rocks {
 
     /// Bind groups are already set, as for the ground.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_with(&self.pipelines[self.lit], pass);
+        self.draw_with(self.lit, pass);
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_with(&self.shadow_pipeline, pass);
+        self.draw_with(2, pass);
     }
 
-    fn draw_with(&self, pipeline: &wgpu::RenderPipeline, pass: &mut wgpu::RenderPass<'_>) {
-        if self.draws.is_empty() {
-            return;
-        }
-        pass.set_pipeline(pipeline);
+    fn draw_with(&self, pipeline: usize, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(pipelines) = self.pipelines.get().filter(|_| !self.draws.is_empty()) else { return };
+        pass.set_pipeline(&pipelines[pipeline]);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         for (triangles, places) in &self.draws {

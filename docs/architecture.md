@@ -84,7 +84,8 @@ The lift (`src/ship/lift.rs`) moves when the player presses the button in it: fr
 
 ```
 cargo run --release                          fly it
-cargo run --release -- tour                  watch the trip in a window, then print real frame times
+cargo run --release -- tour                  watch the trip in a window, then print real frame times.
+                                             VERDANCE_FRAMES=FILE also writes a line for every frame
 cargo run --release -- tour --moon           the same for the trip to the moon and back, or --ember, or --ship
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
@@ -125,7 +126,7 @@ What Metal on the hosted Mac taught us. A real Mac has not been measured.
 - **Memory that no frame has used for some seconds is put away.** The first pass that binds it again waits up to 0.3 s, even if it draws nothing. `Renderer::keep_at_hand` uses such things once in every frame. Anything big that can go undrawn for a while belongs there. Every mesh added to `props` is in it, listed or not. A program that draws with buffers or textures of its own has to use them in every frame itself.
 - **A long frame that comes back at the same moment on both flights of `--through` is ours.** One that does not is most likely the shared machine: there even an empty hand-in sometimes waits 40 to 80 ms.
 - **Only 16 bits of a draw's base vertex count.** Bind the buffer at an offset, or add the base to the indices. `examples/draw_offsets.rs` shows it.
-- **Each pipeline takes the driver a while.** Set them up side by side with `gpu::both`.
+- **Each pipeline takes the driver a while.** Set them up side by side with `gpu::both`. One that does not show from orbit goes in `Gpu::later`: it is made once the player has the controls, and until then its part is not drawn. `Renderer::new`, which captures and `bench` use, waits for all of them.
 - **An array indexed in a loop is slow in a fragment shader.** Vectors and a `switch` saved up to 1 ms on the ground.
 
 Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walking 25 in a 2880x1864 window. The ground is the dearest pass, 9 to 12. A start with planet and plants on disk takes about 4 s. Reading the ground textures from disk too would save 0.2 s of that for 19 MB, so they are still made at every start.
