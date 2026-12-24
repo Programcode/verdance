@@ -43,7 +43,12 @@ fn blend_frames(@builtin(global_invocation_id) id: vec3u) {
 
     var alone = true;
     if field.pick.z > 0.5 {
-        let away = textureLoad(distance_new, min(cell, traced - 1), 0).r;
+        // Clear sky beside a cloud moves with the cloud, or its edge would break into steps.
+        var away = 1e9;
+        for (var i = 0; i < 9; i++) {
+            let at = clamp(cell + vec2i(i % 3, i / 3) - 1, vec2i(0), traced - 1);
+            away = min(away, textureLoad(distance_new, at, 0).r);
+        }
         let uv = (vec2f(id.xy) + 0.5) * f32(field.steps.z) / frame.size;
         let before = frame.prev_view_proj * vec4f(view_ray(uv) * away + frame.eye_delta, 1.0);
         let ndc = before.xy / before.w;
@@ -62,7 +67,7 @@ fn blend_frames(@builtin(global_invocation_id) id: vec3u) {
             mean /= 9.0;
             let spread_by = sqrt(max(square / 9.0 - mean * mean, vec4f(0.0))) * 1.6 + 0.01;
             old = clamp(old, mean - spread_by, mean + spread_by);
-            now = mix(old, now, select(0.06, 0.3, fresh));
+            now = mix(old, now, select(0.06, select(0.3, 0.1, pattern == 1), fresh));
             alone = false;
         }
     }

@@ -62,7 +62,7 @@ impl Quality {
     fn budget(self) -> Budget {
         let (steps, light_steps, scale, pattern) = match self {
             Quality::Low => (32, 2, 3, 2),
-            Quality::Medium => (48, 3, 2, 2),
+            Quality::Medium => (48, 3, 2, 1),
             Quality::High => (72, 4, 2, 1),
             Quality::Still => (128, 4, 2, 1),
         };
