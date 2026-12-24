@@ -130,7 +130,10 @@ fn fs(in: Out) -> @location(0) vec4f {
     let v = -in.pos / dist;
     let up = up_at(in.pos);
     let altitude = length(in.pos - frame.planet_center) - frame.planet_radius;
-    let sea = (1.0 - smoothstep(1.5, 4.0, abs(altitude))) * (1.0 - puddle);
+    // Seen from hundreds of kilometres up, the mesh is so coarse that its flat squares dip metres below the round sea
+    // and only their corners would count as sea. From the moon's distance none of it shows.
+    let dip = 1.0e-11 * dist * dist * (1.0 - smoothstep(4.0e6, 6.0e6, dist));
+    let sea = (1.0 - smoothstep(1.5, 4.0, abs(altitude) - dip)) * (1.0 - puddle);
 
     let eu = normalize(face_u(in.face) - up * dot(face_u(in.face), up));
     let ev = normalize(face_v(in.face) - up * dot(face_v(in.face), up));
