@@ -4,6 +4,7 @@
 //! turns those into sound on the sound card's own thread. `Sound` ties the two together and carries the numbers across, one
 //! by one, so neither side ever waits for the other. `track` makes the sound of a scripted trip without any device.
 
+mod beast;
 mod creatures;
 mod dsp;
 mod ear;
@@ -22,6 +23,7 @@ pub use output::Sound;
 
 use crate::body::Bodies;
 use crate::trip::Script;
+use crate::weather::Weather;
 
 /// The rate sound is written to files at.
 const RATE: u32 = 48_000;
@@ -30,7 +32,7 @@ const FRAMES: u32 = 60;
 
 /// What the ear tells the mixer during part of a scripted trip, sixty times a second. It listens for a while before that,
 /// so that the first moment sounds like the middle of something.
-pub fn states(trip: &dyn Script, bodies: &Bodies, from: f64, to: f64) -> Vec<State> {
+pub fn states(trip: &dyn Script, bodies: &Bodies, clouds: Option<&Weather>, from: f64, to: f64) -> Vec<State> {
     let dt = 1.0 / FRAMES as f64;
     let mut ear = Ear::default();
     let before = 3 * FRAMES as i64;
@@ -38,7 +40,7 @@ pub fn states(trip: &dyn Script, bodies: &Bodies, from: f64, to: f64) -> Vec<Sta
     let all = (-before..count).map(|i| {
         let time = (from + i as f64 * dt).max(0.0);
         let view = trip.view(time);
-        let here = Here { bodies, view: &view, stance: trip.stance(time), lander: trip.lander(time).map(|l| l.0), ship: trip.ship(time) };
+        let here = Here { bodies, view: &view, stance: trip.stance(time), lander: trip.lander(time).map(|l| l.0), ship: trip.ship(time), clouds, beasts: None };
         ear.hear(&here, dt)
     });
     all.skip(before as usize).collect()

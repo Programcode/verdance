@@ -141,6 +141,8 @@ pub struct Walker {
     hind: End,
     front: End,
     pub speed: f64,
+    /// How often a foot has come down.
+    pub treads: u32,
     phase: f64,
     feet: Vec<Foot>,
     /// Where each leg comes in the stride.
@@ -192,6 +194,7 @@ impl Walker {
             hind,
             front,
             speed: 0.0,
+            treads: 0,
             phase: 0.0,
             feet,
             head: Spring::default(),
@@ -358,6 +361,7 @@ impl Walker {
                 if f.from.take().is_some() {
                     f.at = f.to;
                     f.yaw = yaw;
+                    self.treads += 1;
                 }
                 continue;
             }

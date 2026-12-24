@@ -50,12 +50,13 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Opens the sound card on a thread of its own. The game goes on, with or without one.
+    /// Opens the sound card on a thread of its own. The game goes on, with or without one. `VERDANCE_SOUND=off` leaves the card
+    /// alone, to see what sound costs.
     pub fn new(focused: bool) -> Self {
         let told = Arc::new(Told(std::array::from_fn(|_| AtomicU32::new(0))));
         let work = Arc::<Work>::default();
         #[cfg(not(target_os = "linux"))]
-        {
+        if std::env::var_os("VERDANCE_SOUND").is_none_or(|it| it != "off") {
             let (told, work) = (told.clone(), work.clone());
             std::thread::Builder::new().name("sound".into()).spawn(move || card::keep_playing(&told, &work)).ok();
         }
@@ -105,10 +106,12 @@ mod card {
     use std::time::{Duration, Instant};
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{Error, ErrorKind, Stream};
+    use cpal::{BufferSize, Error, ErrorKind, Stream, SupportedBufferSize};
 
     use super::super::Mixer;
     use super::{Told, Work};
+
+    const BUFFER: u32 = 1024;
 
     /// Play for as long as the game runs. When the device goes away, look for another one.
     pub fn keep_playing(told: &Arc<Told>, work: &Arc<Work>) {
@@ -127,7 +130,12 @@ mod card {
 
     fn open(told: &Arc<Told>, work: &Arc<Work>, lost: Sender<()>) -> Result<Stream, Error> {
         let device = cpal::default_host().default_output_device().ok_or(Error::new(ErrorKind::DeviceNotAvailable))?;
-        let config = device.default_output_config()?.config();
+        let usual = device.default_output_config()?;
+        let mut config = usual.config();
+        // Nobody hears a delay of 20 ms, and it leaves a busy processor time to spare.
+        if let SupportedBufferSize::Range { min, max } = *usual.buffer_size() {
+            config.buffer_size = BufferSize::Fixed(BUFFER.clamp(min, max));
+        }
         let ears = config.channels as usize;
         let mut mixer = Mixer::new(config.sample_rate as f32);
         let (told, work, trouble_work) = (told.clone(), work.clone(), work.clone());

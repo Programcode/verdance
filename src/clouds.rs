@@ -4,6 +4,8 @@
 //! cloud shadow map, then `draw` marches the layer at low resolution, blends it
 //! with the last frame and lays it over the image.
 
+use std::sync::Arc;
+
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, DVec4, Vec4};
 use wgpu::TextureFormat as Format;
@@ -12,6 +14,7 @@ use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, both, texture_entry};
 use crate::planet::{PLANET_RADIUS, Site, east_north_up};
 use crate::renderer::{Globals, Targets, color_pass};
 use crate::storm;
+use crate::weather::Weather;
 
 const FIELD: &str = include_str!("shaders/clouds_field.wgsl");
 /// `cloud_shadow(pos)`, for lit passes. Its bindings are group 1, 4 to 6.
@@ -25,7 +28,7 @@ const STORM_MAP: u32 = 1024;
 /// The winds that wind up the world's weather. Smooth, so a small map will do.
 const FLOW: u32 = 384;
 /// Half width of the fine weather map around the landmark.
-const SITE_REACH: f64 = 560_000.0;
+pub const SITE_REACH: f64 = 560_000.0;
 const SHADE: u32 = 256;
 const LEVELS: usize = 3;
 const BLUE: u32 = 64;
@@ -175,6 +178,8 @@ struct Sized {
 
 pub struct Clouds {
     pub shade: CloudShade,
+    /// How much cloud there is where, on the processor.
+    pub weather: Arc<Weather>,
     quality: Quality,
     site: Site,
     field: wgpu::Buffer,
@@ -204,7 +209,7 @@ impl Clouds {
     pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shade: CloudShade, site: &Site) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
         let drawing = compute | wgpu::ShaderStages::FRAGMENT;
-        let (((globe, near, storm), big), (fine, blue)) = both(
+        let ((([globe, near, storm], weather), big), (fine, blue)) = both(
             || both(|| paint_weather(gpu, site), || fill_noise(gpu, BIG_NOISE, 0)),
             || both(|| fill_noise(gpu, FINE_NOISE, 1), || blue_noise(gpu)),
         );
@@ -336,6 +341,7 @@ impl Clouds {
             blend_layout,
             over_layout,
             blue,
+            weather,
             sized,
             shade_at: [DVec4::ZERO; LEVELS],
             shade_axes: ShadeAxes::default(),
@@ -709,7 +715,8 @@ fn storm_axes(w: f32) -> [Vec4; 3] {
     [up.as_vec3().extend(w), east.as_vec3().extend(0.0), north.as_vec3().extend(0.0)]
 }
 
-fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
+/// Also returns what the processor gets to know of it.
+pub fn paint_weather(gpu: &Gpu, site: &Site) -> ([wgpu::TextureView; 3], Arc<Weather>) {
     use wgpu::BindingResource::{Sampler, TextureView};
     use wgpu::TextureViewDimension::{Cube, D2, D2Array};
     let compute = wgpu::ShaderStages::COMPUTE;
@@ -771,7 +778,7 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })
@@ -833,8 +840,8 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         drop(pass);
         texture
     });
-    gpu.queue.submit([encoder.finish()]);
-    (whole(&maps[0], Cube), whole(&maps[1], D2), whole(&maps[2], D2))
+    let weather = Weather::read(gpu, encoder, &maps, site);
+    ([whole(&maps[0], Cube), whole(&maps[1], D2), whole(&maps[2], D2)], weather)
 }
 
 /// Void and cluster: hand out ranks so that each new point lands in the emptiest spot.

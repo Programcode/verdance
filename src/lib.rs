@@ -44,3 +44,4 @@ pub mod terrain;
 pub mod trip;
 pub mod view;
 pub mod water;
+pub mod weather;

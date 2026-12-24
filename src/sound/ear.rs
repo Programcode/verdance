@@ -7,12 +7,14 @@ use glam::{DVec2, DVec3, Vec3Swizzles, Vec4Swizzles, dvec2, vec3};
 
 use super::mix::{Ground, State, Wave};
 use crate::body::Bodies;
+use crate::bowback::Heard;
 use crate::flight::{EMBER, MOON, PLANET, SHIP};
 use crate::planet::{PLANET_RADIUS, Surface, east_north_up};
 use crate::ship::{self, lift};
 use crate::storm;
 use crate::terrain::locate;
 use crate::view::View;
+use crate::weather::Weather;
 
 /// How the player sits or stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -34,6 +36,9 @@ pub struct Here<'a> {
     /// Where the lander is, if it is not simply around the eye.
     pub lander: Option<DVec3>,
     pub ship: ship::State,
+    /// The weather, if it is known, and the large animals that are near.
+    pub clouds: Option<&'a Weather>,
+    pub beasts: Option<[Heard; 2]>,
 }
 
 /// Ways to look for water and trees, all round.
@@ -76,7 +81,7 @@ pub struct Ear {
     /// Stretches of the shore that are listened to.
     shores: [DVec3; 3],
     stance: Stance,
-    flashes: [bool; 4],
+    flashes: [f64; 4],
     thunder: [(f64, f64, DVec3); ON_THE_WAY],
     clock: f64,
 }
@@ -104,7 +109,7 @@ impl Default for Ear {
             river: (1e4, 0.0, 0.0),
             shores: [DVec3::ZERO; 3],
             stance: Stance::default(),
-            flashes: [false; 4],
+            flashes: [f64::MIN; 4],
             thunder: [(f64::MAX, 0.0, DVec3::ZERO); ON_THE_WAY],
             clock: 0.0,
         }
@@ -202,7 +207,9 @@ impl Ear {
         toward(&mut s.rush, rush, ease(dt, 0.25));
         // Warm ground stirs the lowest few kilometres.
         let (storm, bolts) = storm::heard(here.view);
-        let rough = 0.22 + 0.45 * smooth(6_000.0, 2_500.0, high) * smooth(150.0, 700.0, above) + 0.5 * storm[0] as f64;
+        let cloud = if body == PLANET { here.clouds.map_or(0.0, |c| c.thick(eye)) } else { 0.0 };
+        toward(&mut s.cloud, cloud, ease(dt, 0.4));
+        let rough = 0.22 + 0.45 * cloud + 0.45 * smooth(6_000.0, 2_500.0, high) * smooth(150.0, 700.0, above) + 0.5 * storm[0] as f64;
         toward(&mut s.rough, rough.min(1.0), slow);
         let hover = if here.stance.aloft { 0.42 * (list[body].gravity() / 9.8).sqrt().min(1.0) * smooth(2_500.0, 120.0, above) } else { 0.0 };
         let effort = if here.stance.aloft { 0.10 + hover + 0.42 * ((1.0 + pull / 20.0).ln() / 6.9).min(1.0) } else { 0.0 };
@@ -272,16 +279,29 @@ impl Ear {
             wave.way = way(*shore) as f32;
         }
 
+        for i in 0..2 {
+            let beast = here.beasts.filter(|_| body == PLANET).map(|b| b[i]);
+            s.beast_away[i] = beast.map_or(1e4, |b| b.at.distance(eye)) as f32;
+            if let Some(b) = beast {
+                s.beast_way[i] = way(b.at) as f32;
+                s.beast_drinks[i] = b.drinks as u32 as f32;
+                s.treads[i] = b.treads;
+            }
+        }
+
         // Thunder comes later than the light.
         for (flash, bolt) in self.flashes.iter_mut().zip(bolts) {
-            let bright = bolt.w > 0.25;
-            if bright && !std::mem::replace(flash, bright) {
+            // One stroke flickers several times.
+            let dark = self.clock - *flash > 1.5;
+            if bolt.w > 0.25 {
+                *flash = self.clock;
+            }
+            if bolt.w > 0.25 && dark {
                 let far = bolt.xyz().length() as f64 * 0.75;
                 if far < 26_000.0 && air > 0.2 && let Some(free) = self.thunder.iter_mut().find(|t| t.0 == f64::MAX) {
                     *free = (self.clock + far / SOUND, far, bolt.xyz().as_dvec3().normalize());
                 }
             }
-            *flash = bright;
         }
         if let Some(t) = self.thunder.iter_mut().find(|t| t.0 <= self.clock) {
             let to = if body == SHIP { berth.rotation.inverse() * t.2 } else { t.2 };

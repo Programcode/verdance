@@ -86,7 +86,7 @@ fn the_way_down_has_its_arc() {
     use crate::trip::Trip;
     let bodies = test_bodies();
     let trip = Trip::new(&bodies.planet);
-    let s = states(&trip, bodies, 0.0, 172.0);
+    let s = states(&trip, bodies, None, 0.0, 172.0);
     let at = |seconds: f64| s[(seconds * FRAMES as f64) as usize];
     let roar = (0..99).max_by(|a, b| at(*a as f64).rush.total_cmp(&at(*b as f64).rush)).unwrap();
     println!("the air is loudest {roar} s into it, {:.2}", at(roar as f64).rush);

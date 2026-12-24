@@ -296,7 +296,7 @@ impl App {
                 (Some(_), Some(trip)) => (trip.stance(self.time), trip.lander(self.time)),
                 _ => (world.player.stance(), Some(world.player.lander())),
             };
-            let here = Here { bodies: world.bodies, view: &view, stance, lander: lander.map(|l| l.0), ship: world.renderer.ship.state() };
+            let here = Here { bodies: world.bodies, view: &view, stance, lander: lander.map(|l| l.0), ship: world.renderer.ship.state(), clouds: Some(&world.renderer.clouds.weather), beasts: world.bowbacks.heard() };
             self.sound.get_or_insert_with(|| Sound::new(s.window.has_focus())).hear(&here, dt);
         }
         // Nobody is waiting at the controls of a tour, so it starts complete.

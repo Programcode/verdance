@@ -93,6 +93,8 @@ Everything is made as it is heard, from noise, rings and simple waves (`src/soun
 - To add a sound that lasts, give `State` a number for how much of it there is and `Mixer` a part that makes it. To add one that happens, count it up in one of the last fields and strike it in `strikes.rs`.
 - What moves on screen and makes a sound follows the same formula in both places: `gust` is `wind_at` of forest.wgsl, `breaker` is `surf` of surf.wgsl, and thunder comes from the strokes in `storm.rs`, as much later as the sound needs to get here.
 - `out` in `State` is the door. Closed, everything outside comes through the hull dull and quiet. `air` takes away whatever air would carry. `room` is being inside the great ship.
+- `Weather` (`src/weather.rs`) knows how thick the cloud is around a point, from small copies of the painted weather maps that come back from the graphics card once. It knows clouds, not single billows.
+- `VERDANCE_SOUND=off` leaves the sound card alone. The `sound` job in `package.yml` flies the tour with and without it on a Mac and shows what sound costs.
 - Linux builds have no sound card, because that would need system packages to build. They write files: `capture --sound FILE`.
 
 ## Running
@@ -169,5 +171,5 @@ Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walkin
 | `src/flight.rs`, `src/places.rs`, `src/hud.rs`, `src/curious.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/away_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
 | `src/ember.rs`, `src/smoke.rs`, `shaders/ember*.wgsl`, `shaders/smoke.wgsl` | the burning world |
 | `src/ship/`, `src/ship_trip.rs`, `shaders/ship*.wgsl` | ship |
-| `src/sound.rs`, `src/sound/` | sound |
+| `src/sound.rs`, `src/sound/`, `src/weather.rs` | sound |
 | `src/gpu.rs`, `src/renderer.rs`, `src/props.rs`, `shaders/props*.wgsl`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |

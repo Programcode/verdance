@@ -326,7 +326,7 @@ impl Stroke {
         self.dull = [Soft::factor(5_200.0 / (0.5 + km * km * 0.55), rate), Soft::factor(900.0 / (0.6 + km * 0.42), rate)];
         // The stroke wanders on through the cloud, away from here or across.
         let long = rng.between(4.0, 9.0) + km * 0.35;
-        let loud = 1.15 / (1.0 + km * 0.62);
+        let loud = 1.2 / (1.0 + km * 0.45);
         let mut claps = [0.0; 5];
         for c in &mut claps[1..] {
             *c = long * rng.unit().powf(1.5);

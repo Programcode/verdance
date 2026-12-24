@@ -193,6 +193,14 @@ pub struct Bowbacks {
     patient: bool,
 }
 
+/// What there is to hear of one.
+#[derive(Clone, Copy, Debug)]
+pub struct Heard {
+    pub at: DVec3,
+    pub treads: u32,
+    pub drinks: bool,
+}
+
 /// What an animal looks like at one moment.
 struct Seen {
     pose: Pose,
@@ -301,6 +309,12 @@ impl Bowbacks {
         let Some(pair) = &self.pair else { return Vec::new() };
         let feet = pair.animals.iter().flat_map(|a| a.walker.planted().map(|(_, p)| p));
         feet.map(|p| Trunk { base: pair.map.out(p), radius: 0.4, height: 5.0 }).collect()
+    }
+
+    /// What there is to hear of both: where their heads are, how often a foot has come down, and whether they drink.
+    pub fn heard(&self) -> Option<[Heard; 2]> {
+        let pair = self.pair.as_ref()?;
+        Some(pair.animals.each_ref().map(|a| Heard { at: pair.map.out(a.walker.face().0), treads: a.walker.treads, drinks: a.mind.doing == Doing::Drinking(true) }))
     }
 
     /// What both are doing and where their heads are, for tests and pictures.

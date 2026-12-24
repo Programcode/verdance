@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 
 use bytemuck::{Pod, Zeroable, bytes_of, bytes_of_mut, cast_slice, cast_slice_mut};
 
+use super::beast::Beasts;
 use super::creatures::Creatures;
 use super::dsp::{BLOCK, Ceiling, Echo, Ears, Filter, Head, Level, Ring, Rng, Soft, Tuning, Wander, db, mix, smooth};
 use super::strikes::{Bubbles, Craft, Drops, Feet, Thunder};
@@ -59,6 +60,8 @@ pub struct State {
     /// 0 to 1: how hard air streams past the lander, how rough it is, how hard the engines work, how hot the hull still is.
     pub rush: f32,
     pub rough: f32,
+    /// How deep in a cloud it is.
+    pub cloud: f32,
     pub engine: f32,
     pub heat: f32,
     /// Metres to the lander, for someone outside.
@@ -85,6 +88,10 @@ pub struct State {
     pub car: f32,
     /// How much the ground of the burning world shakes here.
     pub fire: f32,
+    /// The two bowbacks: metres to each, their ways from north, and whether they drink.
+    pub beast_away: [f32; 2],
+    pub beast_way: [f32; 2],
+    pub beast_drinks: [f32; 2],
     /// How hard the last step or landing was. 1 is ordinary.
     pub force: f32,
     /// Metres to the last stroke of lightning and which side of the head it was on.
@@ -94,10 +101,12 @@ pub struct State {
     pub landings: u32,
     pub doors: u32,
     pub thunders: u32,
+    /// Footfalls of each bowback.
+    pub treads: [u32; 2],
 }
 
 /// The last few fields count, everything before them glides.
-const COUNTS: usize = 4;
+const COUNTS: usize = 6;
 
 /// Wind over the ground, in the leaves, past the ears.
 struct Wind {
@@ -200,6 +209,7 @@ pub struct Mixer {
     fresh: bool,
     on: Level,
     creatures: Creatures,
+    beasts: Beasts,
     wind: Wind,
     rush: Rush,
     engine: Engine,
@@ -245,7 +255,7 @@ impl Mixer {
         let shores = std::array::from_fn(|_| Shore { roar: Default::default(), wash: Default::default(), loud: Default::default(), head: Head::default() });
         let (fire_swell, lift_drift) = ([w(), w()], [w(), w()]);
         Self {
-            rate, now: State::default(), fresh: true, on: Level::default(), creatures: Creatures::new(), wind, rush, engine, hum, water, shores,
+            rate, now: State::default(), fresh: true, on: Level::default(), creatures: Creatures::new(), beasts: Beasts::new(&mut rng), wind, rush, engine, hum, water, shores,
             feet: Feet::new(), craft: Craft::new(), thunder: Thunder::new(), drops: Drops::default(),
             fire: Default::default(), fire_loud: Default::default(), fire_swell,
             lift: Default::default(), lift_loud: Level::default(), lift_phase: 0.0, lift_way: 0.0, lift_drift, lift_joint: Ring::default(),
@@ -286,6 +296,9 @@ impl Mixer {
             n.way = turn(b.way, t.way);
             (n.age, n.tall, n.next) = (t.age, t.tall, t.next);
         }
+        for i in 0..2 {
+            self.now.beast_way[i] = turn(before.beast_way[i], told.beast_way[i]);
+        }
         self.now.thunder = told.thunder;
         self.now.force = told.force;
         if (told.at[0] - before.at[0]).hypot(told.at[1] - before.at[1]) > 500.0 {
@@ -311,6 +324,7 @@ impl Mixer {
         let mut halls = Ears::default();
 
         self.creatures.next(&s, rate, &mut outside, &mut woods);
+        self.beasts.next(&s, &mut self.rng, rate, &mut outside, &mut woods);
         let gust = self.blow(&s, &mut outside);
         self.stream(&s, &mut inside);
         self.push(&s, &mut inside);
@@ -391,10 +405,11 @@ impl Mixer {
             let near = smooth(120.0, 25.0, s.above);
             let leaves = [0.037 * blown * s.trees * mix(0.5, 1.0, near), 0.021 * blown * s.trees * near];
             let tunings = [Tuning::new(mix(620.0, 980.0, gust.min(1.0)), 0.5, self.rate), Tuning::new(mix(2_500.0, 3_900.0, gust.min(1.0)), 0.55, self.rate)];
-            let past = 0.60 * gust.powf(1.7) * s.air * high * mix(1.0, 0.22, s.trees) * flutter;
+            // Someone in a gale turns an ear away.
+            let past = 0.60 * (gust / (1.0 + 0.25 * (gust - 0.9).max(0.0))).powf(1.7) * s.air * high * mix(1.0, 0.22, s.trees) * flutter;
             let deep = Tuning::new(70.0 + 130.0 * gust.min(1.5), 0.6, self.rate);
-            let howl = 0.34 * smooth(0.25, 0.9, gust) * s.bare * s.air.sqrt() * high;
-            let pipes: [Tuning; 3] = std::array::from_fn(|i| Tuning::new([270.0, 431.0, 688.0][i] * (0.32 * bends[i] + 0.25 * (gust - 0.4)).exp(), [7.0, 9.0, 10.0][i], self.rate));
+            let howl = 0.24 * smooth(0.35, 1.0, gust) * s.bare * (1.0 - 0.8 * s.green) * s.air.sqrt() * high;
+            let pipes: [Tuning; 3] = std::array::from_fn(|i| Tuning::new([270.0, 431.0, 688.0][i] * (0.32 * bends[i] + 0.25 * (gust - 0.4)).exp(), [4.0, 5.0, 6.0][i], self.rate));
             let out = if ear == 0 { &mut out.left } else { &mut out.right };
             let mut white = [0.0; BLOCK];
             white.iter_mut().for_each(|x| *x = rng.white());
@@ -425,6 +440,8 @@ impl Mixer {
             let levels = [2.1 * deep, 0.50 * r.min(0.90).powf(3.0) * (1.0 + 0.1 * shakes[1] * s.rough), 0.060 * r.powf(1.25) * (1.0 - 0.35 * r)];
             let low = Tuning::new(48.0 + 95.0 * r, 0.7, self.rate);
             let body = Tuning::new((165.0f32.ln() + 0.95 * r + 0.07 * shakes[0]).exp(), 0.55, self.rate);
+            // Inside a cloud droplets hiss on the hull, and everything else sounds from further off.
+            let levels = [levels[0] * (1.0 - 0.15 * s.cloud), levels[1] * (1.0 - 0.35 * s.cloud), levels[2] + s.cloud * r * 0.030 * (1.0 + 0.5 * shakes[1])];
             let hiss = [Tuning::new(900.0 + 500.0 * r, 0.6, self.rate), Tuning::new(1_900.0 + 1_300.0 * r, 0.6, self.rate)];
             let hull = [Tuning::new(63.0, 7.0, self.rate), Tuning::new(97.0, 8.0, self.rate), Tuning::new(151.0, 9.0, self.rate)];
             let out = if ear == 0 { &mut out.left } else { &mut out.right };
@@ -462,7 +479,7 @@ impl Mixer {
             let hz = (34.0 + 62.0 * v.powf(0.8)) * [1.0, 1.007][fan] * (1.0 + 0.028 * drift + 0.003 * flutter);
             let step = hz / self.rate;
             // Without air nothing but the frame carries it here.
-            let loud = 0.082 * turning * (0.22 + 0.78 * v) * closed * mix(0.16, 1.0, s.air.powf(0.4));
+            let loud = 0.060 * turning * (0.22 + 0.78 * v) * closed * mix(0.16, 1.0, s.air.powf(0.4));
             // Brighter the harder they work.
             let bright = mix(0.42, 0.66, v);
             let phase = &mut e.phase[fan];
@@ -481,7 +498,7 @@ impl Mixer {
             });
             let wash = Tuning::new(mix(240.0, 520.0, v), 0.7, self.rate);
             let air = mix(0.15, 1.0, s.air.sqrt());
-            e.wash_loud[fan].over(0.20 * v.powf(1.4) * turning * air * closed, |i, g| sound[i] += e.wash[fan].band(rng.white(), &wash) * g);
+            e.wash_loud[fan].over(0.26 * v.powf(1.3) * turning * air * closed, |i, g| sound[i] += e.wash[fan].band(rng.white(), &wash) * g);
         }
         for i in 0..BLOCK {
             out.left[i] += sound[0][i] * 0.8 + sound[1][i] * 0.45;
@@ -503,9 +520,9 @@ impl Mixer {
             (47.0, 7.0, 0.0080 * cabin),
             (83.0, 11.0, 0.0050 * cabin),
             (137.0, 13.0, 0.0022 * cabin + 0.0013 * suit),
-            (36.5 + 9.0 * s.thrust, 9.0, ship * (0.032 + 0.058 * s.thrust)),
-            (57.0 + 14.0 * s.thrust, 10.0, ship * (0.021 + 0.040 * s.thrust)),
-            (91.0 + 24.0 * s.thrust, 9.0, ship * (0.008 + 0.030 * s.thrust)),
+            (36.5 + 9.0 * s.thrust, 5.5, ship * (0.032 + 0.058 * s.thrust)),
+            (57.0 + 14.0 * s.thrust, 6.0, ship * (0.021 + 0.040 * s.thrust)),
+            (91.0 + 24.0 * s.thrust, 6.0, ship * (0.008 + 0.030 * s.thrust)),
         ];
         for (drone, (hz, q, loud)) in h.drones.iter_mut().zip(drones) {
             drone.next(hz, q, loud, rng, self.rate, out);
@@ -544,7 +561,7 @@ impl Mixer {
         let (w, rng) = (&mut self.water, &mut self.rng);
         let away = s.shore.hypot(s.above * 0.8).max(1.5);
         let high = s.air * (1.0 - s.room);
-        let near = high * (3.0 / (away + 1.5)).min(1.0) * smooth(260.0, 90.0, away);
+        let near = high * (5.0 / (away + 3.5)).min(1.0) * smooth(260.0, 90.0, away);
         let turn = s.shore_way - s.heading;
         // Close by it is all around that side, from further off it comes from one place.
         let side = turn.sin() * smooth(0.5, 6.0, s.shore) * 0.9;

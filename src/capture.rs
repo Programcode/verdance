@@ -346,7 +346,7 @@ pub fn run(args: &[String]) {
 }
 
 /// The trip that was asked for.
-fn script<'a>(o: &Options, planet: &'a Arc<Planet>, forest: &Placement) -> Box<dyn Script + 'a> {
+fn script<'a>(o: &Options, planet: &'a Arc<Planet>, forest: &Arc<Placement>) -> Box<dyn Script + 'a> {
     if let Some(to) = o.away {
         away_trip::script(Sun::bodies(planet.clone()), to)
     } else if o.anywhere {
@@ -362,13 +362,14 @@ fn script<'a>(o: &Options, planet: &'a Arc<Planet>, forest: &Placement) -> Box<d
     }
 }
 
-/// Write the sound of a trip. Needs no graphics card.
+/// Write the sound of a trip. Needs no graphics card, but without one it does not know where the clouds are.
 fn listen(o: &Options, file: &Path) {
     let planet = Arc::new(Planet::new(1));
-    let forest = crate::forest::placement(&planet);
+    let forest = Arc::new(crate::forest::placement(&planet));
     let trip = script(o, &planet, &forest);
+    let clouds = crate::weather::now(planet.site());
     let start = Instant::now();
-    let states = crate::sound::states(&*trip, &Sun::bodies(planet.clone()), o.from, o.to);
+    let states = crate::sound::states(&*trip, &Sun::bodies(planet.clone()), clouds.as_deref(), o.from, o.to);
     let heard = start.elapsed();
     crate::sound::track(&states, file).expect("could not write the sound");
     let seconds = states.len() as f64 / 60.0;
