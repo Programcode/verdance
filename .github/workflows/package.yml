@@ -3,13 +3,14 @@
 #   pictures  the named shots on the Mac runner's Metal device, checked against Linux
 #   film      the whole trip as in play, 30 frames a second with live loading, on the Mac runner
 #   bench     frame times on the Mac runner's Metal device, a slice of an M1
+#   sound     what sound costs there: the trip in a window without a sound card, then with one, recorded
 name: package
 on:
   workflow_dispatch:
     inputs:
       job:
         type: choice
-        options: [package, pictures, film, bench]
+        options: [package, pictures, film, bench, sound]
         default: package
       arguments:
         description: Extra arguments for `verdance bench`, or for `verdance capture` in a film
@@ -205,3 +206,43 @@ jobs:
         with: { name: film, path: film }
       - name: The ground was there all along
         run: jq -e '.summary.ground_too_coarse_worst < 0.1' film/metrics.json
+
+  sound:
+    if: inputs.job == 'sound'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: fast-macos-15-${{ github.sha }}
+          restore-keys: fast-macos-15-
+      - run: cargo build --profile fast
+      - name: Make it without a card
+        run: |
+          mkdir heard
+          ./target/fast/verdance capture --sound heard/landing.wav | tee heard/made.log
+      - name: The trip as this machine is
+        run: |
+          system_profiler SPAudioDataType | tee heard/cards-before.log
+          VERDANCE_FRAMES=heard/before.csv ./target/fast/verdance tour 2>&1 | tee heard/before.log
+      - name: The trip with a sound card that can be recorded
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew install -q --cask blackhole-2ch
+          command -v ffmpeg || brew install -q ffmpeg
+          sudo killall coreaudiod || true
+          sleep 5
+          system_profiler SPAudioDataType | tee heard/cards-with.log
+          VERDANCE_FRAMES=heard/with.csv ./target/fast/verdance tour > heard/with.log 2>&1 &
+          game=$!
+          timeout 420 ffmpeg -loglevel error -f avfoundation -i ":BlackHole 2ch" -t 240 -c:a flac heard/recorded.flac < /dev/null || echo "could not record"
+          sleep 1; ps -M -p $game || true
+          wait $game
+          cat heard/with.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: heard, path: heard }

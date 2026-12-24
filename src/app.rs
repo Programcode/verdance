@@ -167,6 +167,9 @@ pub fn run(watch: Option<Watch>) {
     events.run_app(&mut app).unwrap();
     if let Some(tour) = app.tour {
         tour.report();
+        if let Some(sound) = &app.sound {
+            println!("{}", sound.report());
+        }
     }
 }
 

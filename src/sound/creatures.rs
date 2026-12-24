@@ -39,9 +39,10 @@ enum Kind {
 }
 
 /// Who lives here.
-const CAST: [Kind; 15] = [
+const CAST: [Kind; 22] = [
     Kind::Whistler, Kind::Whistler, Kind::Runner, Kind::Runner, Kind::Cooer, Kind::Cooer, Kind::Cooer, Kind::Chipper, Kind::Chipper,
-    Kind::Chipper, Kind::Fluter, Kind::Fluter, Kind::Popper, Kind::Popper, Kind::Giant,
+    Kind::Chipper, Kind::Chipper, Kind::Chipper, Kind::Fluter, Kind::Fluter, Kind::Fluter, Kind::Fluter, Kind::Runner, Kind::Whistler, Kind::Cooer,
+    Kind::Popper, Kind::Popper, Kind::Giant,
 ];
 
 struct Caller {
@@ -220,8 +221,8 @@ impl Caller {
             Kind::Whistler => (0.11, [0.03, 0.01], 0.45, 60.0),
             Kind::Runner => (0.075, [0.06, 0.02], 0.0, 40.0),
             Kind::Cooer => (0.12, [0.16, 0.05], 0.0, 50.0),
-            Kind::Chipper => (0.028, [0.02, 0.0], 0.0, 25.0),
-            Kind::Fluter => (0.075, [0.09, 0.03], 0.12, 40.0),
+            Kind::Chipper => (0.036, [0.02, 0.0], 0.0, 25.0),
+            Kind::Fluter => (0.088, [0.09, 0.03], 0.12, 40.0),
             Kind::Popper => (0.05, [0.12, 0.0], 0.0, 25.0),
             Kind::Giant => (0.42, [0.42, 0.22], 0.10, 110.0),
         };
@@ -231,7 +232,7 @@ impl Caller {
         let swell = (t.powf(0.7) * std::f32::consts::PI).sin().max(0.0).powf(1.3);
         self.tremble = (self.tremble + dt * 11.0 * self.tune) % 1.0;
         let tremble = 1.0 - tremble * smooth(0.25, 0.7, t) * (0.5 + 0.5 * (self.tremble * TAU).sin());
-        let loud = own * awake * swell * tremble * note.loud * reach / (away + reach * 0.4) * if self.kind == Kind::Giant { 1.0 } else { ear.life };
+        let loud = own * awake * swell * tremble * note.loud * reach / (away + reach * 0.4) * if self.kind == Kind::Giant { smooth(0.0, 0.5, ear.life) } else { ear.life };
         let [a, b, c] = note.hz.map(f32::ln);
         // Through all three points.
         let hz = if t < 0.5 { mix(a, b, smooth(0.0, 1.0, t * 2.0)) } else { mix(b, c, smooth(0.0, 1.0, t * 2.0 - 1.0)) }.exp();
@@ -321,8 +322,8 @@ impl Singer {
         // More of them as the light goes, and softer by day.
         let dusk = mix(0.35, 1.0, smooth(0.5, 0.0, s.sun));
         // Those that never pause are further off, and come and go.
-        let own = if self.every == 0.0 { 0.011 * (1.0 + 0.5 * (self.time * 0.41 + self.way).sin()) } else { 0.026 };
-        let loud = own * self.awake * beat * dusk * ear.life * 9.0 / (self.away + 5.0);
+        let own = if self.every == 0.0 { 0.011 * (1.0 + 0.5 * (self.time * 0.41 + self.way).sin()) } else { 0.034 };
+        let loud = own * self.awake * beat * dusk * ear.small * 9.0 / (self.away + 5.0);
         let step = self.hz * (1.0 + 0.004 * (self.time * 0.9 + self.way).sin()) / ear.rate;
         let mut sound = [0.0; BLOCK];
         let phase = &mut self.phase;
@@ -394,6 +395,8 @@ struct Listening {
     dt: f32,
     /// How much lives around here.
     life: f32,
+    /// The same for whatever sings in the grass as well.
+    small: f32,
 }
 
 pub struct Creatures {
@@ -419,8 +422,9 @@ impl Creatures {
 
     pub fn next(&mut self, s: &State, rate: f32, out: &mut Ears, echo: &mut Ears) {
         // Nothing carries up from the trees to a lander high above them, and most keep still in the rain.
-        let life = s.trees * smooth(420.0, 60.0, s.above) * s.air * (1.0 - 0.8 * s.rain);
-        if life < 0.001 {
+        let carries = 1.7 * smooth(420.0, 60.0, s.above) * s.air * (1.0 - 0.8 * s.rain);
+        let (life, small) = (carries * s.trees, carries * s.trees.max(0.5 * s.green));
+        if small < 0.001 {
             return;
         }
         let dt = BLOCK as f32 / rate;
@@ -429,9 +433,9 @@ impl Creatures {
             let tuning = Tuning::new(5_600.0 + 500.0 * (swell - 1.0), 1.6, rate);
             let out = if ear == 0 { &mut out.left } else { &mut out.right };
             let (filter, rng) = (&mut self.many[ear], &mut self.rng);
-            self.many_loud[ear].over(0.0075 * life * swell, |i, g| out[i] += filter.band(rng.white(), &tuning) * g);
+            self.many_loud[ear].over(0.0115 * small * swell, |i, g| out[i] += filter.band(rng.white(), &tuning) * g);
         }
-        let ear = Listening { rate, dt, life };
+        let ear = Listening { rate, dt, life, small };
         for c in &mut self.callers {
             c.next(s, &ear, &mut self.rng, out, echo);
         }

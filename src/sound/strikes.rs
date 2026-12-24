@@ -398,7 +398,7 @@ impl Drops {
         let leaf = [Tuning::new(mix(3_600.0, 1_700.0, s.trees), 0.9, rate), Tuning::new(mix(6_800.0, 4_400.0, s.trees), 0.8, rate)];
         let hull = [Tuning::new(255.0, 5.0, rate), Tuning::new(470.0, 6.0, rate), Tuning::new(815.0, 7.0, rate)];
         let bed = [Tuning::new(1_300.0, 0.5, rate), Tuning::new(5_200.0, 0.5, rate)];
-        let (many, on_hull) = (rain * 900.0 / rate, rain * 420.0 / rate);
+        let (many, on_hull) = (rain * 900.0 / rate, rain * (420.0 + 900.0 * s.rush) / rate);
         for ear in 0..2 {
             let (out, own) = if ear == 0 { (&mut outside.left, &mut inside.left) } else { (&mut outside.right, &mut inside.right) };
             for i in 0..BLOCK {
@@ -410,7 +410,7 @@ impl Drops {
                 out[i] += x * rain.sqrt() * 0.36 + bed * rain;
                 let knock = hit(rng, on_hull);
                 let ring: f32 = (0..3).map(|k| self.hull[ear][k].band(knock, &hull[k]) * [3.2, 2.4, 1.2][k]).sum();
-                own[i] += ring * db(-7.0) * (1.0 - s.out) * (1.0 - s.room);
+                own[i] += ring * db(-7.0 + 7.0 * s.rush) * (1.0 - s.out) * (1.0 - s.room);
             }
         }
     }

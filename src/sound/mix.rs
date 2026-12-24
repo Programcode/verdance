@@ -63,9 +63,11 @@ pub struct State {
     pub heat: f32,
     /// Metres to the lander, for someone outside.
     pub lander: f32,
-    /// Wind at the left and the right, 0 calm to 1 a gust, more in a storm. How much grows around, and how bare and high it is.
+    /// Wind at the left and the right, 0 calm to 1 a gust, more in a storm. How much of what is around is
+    /// forest, how much is green at all, and how bare and high it is.
     pub gusts: [f32; 2],
     pub trees: f32,
+    pub green: f32,
     pub bare: f32,
     pub rain: f32,
     /// Metres to the nearest fresh water, its way from north, and how fast it runs, 0 to 1.
@@ -343,15 +345,15 @@ impl Mixer {
         let mut swell = 0.0;
         let bends: [f32; 3] = std::array::from_fn(|i| w.bend[i].on(dt * [0.11, 0.07, 0.05][i], rng));
         for ear in 0..2 {
-            let gust = (s.gusts[ear] + 0.10 * w.slow[ear].on(dt * 0.7, rng)).max(0.0);
+            let gust = (s.gusts[ear] + 0.16 * w.slow[ear].on(dt * 0.4, rng)).max(0.0);
             let flutter = 1.0 + 0.30 * w.quick[ear].on(dt * 7.0, rng);
             swell += gust * 0.5;
             // Leaves only speak up once they move, and then quickly.
-            let blown = gust * gust * flutter * s.air * high;
+            let blown = gust.powf(1.25) * flutter * s.air * high;
             let near = smooth(120.0, 25.0, s.above);
-            let leaves = [0.062 * blown * s.trees * mix(0.5, 1.0, near), 0.040 * blown * s.trees * near];
+            let leaves = [0.046 * blown * s.trees * mix(0.5, 1.0, near), 0.027 * blown * s.trees * near];
             let tunings = [Tuning::new(mix(620.0, 980.0, gust.min(1.0)), 0.5, self.rate), Tuning::new(mix(2_500.0, 3_900.0, gust.min(1.0)), 0.55, self.rate)];
-            let past = 0.60 * gust.powf(1.7) * s.air * high * mix(1.0, 0.35, s.trees) * flutter;
+            let past = 0.60 * gust.powf(1.7) * s.air * high * mix(1.0, 0.22, s.trees) * flutter;
             let deep = Tuning::new(70.0 + 130.0 * gust.min(1.5), 0.6, self.rate);
             let howl = 0.34 * smooth(0.25, 0.9, gust) * s.bare * s.air.max(0.3 * s.bare) * high;
             let pipes: [Tuning; 3] = std::array::from_fn(|i| Tuning::new([270.0, 431.0, 688.0][i] * (0.32 * bends[i] + 0.25 * (gust - 0.4)).exp(), [7.0, 9.0, 10.0][i], self.rate));
@@ -374,14 +376,15 @@ impl Mixer {
     fn stream(&mut self, s: &State, out: &mut Ears) {
         let dt = BLOCK as f32 / self.rate;
         let (w, rng) = (&mut self.rush, &mut self.rng);
-        let r = s.rush.clamp(0.0, 1.0);
+        // Leaves room for the rain on the hull.
+        let r = s.rush.clamp(0.0, 1.0) * (1.0 - 0.22 * s.rain);
         let shakes = [w.shake[0].on(dt * 1.1, rng), w.shake[1].on(dt * 4.7, rng), w.shake[2].on(dt * 9.0, rng)];
         let closed = 1.0 - s.out;
         for ear in 0..2 {
             let side = if ear == 0 { 1.0 } else { -1.0 };
             let buffet = 1.0 + 0.16 * shakes[0] + s.rough * (0.40 * shakes[1] + 0.22 * shakes[2] * side);
-            let deep = r.powf(2.6) * buffet.max(0.1);
-            let levels = [2.1 * deep, 0.50 * r.powf(2.1) * (1.0 + 0.1 * shakes[1] * s.rough), 0.060 * r.powf(1.25) * (1.0 - 0.35 * r)];
+            let deep = 1.55 * r.min(0.90).powf(3.6) * buffet.max(0.1);
+            let levels = [2.1 * deep, 0.62 * r.min(0.90).powf(3.0) * (1.0 + 0.1 * shakes[1] * s.rough), 0.060 * r.powf(1.25) * (1.0 - 0.35 * r)];
             let low = Tuning::new(48.0 + 95.0 * r, 0.7, self.rate);
             let body = Tuning::new((165.0f32.ln() + 0.95 * r + 0.07 * shakes[0]).exp(), 0.55, self.rate);
             let hiss = [Tuning::new(900.0 + 500.0 * r, 0.6, self.rate), Tuning::new(1_900.0 + 1_300.0 * r, 0.6, self.rate)];
@@ -418,7 +421,8 @@ impl Mixer {
             let drift = e.drift[fan].on(dt * 0.6, rng);
             let hz = (34.0 + 62.0 * v.powf(0.8)) * [1.0, 1.007][fan] * (1.0 + 0.006 * drift);
             let step = hz / self.rate;
-            let loud = 0.10 * turning * (0.22 + 0.78 * v) * closed;
+            // Without air nothing but the frame carries it here.
+            let loud = 0.10 * turning * (0.22 + 0.78 * v) * closed * mix(0.16, 1.0, s.air.powf(0.4));
             // Brighter the harder they work.
             let bright = mix(0.42, 0.66, v);
             let phase = &mut e.phase[fan];

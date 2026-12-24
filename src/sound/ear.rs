@@ -54,9 +54,10 @@ struct Ray {
     fresh: Option<DVec3>,
     sea: Option<DVec3>,
     trees: f64,
+    green: f64,
     /// The same while it is being worked out, and how many looks counted for the trees.
     found: [Option<DVec3>; 2],
-    sum: f64,
+    sum: [f64; 2],
     count: f64,
 }
 
@@ -133,13 +134,14 @@ impl Ear {
         let air = if body == PLANET { (-high.max(0.0) / 8_000.0).exp() } else { 0.0 };
 
         let (speed, pull) = match self.before {
-            Some((b, p, v)) if b == body => {
+            // A cut from one place to another is not a flight.
+            Some((b, p, v)) if b == body && p.distance(place) < 200_000.0 => {
                 let now = (place - p) / dt;
                 (now, now - v)
             }
             _ => (DVec3::ZERO, DVec3::ZERO),
         };
-        let first = self.before.is_none_or(|(b, ..)| b != body);
+        let first = self.before.is_none_or(|(b, p, _)| b != body || p.distance(place) > 200_000.0);
         self.before = Some((body, place, speed));
         let pull = pull.length() / dt;
 
@@ -160,7 +162,8 @@ impl Ear {
         }
         let open = s.doors % 2 == 1;
         if (!open && s.out > 0.0 && here.stance.out > was.out) || (open && here.stance.out < was.out) {
-            s.doors += 1;
+            // Two at once are none.
+            s.doors += 1 + first as u32;
         }
 
         // A map that stays put, for everything that has a place of its own.
@@ -195,16 +198,16 @@ impl Ear {
         // Flight. Air pressure is felt and heard by its powers of ten.
         let fast = if body == SHIP { 0.0 } else { speed.length() };
         let press = 0.6 * air * fast * fast;
-        let rush = ((press / 3.0).max(1.0).log10() / 5.2).min(1.0) * (1.0 - here.stance.out);
+        let rush = ((press / 3.0).max(1.0).log10() / 6.4).min(1.0) * (1.0 - here.stance.out);
         toward(&mut s.rush, rush, ease(dt, 0.25));
         // Warm ground stirs the lowest few kilometres.
         let (storm, bolts) = storm::heard(here.view);
         let rough = 0.22 + 0.45 * smooth(6_000.0, 2_500.0, high) * smooth(150.0, 700.0, above) + 0.5 * storm[0] as f64;
         toward(&mut s.rough, rough.min(1.0), slow);
-        let hover = if here.stance.aloft { 0.42 * (list[body].gravity() / 9.8).sqrt().min(1.0) * smooth(9_000.0, 300.0, above) } else { 0.0 };
+        let hover = if here.stance.aloft { 0.42 * (list[body].gravity() / 9.8).sqrt().min(1.0) * smooth(2_500.0, 120.0, above) } else { 0.0 };
         let effort = if here.stance.aloft { 0.10 + hover + 0.42 * ((1.0 + pull / 20.0).ln() / 6.9).min(1.0) } else { 0.0 };
         toward(&mut s.engine, effort, ease(dt, if here.stance.aloft { 0.35 } else { 0.1 }));
-        let heat = smooth(0.62, 0.95, rush);
+        let heat = smooth(0.52, 0.85, rush);
         let warm = s.heat as f64;
         toward(&mut s.heat, heat, ease(dt, if heat > warm { 6.0 } else { 55.0 }));
         s.lander = here.lander.map_or(0.0, |l| l.distance(eye)) as f32;
@@ -214,8 +217,10 @@ impl Ear {
         let gale = 1.0 + storm[3] as f64;
         // What grows around, and how much of the way round is water.
         let mean = self.rays.iter().map(|r| r.trees).sum::<f64>() / RAYS as f64;
-        let trees = if near_ground { mean * smooth(1_500.0, 300.0, above) } else { 0.0 };
+        let trees = if near_ground { mean.powf(0.6) * smooth(1_500.0, 300.0, above) } else { 0.0 };
         toward(&mut s.trees, trees, slow);
+        let green = self.rays.iter().map(|r| r.green).sum::<f64>() / RAYS as f64;
+        toward(&mut s.green, if near_ground { green } else { 0.0 }, slow);
         let bare = if near_ground { smooth(900.0, 2_600.0, high - above) * (1.0 - 0.8 * mean) } else { 0.0 };
         toward(&mut s.bare, bare, slow);
         for (ear, side) in [-1.0, 1.0].into_iter().enumerate() {
@@ -340,8 +345,10 @@ impl Ear {
             let far = FIRST * FURTHER.powi(k as i32);
             let look = |far: f64| planet.surface((place + toward * far).normalize(), far * 0.08);
             let s = look(far);
-            if far < 260.0 {
-                ray.sum += s.forest as f64;
+            // The first steps say more about where the feet are than about where the player is.
+            if (12.0..260.0).contains(&far) {
+                ray.sum[0] += s.forest as f64;
+                ray.sum[1] += (s.water <= s.height) as u32 as f64 * (s.moisture * 1.6).min(1.0) as f64 * (1.0 - (s.rock + s.snow + s.sand).min(1.0)) as f64;
                 ray.count += 1.0;
             }
             let sea = s.height < 0.0 && s.water <= 0.0;
@@ -362,8 +369,8 @@ impl Ear {
                 continue;
             }
             [ray.fresh, ray.sea] = std::mem::take(&mut ray.found);
-            ray.trees = ray.sum / ray.count.max(1.0);
-            (ray.sum, ray.count) = (0.0, 0.0);
+            [ray.trees, ray.green] = ray.sum.map(|x| x / ray.count.max(1.0));
+            (ray.sum, ray.count) = ([0.0; 2], 0.0);
             self.at = ((i + 5) % RAYS, 0);
         }
     }
