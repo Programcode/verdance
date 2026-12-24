@@ -159,8 +159,16 @@ pub fn run(args: &[String]) {
     }
     // Where each shot starts, and whether the camera moves.
     let stretch = |n: &str| STRETCHES.iter().find(|s| s.0 == n).map(|s| s.1);
-    if let Some(n) = names.iter().find(|n| stretch(n).or(trip::shot_time(n)).is_none() && away_trip::body_of(n).is_none()) {
-        fail(&format!("no shot called {n}"));
+    // An older version timed for comparison lacks the newest shots, and does the rest.
+    names.retain(|n| {
+        let known = stretch(n).or(trip::shot_time(n)).is_some() || away_trip::body_of(n).is_some();
+        if !known {
+            eprintln!("skipping {n}, there is no such shot");
+        }
+        known
+    });
+    if names.is_empty() {
+        fail("nothing left to time");
     }
 
     let mut clock = Instant::now();
