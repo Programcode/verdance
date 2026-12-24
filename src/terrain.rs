@@ -415,12 +415,12 @@ impl Terrain {
         let instances: Vec<Instance> = self.drawn.iter().map(|d| self.instance(d.id)).collect();
         gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
         let nearest = self.globes.iter().min_by(|a, b| a.body.altitude(self.eye).total_cmp(&b.body.altitude(self.eye)));
-        self.rocks.update(gpu, &*nearest.expect("there is always a planet").body, self.eye);
+        let strewn = self.rocks.update(gpu, &*nearest.expect("there is always a planet").body, self.eye);
         self.stats.tiles_loaded = self.tiles.len();
         self.stats.tiles_drawn = self.drawn.len();
         self.stats.finest_level = self.drawn.iter().map(|d| d.id.level).max().unwrap_or(0);
         self.stats.update_ms = start.elapsed().as_secs_f32() * 1e3;
-        settled
+        settled && strewn
     }
 
     /// Set every level's range, stopping short of tiles that are not loaded, and request those.

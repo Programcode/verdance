@@ -14,6 +14,8 @@ use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
 /// Metres around the eye that have rocks.
 const REACH: f64 = 260.0;
 const MOST: usize = 4096;
+/// Cells filled in one frame, which takes well under a millisecond.
+const FILLS_PER_FRAME: usize = 30;
 /// A rock is drawn once it is this wide beside its distance, and full size at half as much again.
 const SMALLEST: f32 = 0.0035;
 /// Wider than this beside its distance, it gets the finer mesh.
@@ -45,6 +47,8 @@ pub struct Rocks {
     meshes: Vec<[Range<u32>; 2]>,
     instances: wgpu::Buffer,
     cells: HashMap<TileId, Vec<Rock>>,
+    /// Cells near the eye still to be filled.
+    empty: Vec<TileId>,
     /// Where the eye was when the cells were last gathered.
     gathered: DVec3,
     draws: Vec<(Range<u32>, Range<u32>)>,
@@ -135,23 +139,28 @@ impl Rocks {
                 mapped_at_creation: false,
             }),
             cells: HashMap::new(),
+            empty: Vec::new(),
             gathered: DVec3::INFINITY,
             draws: Vec::new(),
         }
     }
 
-    /// Lay out the rocks around the eye on `body`.
-    pub fn update(&mut self, gpu: &Gpu, body: &dyn Ground, eye: DVec3) {
+    /// Lay out the rocks around the eye on `body`. True once all are there.
+    pub fn update(&mut self, gpu: &Gpu, body: &dyn Ground, eye: DVec3) -> bool {
         self.draws.clear();
         // Too high to make out even the largest.
         if body.has_air() || body.altitude(eye) - body.height(body.up(eye), 100.0) > 900.0 {
             self.cells.clear();
+            self.empty.clear();
             self.gathered = DVec3::INFINITY;
-            return;
+            return true;
         }
         if !(self.gathered.distance(eye) < 8.0) {
             self.gathered = eye;
             self.gather(body, eye);
+        }
+        for id in self.empty.split_off(self.empty.len().saturating_sub(FILLS_PER_FRAME)) {
+            self.cells.insert(id, fill(body, id));
         }
         let mut sorted: Vec<Vec<Instance>> = vec![Vec::new(); SHAPES * 2];
         for rock in self.cells.values().flatten() {
@@ -173,9 +182,10 @@ impl Rocks {
             }
         }
         gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&all));
+        self.empty.is_empty()
     }
 
-    /// Keep the cells near the eye, and fill new ones.
+    /// Keep the cells near the eye, and list the new ones.
     fn gather(&mut self, body: &dyn Ground, eye: DVec3) {
         let level = finest_level(body.radius()) - 1;
         let up = body.up(eye);
@@ -194,15 +204,13 @@ impl Rocks {
             })
             .collect();
         self.cells.retain(|id, _| near.contains(id));
-        for id in near {
-            self.cells.entry(id).or_insert_with(|| fill(body, id));
-        }
+        self.empty = near.into_iter().filter(|id| !self.cells.contains_key(id)).collect();
     }
 
-    /// Where the nearest rock over `size` metres is. For pictures.
-    pub fn nearest(&self, eye: DVec3, size: f32) -> Option<DVec3> {
-        let big = self.cells.values().flatten().filter(|r| r.size > size).map(|r| r.at);
-        big.min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))
+    /// Middle and width of every rock wider than `size` metres within `reach`, to bump into.
+    pub fn near(&self, position: DVec3, reach: f64, size: f32) -> impl Iterator<Item = (DVec3, f32)> {
+        let all = self.cells.values().flatten().map(|r| (r.at, r.size));
+        all.filter(move |(at, wide)| *wide > size && at.distance(position) < reach)
     }
 
     /// Bind groups are already set, as for the ground.
@@ -246,7 +254,7 @@ fn fill(body: &dyn Ground, id: TileId) -> Vec<Rock> {
             if dir.distance(landing) * body.radius() < 9.0 + size as f64 * 8.0 {
                 return None;
             }
-            let at = body.center() + dir * (body.radius() + body.height(dir, 0.0) + size as f64 * 0.12);
+            let at = body.center() + dir * (body.radius() + body.height(dir, 0.0) + size as f64 * 0.04);
             let turn = Quat::from_euler(glam::EulerRot::XYZ, random(k, 4) * 6.283, random(k, 5) * 6.283, random(k, 6) * 6.283);
             Some(Rock { at, turn, size, shape: (random(k, 7) * SHAPES as f32) as usize % SHAPES })
         })

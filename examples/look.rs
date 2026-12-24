@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use glam::DVec3;
 use verdance::body::Ground;
 use verdance::capture::{Readback, settle};
 use verdance::flight::{tangent, walk_over};
@@ -49,7 +50,9 @@ fn main() {
         let mut view = view;
         if std::env::var_os("ROCK").is_some() {
             settle(&gpu, &mut renderer, &view);
-            let rock = renderer.terrain.rocks.nearest(view.eye, 1.4).expect("a boulder nearby");
+            let far = |at: &DVec3| at.distance(view.eye);
+            let rocks = renderer.terrain.rocks.near(view.eye, 200.0, 1.4).map(|(at, _)| at);
+            let rock = rocks.min_by(|a, b| far(a).total_cmp(&far(b))).expect("a boulder nearby");
             // Four steps away, with the sun from the side.
             let side = tangent(body.up(rock) + sun_dir.as_dvec3(), body.up(rock)).cross(body.up(rock));
             let dir = body.up(rock + side * 5.0);
