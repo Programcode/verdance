@@ -310,21 +310,27 @@ impl Lander {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
-        self.triangles(pass);
+        self.triangles(pass, self.count);
+    }
+
+    /// Use what the lander is drawn from, without drawing it. See `Renderer::keep_at_hand`.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        self.triangles(pass, 1);
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
         let Some((position, _)) = self.pose else { return };
         if cascade.texel < 1.0 && self.away < 8_000.0 && cascade.touches(position, 4.0) {
             pass.set_pipeline(&self.caster);
-            self.triangles(pass);
+            self.triangles(pass, self.count);
         }
     }
 
-    fn triangles(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn triangles(&self, pass: &mut wgpu::RenderPass<'_>, count: u32) {
         pass.set_bind_group(2, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.count, 0, 0..1);
+        pass.draw_indexed(0..count, 0, 0..1);
     }
 }

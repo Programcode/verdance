@@ -388,6 +388,16 @@ impl Forest {
         self.draw_view(&self.main, &self.pipelines, pass);
     }
 
+    /// Use what every plant is drawn from, without drawing one. See `Renderer::keep_at_hand`.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipelines.solid);
+        pass.set_bind_group(2, &self.main.draw, &[FAR_RINGS as u32 * self.bin_step]);
+        pass.set_bind_group(3, &self.textures, &[]);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..1, 0, 0..1);
+    }
+
     /// Pick the plants that cast into each map being redrawn. Runs before the shadow passes.
     pub fn cull_shadows(&mut self, gpu: &Gpu, globals: &Globals, cascades: &[Cascade], encoder: &mut wgpu::CommandEncoder) {
         for c in cascades {

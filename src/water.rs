@@ -157,6 +157,13 @@ impl Water {
         pass.set_bind_group(2, &self.scene.bind_group, &[]);
         terrain.draw_water(&mut pass, &globals.frame.view_proj);
     }
+
+    /// Use what water is drawn from, without drawing any. See `Renderer::keep_at_hand`.
+    pub fn touch(&self, terrain: &Terrain, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(2, &self.scene.bind_group, &[]);
+        terrain.touch_water(pass);
+    }
 }
 
 impl Scene {

@@ -213,6 +213,15 @@ impl Rocks {
         all.filter(move |(at, wide)| *wide > size && at.distance(position) < reach)
     }
 
+    /// Use what rocks are drawn from, without drawing one.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.draw_indexed(0..1, 0, 0..1);
+    }
+
     /// Bind groups are already set, as for the ground.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.draw_with(&self.pipeline, pass);
