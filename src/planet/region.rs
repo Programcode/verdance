@@ -161,6 +161,31 @@ fn country(ground: &Ground, mut height: Vec<f32>, stages: &[Stage]) -> Vec<f32> 
     height
 }
 
+/// Where the bay of cove.rs lies, which has drawn its own shore to fit the coast on both sides.
+pub const BAY: DVec2 = DVec2::new(-62_000.0, 139_000.0);
+
+/// Land and sea part on the first and coarsest grid, so shores follow its squares, 3 km wide, and a small lake keeps
+/// four straight sides. Bends and rounds them, but leaves the mouths of rivers where they are.
+fn bend_shores(height: &mut Vec<f32>, local: &Local, rivers: &[Vec<Bank>], seed: u32) {
+    let (n, cell) = (COUNTRY_N, COUNTRY_CELL);
+    let old = Square::new(n, cell, height.clone(), 3);
+    let land = Square::new(n, cell, height.iter().map(|h| (*h > 0.0) as u32 as f32).collect(), 5);
+    let river = RiverField::new(rivers, n, cell, 6_000.0);
+    height.par_iter_mut().enumerate().for_each(|(i, h)| {
+        let p = centre(i, n, cell);
+        let share = land.sample(p.x, p.y, 4).0 as f64;
+        let by_shore = smoothstep(0.02, 0.35, 4.0 * share * (1.0 - share));
+        let own = by_shore * smoothstep(1_500.0, 5_000.0, (river.side[i].abs() - river.half[i]) as f64) * smoothstep(9_500.0, 15_000.0, p.distance(BAY));
+        if own > 0.0 {
+            let w = local.to_dir(p.x, p.y) * super::PLANET_RADIUS;
+            let bend = |k: u32| 1_900.0 * at(w, 9_500.0, seed + 180 + k) + 800.0 * at(w, 3_900.0, seed + 182 + k) + 350.0 * at(w, 1_700.0, seed + 184 + k);
+            let q = p + own * DVec2::new(bend(0), bend(1));
+            let (sharp, round) = (old.sample(q.x, q.y, 0).0, old.sample(q.x, q.y, 2).0);
+            *h = lerp(sharp as f64, round as f64, 0.7 * own) as f32;
+        }
+    });
+}
+
 fn valley(country: &Square, rivers: &[Vec<Bank>], seed: u32) -> Vec<f32> {
     let mut height: Vec<f32> = Vec::new();
     for &(down, steps, pace) in VALLEY {
@@ -311,6 +336,8 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
             rayon::join(|| country(&ground, half, COUNTRY_FINISH), || valley(&around, rivers, seed))
         },
     );
+
+    bend_shores(&mut country, local, rivers, seed);
 
     // Coarser grids take their heights from finer ones, so every distance shows the same place.
     let fine = Square::new(VALLEY_N, VALLEY_CELL, valley.clone(), 5);

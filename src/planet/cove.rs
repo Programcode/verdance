@@ -9,7 +9,7 @@ use super::noise::{at, fbm, lerp, smoothstep};
 use glam::{DVec2, DVec3};
 
 /// On the flat map of `Local`.
-const MIDDLE: DVec2 = DVec2::new(-62_000.0, 139_000.0);
+const MIDDLE: DVec2 = super::region::BAY;
 /// From here on out the coast is the one the grids hold.
 const REACH: f64 = 9_500.0;
 
