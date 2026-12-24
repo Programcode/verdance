@@ -345,10 +345,10 @@ impl Hud {
         }
     }
 
-    /// Whether plain ground and sky keep quiet, for someone who has flown somewhere before: while a real place is being
-    /// pointed out, and until they have looked for a while.
+    /// Whether plain ground and sky keep quiet: while a real place is being pointed out, and for someone who has flown
+    /// before, until they have looked for a while.
     fn holds_back(&self) -> bool {
-        self.done[Hint::SetCourse as usize] > 0 && (self.lure_alpha > 0.15 || self.lingered < LINGER)
+        self.lure_alpha > 0.15 || self.done[Hint::SetCourse as usize] > 0 && self.lingered < LINGER
     }
 
     /// The one thing worth saying now.
