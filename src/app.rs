@@ -1,9 +1,9 @@
 //! The window, input and the frame loop.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -24,7 +24,7 @@ use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
 use crate::session::{Place, Session};
-use crate::renderer::{Probe, Renderer};
+use crate::renderer::{PARTS, Probe, Renderer};
 use crate::away_trip;
 use crate::trip::{Script, Sun, Trip};
 use crate::view::View;
@@ -129,9 +129,15 @@ struct App {
     time: f64,
     screen: Option<Screen>,
     loading: Option<Receiver<World>>,
-    /// Makes what does not show from orbit. Starts once the first view has its ground.
-    rest: Option<JoinHandle<()>>,
-    complete: bool,
+    /// Which part of the scene is drawn with next, and how many have been since all of it was made. See
+    /// `Renderer::use_part`.
+    part: usize,
+    used: usize,
+    /// The real view is drawn behind the opening until that goes smoothly: for how long so far, and how many frames in a
+    /// row were on time.
+    rehearsal: Option<(f64, u32)>,
+    /// Frames the graphics card has not finished yet.
+    sent: VecDeque<wgpu::SubmissionIndex>,
     /// The planet is done and the scene is being built.
     shaped: Arc<AtomicBool>,
     world: Option<World>,
@@ -153,8 +159,10 @@ pub fn run(watch: Option<Watch>) {
         time: 0.0,
         screen: None,
         loading: None,
-        rest: None,
-        complete: false,
+        part: 0,
+        used: 0,
+        rehearsal: None,
+        sent: VecDeque::new(),
         shaped: Arc::default(),
         world: None,
         opened: false,
@@ -170,6 +178,9 @@ pub fn run(watch: Option<Watch>) {
 const FADE_SECONDS: f64 = 1.8;
 /// Longest wait for the first view to finish loading before showing it anyway.
 const SETTLE_SECONDS: f64 = 6.0;
+/// A frame that took longer does not count as on time in the rehearsal, which is over after this long in any case.
+const ON_TIME: f64 = 0.045;
+const REHEARSAL_SECONDS: f64 = 4.0;
 
 impl App {
     fn capture_mouse(&mut self, on: bool) {
@@ -232,11 +243,27 @@ impl App {
             return;
         };
 
-        if let Some(rest) = self.rest.take_if(|r| r.is_finished()) {
-            rest.join().expect("the rest of the scene could not be made");
-            self.complete = true;
-            world.renderer.use_rest(&s.gpu);
-            s.session.reached("everything");
+        if self.used < PARTS {
+            if s.gpu.all_made() {
+                s.gpu.finish();
+                self.used += 1;
+            }
+            world.renderer.use_part(&s.gpu, self.part);
+            self.part = (self.part + 1) % PARTS;
+            if self.used == PARTS {
+                s.session.reached("everything");
+            }
+        }
+        // Drivers put the last touch to a pipeline or a texture when it is first drawn with, and that takes up to a
+        // second in all. Nobody should be steering yet.
+        if let Some((lasted, on_time)) = &mut self.rehearsal {
+            *lasted += whole;
+            *on_time = if whole < ON_TIME { *on_time + 1 } else { 0 };
+            if *on_time > 12 || *lasted > REHEARSAL_SECONDS {
+                self.rehearsal = None;
+                self.settled = true;
+                s.session.reached("controls");
+            }
         }
         if self.settled {
             self.time += dt;
@@ -284,19 +311,13 @@ impl App {
                 time: self.time,
             }
         };
-        // Nobody is waiting at the controls of a tour, so it starts complete.
         let patience = if self.tour.is_some() { 90.0 } else { SETTLE_SECONDS };
         // Behind the opening there is nothing to draw yet, so load as much as fits in a frame.
         let start = Instant::now();
-        while !self.settled && start.elapsed() < Duration::from_millis(12) {
+        while !self.settled && self.rehearsal.is_none() && start.elapsed() < Duration::from_millis(12) {
             let ready = world.renderer.stream(&s.gpu, &view) || self.waited > patience;
-            if ready && self.rest.is_none() && !self.complete {
-                let gpu = s.gpu.clone();
-                self.rest = Some(std::thread::spawn(move || gpu.catch_up_gently()));
-            }
-            self.settled = ready && (self.tour.is_none() || self.complete);
-            if self.settled {
-                s.session.reached("controls");
+            if ready && self.used == PARTS {
+                self.rehearsal = Some((0.0, 0));
             } else {
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -308,8 +329,14 @@ impl App {
             s.hud.note(&s.gpu, None, size, dt);
         }
         let cover = 1.0 - (self.time / FADE_SECONDS).min(1.0);
-        let (hud, opening, renderer, ready) = (&s.hud, &s.opening, &mut world.renderer, self.settled);
+        let (hud, opening, renderer) = (&s.hud, &s.opening, &mut world.renderer);
+        let ready = self.settled || self.rehearsal.is_some();
         let begun = Instant::now();
+        // Let the card draw one frame while the next is made. Without this a slow frame let dozens pile up behind it.
+        while self.sent.len() > 1 {
+            let submission_index = self.sent.pop_front();
+            s.gpu.device.poll(wgpu::PollType::Wait { submission_index, timeout: None }).expect("the graphics card is gone");
+        }
         let mut free = 0.0;
         let here = match (&self.tour, &world.script) {
             (Some(_), Some(trip)) => ("tour", trip.chapter(self.time)),
@@ -319,7 +346,7 @@ impl App {
         let shown = present(&s.surface, &s.gpu, &s.config, |output| {
             free = begun.elapsed().as_secs_f64() * 1e3;
             if ready {
-                renderer.render(&s.gpu, &view, output);
+                self.sent.push_back(renderer.render(&s.gpu, &view, output));
             }
             if cover > 0.0 {
                 opening.draw(&s.gpu, output, size, 60.0, cover);
@@ -328,7 +355,7 @@ impl App {
         });
         // Waiting for the window to hand over a picture is not work.
         let work = before + begun.elapsed().as_secs_f64() * 1e3 - free;
-        s.shown = (shown && ready).then_some((here, work));
+        s.shown = (shown && self.settled).then_some((here, work));
         if let Some(frame) = self.tour.as_mut().and_then(|t| t.drawn.as_mut())
             && let Some(probe) = world.renderer.probe.take()
         {
@@ -425,7 +452,9 @@ impl ApplicationHandler for App {
         let window = Arc::new(events.create_window(attributes).unwrap());
         let instance = crate::gpu::instance();
         let surface = instance.create_surface(window.clone()).unwrap();
-        let gpu = Arc::new(Gpu::new(&instance, Some(&surface)));
+        let mut gpu = Gpu::new(&instance, Some(&surface));
+        gpu.watched = true;
+        let gpu = Arc::new(gpu);
         let size = window.inner_size();
         let mut config = surface.get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1)).unwrap();
         config.format = config.format.add_srgb_suffix();

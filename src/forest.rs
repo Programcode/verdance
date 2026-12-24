@@ -730,11 +730,8 @@ fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat) -> (wgpu
             );
             bytes += data.len() as u64;
         }
-        if gpu.playing {
-            // All layers in one go held the next frame for a third of a second.
-            gpu.queue.submit([]);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // All layers in one go held the next frame for a third of a second.
+        gpu.breathe(10);
     }
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),

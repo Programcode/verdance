@@ -188,7 +188,7 @@ impl Rain {
         self.fall(3, &mut pass);
     }
 
-    /// Use it without drawing it. See `Renderer::use_rest`.
+    /// Use it without drawing it. See `Renderer::use_part`.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.fall(1, pass);
     }

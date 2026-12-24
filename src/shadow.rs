@@ -433,7 +433,7 @@ impl Shadow {
         self.on(self.levels.get(cascade.index).unwrap_or(&self.zenith), globals, encoder, clear)
     }
 
-    /// A pass over a map that is left as it is, to use casters without drawing one. See `Renderer::use_rest`.
+    /// A pass over a map that is left as it is, to use casters without drawing one. See `Renderer::use_part`.
     pub fn corner<'e>(&self, globals: &Globals, encoder: &'e mut wgpu::CommandEncoder) -> wgpu::RenderPass<'e> {
         self.on(&self.levels[0], globals, encoder, false)
     }

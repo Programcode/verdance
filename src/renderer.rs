@@ -154,16 +154,21 @@ impl Probe {
     }
 }
 
+/// What `Renderer::use_part` goes through: things that are lit, that cast shadows, and that lie over the picture.
+const LIT: usize = 7;
+const DARK: usize = 5;
+pub const PARTS: usize = LIT + DARK + 4;
+
 impl Renderer {
     /// `size` and `output` describe the picture handed to `render`.
     pub fn new(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
         let mut new = Self::for_orbit(gpu, planet, size, output);
-        gpu.catch_up();
+        gpu.finish();
         new.warm_up(gpu, output);
         new
     }
 
-    /// Only what the view from orbit needs. The rest is missing from the picture until `Gpu::catch_up` has made it.
+    /// Only what the view from orbit needs. The rest is missing from the picture until `Gpu::all_made`.
     pub fn for_orbit(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
         let quality = Quality::chosen(gpu);
         let globals = Globals::new(gpu, &planet);
@@ -419,35 +424,48 @@ impl Renderer {
         let mut pass = opaque_pass(encoder, &self.corner, true);
         pass.set_bind_group(0, &self.globals.bind_group, &[]);
         pass.set_bind_group(1, &self.shadow.bind_group, &[]);
-        self.forest.touch(&mut pass);
-        self.life.touch(&mut pass);
-        self.lander.touch(&mut pass);
-        self.ship.touch(&mut pass);
-        self.props.touch(&mut pass);
-        self.terrain.touch(&mut pass);
-        self.water.touch(&self.terrain, &mut pass);
+        (0..LIT).for_each(|n| self.touch(n, &mut pass));
     }
 
-    /// Use everything that is made after the first view once, where nobody sees it. Drivers finish a pipeline or make room
-    /// for a buffer when it is first used, and that held the way down for a fifth of a second at the first trees.
-    pub fn use_rest(&self, gpu: &Gpu) {
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.keep_at_hand(&mut encoder);
-        {
-            let mut pass = self.shadow.corner(&self.globals, &mut encoder);
-            self.forest.touch_shadows(&mut pass);
-            self.lander.touch_shadow(&mut pass);
-            self.ship.touch_shadow(&mut pass);
-            self.props.touch_shadow(&mut pass);
-            self.terrain.rocks.touch_shadow(&mut pass);
+    fn touch(&self, n: usize, pass: &mut wgpu::RenderPass<'_>) {
+        match n {
+            0 => self.forest.touch(pass),
+            1 => self.life.touch(pass),
+            2 => self.lander.touch(pass),
+            3 => self.ship.touch(pass),
+            4 => self.props.touch(pass),
+            5 => self.terrain.touch(pass),
+            _ => self.water.touch(&self.terrain, pass),
         }
-        {
+    }
+
+    /// Draw with one of the `PARTS` where nobody sees it, if it is made. A driver may put the last touch to a pipeline only
+    /// then, and that held the way down for a fifth of a second at the first trees.
+    pub fn use_part(&self, gpu: &Gpu, n: usize) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        if n < LIT {
+            let mut pass = opaque_pass(&mut encoder, &self.corner, true);
+            pass.set_bind_group(0, &self.globals.bind_group, &[]);
+            pass.set_bind_group(1, &self.shadow.bind_group, &[]);
+            self.touch(n, &mut pass);
+        } else if n < LIT + DARK {
+            let mut pass = self.shadow.corner(&self.globals, &mut encoder);
+            match n - LIT {
+                0 => self.forest.touch_shadows(&mut pass),
+                1 => self.lander.touch_shadow(&mut pass),
+                2 => self.ship.touch_shadow(&mut pass),
+                3 => self.props.touch_shadow(&mut pass),
+                _ => self.terrain.rocks.touch_shadow(&mut pass),
+            }
+        } else {
             let mut pass = color_pass(&mut encoder, "corner", &self.corner.hdr, wgpu::LoadOp::Load);
             pass.set_bind_group(0, &self.globals.bind_group, &[]);
-            self.smoke.touch(&mut pass);
-            self.rain.touch(&mut pass);
-            self.light.touch(&self.shadow, &mut pass);
-            self.ship.touch_frost(gpu, &self.targets, &mut pass);
+            match n - LIT - DARK {
+                0 => self.smoke.touch(&mut pass),
+                1 => self.rain.touch(&mut pass),
+                2 => self.light.touch(&self.shadow, &mut pass),
+                _ => self.ship.touch_frost(gpu, &self.targets, &mut pass),
+            }
         }
         gpu.queue.submit([encoder.finish()]);
     }

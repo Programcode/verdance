@@ -1,6 +1,7 @@
 //! Device setup and the few helpers every pass shares.
 
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -26,7 +27,7 @@ pub fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> 
     })
 }
 
-/// Something the first view does without, made while it is already on screen. Empty until then.
+/// Something made on a thread of its own, see `Gpu::later`. Empty until it is there.
 pub struct Later<T>(Arc<OnceLock<T>>);
 
 impl<T> Later<T> {
@@ -35,8 +36,6 @@ impl<T> Later<T> {
     }
 }
 
-type Job = Box<dyn FnOnce(bool) + Send>;
-
 #[derive(Clone)]
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
@@ -44,9 +43,9 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     /// True on a CPU renderer, whose timings say nothing about real hardware.
     pub software: bool,
-    put_off: Arc<Mutex<Vec<Job>>>,
-    /// Someone is already flying, so what is made now must leave room for frames.
-    pub playing: bool,
+    making: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    /// Something is on screen while things are made, so large pieces go to the graphics card bit by bit.
+    pub watched: bool,
 }
 
 impl Gpu {
@@ -68,30 +67,37 @@ impl Gpu {
             ..Default::default()
         }))
         .expect("the graphics device could not start");
-        Self { software: info.device_type == wgpu::DeviceType::Cpu, adapter, device, queue, put_off: Default::default(), playing: false }
+        Self { software: info.device_type == wgpu::DeviceType::Cpu, adapter, device, queue, making: Default::default(), watched: false }
     }
 
-    /// Put this off until `catch_up`. On a first start the driver takes seconds over the shaders, and the view from orbit
+    /// Make something on a thread of its own. The driver takes long over each shader the first time, and the view from orbit
     /// needs only half of them.
     pub fn later<T: Send + Sync + 'static>(&self, make: impl FnOnce(&Gpu) -> T + Send + 'static) -> Later<T> {
         let place = Arc::new(OnceLock::new());
         let (gpu, own) = (self.clone(), place.clone());
-        self.put_off.lock().unwrap().push(Box::new(move |playing| {
-            own.set(make(&Gpu { playing, ..gpu })).ok();
+        self.making.lock().unwrap().push(std::thread::spawn(move || {
+            own.set(make(&gpu)).ok();
         }));
         Later(place)
     }
 
-    /// Make everything that was put off, side by side, and return once it is there.
-    pub fn catch_up(&self) {
-        let jobs = std::mem::take(&mut *self.put_off.lock().unwrap());
-        std::thread::scope(|threads| jobs.into_iter().for_each(|job| drop(threads.spawn(|| job(false)))));
+    /// Whether everything started with `later` is there.
+    pub fn all_made(&self) -> bool {
+        self.making.lock().unwrap().iter().all(|m| m.is_finished())
     }
 
-    /// The same behind someone's back: one after another, so that their frames stay smooth.
-    pub fn catch_up_gently(&self) {
-        let jobs = std::mem::take(&mut *self.put_off.lock().unwrap());
-        jobs.into_iter().for_each(|job| job(true));
+    /// Wait for all of it.
+    pub fn finish(&self) {
+        let making = std::mem::take(&mut *self.making.lock().unwrap());
+        making.into_iter().for_each(|m| m.join().expect("a part of the scene could not be made"));
+    }
+
+    /// Give the card what it has been handed so far and leave it room for a frame, if anyone is watching.
+    pub fn breathe(&self, milliseconds: u64) {
+        if self.watched {
+            self.queue.submit([]);
+            std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+        }
     }
 
     /// Compile WGSL with the frame uniform and atmosphere functions in front of it.
