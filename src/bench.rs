@@ -1,6 +1,7 @@
 //! Times the live picture without a window: every named shot standing still, then flying in and
 //! walking. Prints a table and writes the same numbers as JSON.
 
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,8 +25,8 @@ bench
   --shot NAME            a named camera position of any trip, `descending`, `flying` or `walking`, may be repeated
   --frames 150           timed frames per shot
   --cold SHOT            only this shot, every frame part by part, then the parts of its longest frames
-  --through 40-145       fly this stretch twice as in play and list the long frames. What is long only
-                         the first time was being used for the first time. With --cold any, name the parts
+  --through 0-214        fly this stretch twice as in play, list the long frames and write a line for each
+                         frame to --out. With --cold any, wait for every pass and name the slow ones
   --steady MINUTES       keep walking to and fro as in play, lowering the resolution when late
   --out FILE             where the numbers go, bench.json by default
   --pictures DIR         also save the last live frame of each shot";
@@ -210,7 +211,7 @@ pub fn run(args: &[String]) {
     renderer.render(&gpu, &first, &target.view());
     wait(&gpu, None);
     if let Some((from, to)) = through {
-        return fly_twice(&gpu, &mut renderer, trip, &target, (from, to), cold.is_some());
+        return fly_twice(&gpu, &mut renderer, trip, &target, (from, to), cold.is_some(), &out);
     }
     let start = Start { graphics_s, planet_s, renderer_s, loading_s, first_frame_s: lap() };
     println!(
@@ -411,40 +412,55 @@ fn dissect(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Readb
     }
 }
 
-/// Fly from one moment to another in real time, twice, and list the frames that took longest.
-fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Readback, (from, to): (f64, f64), named: bool) {
+/// Fly from one moment to another as the game does, twice, and list the frames that took longest.
+/// `log` gets a line for every frame, so that several machines can be laid over each other.
+fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Readback, (from, to): (f64, f64), named: bool, log: &std::path::Path) {
+    const TICK: f64 = 1.0 / 60.0;
     let output = target.view();
-    let mut met = std::collections::HashSet::new();
-    for turn in ["first", "second"] {
+    let mut lines = String::from("flight,at,ms,processor,ground_bytes,tiles,switches,plants,maps,parts\n");
+    for flight in 1..=2 {
         settle(gpu, renderer, &trip.view(from));
         renderer.post.cut = true;
         let mut all = Vec::new();
-        let begun = Instant::now();
-        for i in 0..((to - from) / STEP) as usize {
-            let at = from + i as f64 * STEP;
-            std::thread::sleep(std::time::Duration::from_secs_f64(i as f64 * STEP).saturating_sub(begun.elapsed()));
-            renderer.probe = named.then(Probe::default);
+        let mut before = None;
+        for i in 0..((to - from) / TICK) as usize {
+            let at = from + i as f64 * TICK;
+            let mut probe = Probe::default();
+            probe.whole = !named;
+            renderer.probe = Some(probe);
             renderer.lander.pose = trip.lander(at);
             renderer.ship.lift = trip.lift(at);
             let start = Instant::now();
-            renderer.render(gpu, &trip.view(at), &output);
-            let handed_in = start.elapsed().as_secs_f64() * 1e3;
-            wait(gpu, None);
+            let sent = renderer.render(gpu, &trip.view(at), &output);
+            let busy = start.elapsed().as_secs_f64() * 1e3;
+            // One frame may wait its turn while the card draws the one before.
+            if let Some(b) = before.replace(sent) {
+                wait(gpu, Some(b));
+            }
             let whole = start.elapsed().as_secs_f64() * 1e3;
-            let mut parts: Vec<_> = renderer.probe.take().into_iter().flat_map(|p| p.gpu).map(|(n, ms)| (met.insert(n.clone()), n, ms)).collect();
-            parts.sort_by(|a, b| b.2.total_cmp(&a.2));
-            let new: Vec<_> = parts.iter().filter(|p| p.0).map(|p| p.1.clone()).collect();
-            let parts: Vec<_> = parts.iter().take(4).map(|(_, n, ms)| format!("{n} {ms:.0}")).collect();
-            all.push((whole, at, handed_in, renderer.terrain.stats.upload_bytes, renderer.forest.loaded().1, parts, new));
+            let probe = renderer.probe.take().unwrap();
+            let mut parts = gather(if named { &probe.gpu } else { &probe.cpu });
+            parts.sort_by(|a, b| b.ms.median.total_cmp(&a.ms.median));
+            let parts: Vec<_> = parts.iter().take(5).map(|p| format!("{} {:.1}", p.name, p.ms.median)).collect();
+            let maps: Vec<_> = probe.maps.iter().map(|m| format!("{m:.0}")).collect();
+            let ground = &renderer.terrain.stats;
+            let line = format!(
+                "{},{},{},{},{},{}",
+                ground.upload_bytes, ground.tiles_drawn, ground.switches, renderer.forest.loaded().0, maps.join(" "), parts.join(" | ")
+            );
+            writeln!(lines, "{flight},{at:.4},{whole:.2},{busy:.2},{line}").unwrap();
+            all.push((whole, at, busy, line));
+            std::thread::sleep(std::time::Duration::from_secs_f64(TICK).saturating_sub(start.elapsed()));
         }
         let ms = Spread::of(all.iter().map(|f| f.0).collect());
         let over = |most: f64| all.iter().filter(|f| f.0 > most).count();
-        println!("{turn} time: {:.1} ms, slow 1% {:.1}, {} frames over 66 ms, {} over 100, {} over 200", ms.median, ms.worst_1_percent, over(66.0), over(100.0), over(200.0));
+        println!("flight {flight}: {:.1} ms, slow 1% {:.1}, {} frames over 33 ms, {} over 66, {} over 100", ms.median, ms.worst_1_percent, over(33.0), over(66.0), over(100.0));
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (whole, at, handed_in, ground, cells, parts, new) in all.iter().take(12) {
-            println!("  {whole:>4.0} ms at {at:>6.2} s, {handed_in:.0} to hand in, {ground} bytes of ground, {cells} cells of plants  {}  first met: {}", parts.join(", "), new.join(", "));
+        for (whole, at, busy, line) in all.iter().take(12) {
+            println!("  {whole:>4.0} ms at {at:>6.2} s, processor {busy:.0}, {line}");
         }
     }
+    std::fs::write(log, lines).expect("could not write the frames");
 }
 
 /// Walk to and fro without pause. Heat takes minutes to build up in a laptop without a fan.

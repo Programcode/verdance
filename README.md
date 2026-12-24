@@ -28,3 +28,5 @@ You need a current stable Rust toolchain. `cargo run --release` opens a window. 
 | Drop the course | B | Q or right mouse |
 
 F11 switches to full screen.
+
+The game keeps notes on how smoothly it ran in your last ten sessions, in `~/Library/Application Support/Verdance` on a Mac and `%LOCALAPPDATA%\Verdance` on Windows. They stay on your computer: nothing is sent anywhere.
