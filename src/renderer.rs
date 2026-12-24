@@ -157,6 +157,14 @@ impl Probe {
 impl Renderer {
     /// `size` and `output` describe the picture handed to `render`.
     pub fn new(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
+        let mut new = Self::for_orbit(gpu, planet, size, output);
+        gpu.catch_up();
+        new.warm_up(gpu, output);
+        new
+    }
+
+    /// Only what the view from orbit needs. The rest is missing from the picture until `Gpu::catch_up` has made it.
+    pub fn for_orbit(gpu: &Gpu, planet: Arc<Planet>, size: (u32, u32), output: wgpu::TextureFormat) -> Self {
         let quality = Quality::chosen(gpu);
         let globals = Globals::new(gpu, &planet);
         let targets = Targets::new(gpu, quality.drawn_size(size));
@@ -193,7 +201,7 @@ impl Renderer {
         });
         let (terrain, water) = terrain;
         let rain = Rain::new(gpu, g, t);
-        let mut new = Self {
+        Self {
             lander,
             ship,
             props,
@@ -217,9 +225,7 @@ impl Renderer {
             output_size: size,
             previous: None,
             probe: None,
-        };
-        timed("first use", || new.warm_up(gpu, output));
-        new
+        }
     }
 
     /// Draw a frame from the landing spot into nothing, among a few trees, because that uses
@@ -420,6 +426,30 @@ impl Renderer {
         self.props.touch(&mut pass);
         self.terrain.touch(&mut pass);
         self.water.touch(&self.terrain, &mut pass);
+    }
+
+    /// Use everything that is made after the first view once, where nobody sees it. Drivers finish a pipeline or make room
+    /// for a buffer when it is first used, and that held the way down for a fifth of a second at the first trees.
+    pub fn use_rest(&self, gpu: &Gpu) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        self.keep_at_hand(&mut encoder);
+        {
+            let mut pass = self.shadow.corner(&self.globals, &mut encoder);
+            self.forest.touch_shadows(&mut pass);
+            self.lander.touch_shadow(&mut pass);
+            self.ship.touch_shadow(&mut pass);
+            self.props.touch_shadow(&mut pass);
+            self.terrain.rocks.touch_shadow(&mut pass);
+        }
+        {
+            let mut pass = color_pass(&mut encoder, "corner", &self.corner.hdr, wgpu::LoadOp::Load);
+            pass.set_bind_group(0, &self.globals.bind_group, &[]);
+            self.smoke.touch(&mut pass);
+            self.rain.touch(&mut pass);
+            self.light.touch(&self.shadow, &mut pass);
+            self.ship.touch_frost(gpu, &self.targets, &mut pass);
+        }
+        gpu.queue.submit([encoder.finish()]);
     }
 
     fn update_globals(&mut self, gpu: &Gpu, view: &View) {

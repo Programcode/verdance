@@ -4,7 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DQuat, DVec3, Mat3, Vec2, Vec3, vec2, vec3};
 
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later};
 use crate::renderer::Globals;
 use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
@@ -175,8 +175,8 @@ fn build() -> Mesh {
 }
 
 pub struct Lander {
-    pipeline: wgpu::RenderPipeline,
-    caster: wgpu::RenderPipeline,
+    /// Lit and as a shadow.
+    pipelines: Later<[wgpu::RenderPipeline; 2]>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
@@ -222,72 +222,76 @@ impl Lander {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
-        let module = gpu.shader_parts("lander", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("shaders/lander.wgsl")]);
-        let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("lander"),
-            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
-            ..Default::default()
+        let [lit, flat] = [&shadow.layout, &shadow.caster_layout].map(|group| [globals.layout.clone(), group.clone(), layout.clone()]);
+        let pipelines = gpu.later(move |gpu| {
+            let module = gpu.shader_parts("lander", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("shaders/lander.wgsl")]);
+            let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("lander"),
+                bind_group_layouts: &lit.each_ref().map(Some),
+                ..Default::default()
+            });
+            let stride = |attributes| {
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes,
+                })
+            };
+            let caster_module =
+                gpu.shader_parts("lander shadow", &[shadow::CASTER_WGSL, include_str!("shaders/lander_shadow.wgsl")]);
+            let caster_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("lander shadow"),
+                bind_group_layouts: &flat.each_ref().map(Some),
+                ..Default::default()
+            });
+            let caster = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("lander shadow"),
+                layout: Some(&caster_layout),
+                vertex: wgpu::VertexState {
+                    module: &caster_module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[stride(&wgpu::vertex_attr_array![0 => Float32x3])],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(shadow::caster_depth()),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            });
+            let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("lander"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[stride(
+                        &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3],
+                    )],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(HDR_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            [pipeline, caster]
         });
-        let stride = |attributes| {
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes,
-            })
-        };
-        let caster_module =
-            gpu.shader_parts("lander shadow", &[shadow::CASTER_WGSL, include_str!("shaders/lander_shadow.wgsl")]);
-        let caster_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("lander shadow"),
-            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.caster_layout), Some(&layout)],
-            ..Default::default()
-        });
-        let caster = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("lander shadow"),
-            layout: Some(&caster_layout),
-            vertex: wgpu::VertexState {
-                module: &caster_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[stride(&wgpu::vertex_attr_array![0 => Float32x3])],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(shadow::caster_depth()),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
-        });
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("lander"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[stride(
-                    &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3],
-                )],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(HDR_FORMAT.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self { pipeline, caster, vertices, indices, count: mesh.indices.len() as u32, uniform, bind_group, pose: None, away: f64::MAX }
+        Self { pipelines, vertices, indices, count: mesh.indices.len() as u32, uniform, bind_group, pose: None, away: f64::MAX }
     }
 
     pub fn update(&mut self, gpu: &Gpu, view: &View) {
@@ -307,7 +311,8 @@ impl Lander {
         if !(COCKPIT..8_000.0).contains(&self.away) {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        let Some([pipeline, _]) = self.pipelines.get() else { return };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         self.triangles(pass, self.count);
@@ -315,14 +320,21 @@ impl Lander {
 
     /// Use what the lander is drawn from, without drawing it. See `Renderer::keep_at_hand`.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
+        let Some([pipeline, _]) = self.pipelines.get() else { return };
+        pass.set_pipeline(pipeline);
+        self.triangles(pass, 1);
+    }
+
+    pub fn touch_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some([_, caster]) = self.pipelines.get() else { return };
+        pass.set_pipeline(caster);
         self.triangles(pass, 1);
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
-        let Some((position, _)) = self.pose else { return };
+        let (Some((position, _)), Some([_, caster])) = (self.pose, self.pipelines.get()) else { return };
         if cascade.texel < 1.0 && self.away < 8_000.0 && cascade.touches(position, 4.0) {
-            pass.set_pipeline(&self.caster);
+            pass.set_pipeline(caster);
             self.triangles(pass, self.count);
         }
     }

@@ -8,7 +8,7 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 use glam::{DQuat, DVec3, Mat3, Vec3};
 
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later};
 use crate::renderer::Globals;
 use crate::shadow::{self, Cascade, Glow, Shadow};
 use crate::terrain::side_planes;
@@ -87,8 +87,8 @@ pub struct Props {
     /// What to draw. Set it fresh before every frame, it stays as it is otherwise.
     pub list: Vec<Prop>,
     meshes: Vec<Mesh>,
-    pipeline: wgpu::RenderPipeline,
-    caster: wgpu::RenderPipeline,
+    /// Lit and as shadows.
+    pipelines: Later<[wgpu::RenderPipeline; 2]>,
     instances: wgpu::Buffer,
     seen: Vec<Batch>,
     /// By `Cascade::index`.
@@ -97,60 +97,64 @@ pub struct Props {
 
 impl Props {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow) -> Self {
-        let device = &gpu.device;
-        let solid = gpu.shader_parts("props", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("shaders/props.wgsl")]);
-        let flat = gpu.shader_parts("props shadow", &[shadow::CASTER_WGSL, include_str!("shaders/props_shadow.wgsl")]);
-        let instance = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Instance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4],
-        };
-        let vertex = wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2],
-        };
-        let pipeline = |label, group, module, depth_stencil, fragment| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(&globals.layout), Some(group)],
-                ..Default::default()
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(vertex.clone()), Some(instance.clone())],
-                },
-                primitive: Default::default(),
-                depth_stencil: Some(depth_stencil),
-                multisample: Default::default(),
-                fragment,
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let nearest = wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        };
-        let light = wgpu::FragmentState {
-            module: &solid,
-            entry_point: Some("fs"),
-            compilation_options: Default::default(),
-            targets: &[Some(HDR_FORMAT.into())],
-        };
+        let groups = [&globals.layout, &shadow.layout, &shadow.caster_layout].map(Clone::clone);
+        let pipelines = gpu.later(move |gpu| {
+            let device = &gpu.device;
+            let [globals, lit, dark] = &groups;
+            let solid = gpu.shader_parts("props", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("shaders/props.wgsl")]);
+            let flat = gpu.shader_parts("props shadow", &[shadow::CASTER_WGSL, include_str!("shaders/props_shadow.wgsl")]);
+            let instance = wgpu::VertexBufferLayout {
+                array_stride: size_of::<Instance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4],
+            };
+            let vertex = wgpu::VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2],
+            };
+            let pipeline = |label, group, module, depth_stencil, fragment| {
+                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(globals), Some(group)],
+                    ..Default::default()
+                });
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module,
+                        entry_point: Some("vs"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(vertex.clone()), Some(instance.clone())],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: Some(depth_stencil),
+                    multisample: Default::default(),
+                    fragment,
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let nearest = wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            };
+            let light = wgpu::FragmentState {
+                module: &solid,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(HDR_FORMAT.into())],
+            };
+            [pipeline("props", lit, &solid, nearest, Some(light)), pipeline("props shadow", dark, &flat, shadow::caster_depth(), None)]
+        });
         Self {
             list: Vec::new(),
             meshes: Vec::new(),
-            pipeline: pipeline("props", &shadow.layout, &solid, nearest, Some(light)),
-            caster: pipeline("props shadow", &shadow.caster_layout, &flat, shadow::caster_depth(), None),
+            pipelines,
             instances: instance_buffer(gpu, 64),
             seen: Vec::new(),
             shadows: Vec::new(),
@@ -256,7 +260,8 @@ impl Props {
 
     /// Use every mesh without drawing one, listed or not. See `Renderer::keep_at_hand`.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
+        let Some([pipeline, _]) = self.pipelines.get() else { return };
+        pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(1, self.instances.slice(..));
         for mesh in &self.meshes {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -265,11 +270,21 @@ impl Props {
         }
     }
 
+    pub fn touch_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let (Some([_, caster]), Some(mesh)) = (self.pipelines.get(), self.meshes.first()) else { return };
+        pass.set_pipeline(caster);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..1, 0, 0..1);
+    }
+
     pub fn draw(&self, shadow: &Shadow, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
         if self.seen.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        let Some([pipeline, _]) = self.pipelines.get() else { return };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         self.triangles(pass, &self.seen);
@@ -277,7 +292,8 @@ impl Props {
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
         let Some(batches) = self.shadows.get(cascade.index).filter(|b| !b.is_empty()) else { return };
-        pass.set_pipeline(&self.caster);
+        let Some([_, caster]) = self.pipelines.get() else { return };
+        pass.set_pipeline(caster);
         self.triangles(pass, batches);
     }
 

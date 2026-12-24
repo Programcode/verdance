@@ -5,7 +5,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, dvec2};
 
-use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
+use crate::gpu::{Gpu, HDR_FORMAT, Later, OVER_BACKGROUND, texture_entry};
 use crate::planet::{PLANET_RADIUS, Planet, east_north_up};
 use crate::renderer::{Globals, Targets, color_pass};
 use crate::trip::{Script, Sun};
@@ -144,7 +144,7 @@ impl Now {
 pub struct Rain {
     layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Later<wgpu::RenderPipeline>,
 }
 
 impl Rain {
@@ -153,8 +153,11 @@ impl Rain {
             label: Some("rain"),
             entries: &[texture_entry(0, wgpu::TextureSampleType::Depth)],
         });
-        let module = gpu.shader("rain", include_str!("shaders/rain.wgsl"));
-        let pipeline = gpu.fullscreen_pipeline("rain", &module, &[&globals.layout, &layout], HDR_FORMAT, Some(OVER_BACKGROUND));
+        let groups = [&globals.layout, &layout].map(Clone::clone);
+        let pipeline = gpu.later(move |gpu| {
+            let module = gpu.shader("rain", include_str!("shaders/rain.wgsl"));
+            gpu.fullscreen_pipeline("rain", &module, &groups.each_ref(), HDR_FORMAT, Some(OVER_BACKGROUND))
+        });
         Self { bind_group: Self::bind(gpu, &layout, targets), layout, pipeline }
     }
 
@@ -175,10 +178,20 @@ impl Rain {
             return;
         }
         let mut pass = color_pass(encoder, "rain", &targets.hdr, wgpu::LoadOp::Load);
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
+        self.fall(3, &mut pass);
+    }
+
+    /// Use it without drawing it. See `Renderer::use_rest`.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.fall(1, pass);
+    }
+
+    fn fall(&self, corners: u32, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(pipeline) = self.pipeline.get() else { return };
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(1, &self.bind_group, &[]);
-        pass.draw(0..3, 0..1);
+        pass.draw(0..corners, 0..1);
     }
 }
 
