@@ -403,7 +403,7 @@ fn fs(in: Out) -> @location(0) vec4f {
 
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
     let open = saturate(g.open * (1.0 - 0.9 * max(hollow, 0.0)));
-    let sunlight = frame.sun_illuminance * sun_transmittance(in.pos) * shadow_at(in.pos, ground) * cloud_shadow(in.pos);
+    let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, ground) * cloud_shadow(in.pos);
     // The ground's own shape decides whether light arrives at all, the detail how much.
     let facing = saturate(dot(n, frame.sun_dir)) * smoothstep(-0.05, 0.12, dot(ground, frame.sun_dir));
     let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)));

@@ -18,32 +18,35 @@ fn filmic(color: vec3f) -> vec3f {
     let x2 = x * x;
     let x4 = x2 * x2;
     var v = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-    // Grade in display space: shade leans blue-green, light leans gold. Blue light stays
-    // blue, or gold over a clear sky turns it grey.
+    // Grade in display space. The sun brings its own warmth (`warm_sun`), so this only turns
+    // the brightest light gold. Middle tones keep their true colour, blue stays blue, and
+    // shade is quieter and leans blue-green.
     let l = dot(v, vec3f(0.2126, 0.7152, 0.0722));
     let lean = (v.r - v.b) / max(max(v.r, v.b), 1e-4);
     // Gold belongs to the ground. It fades from 4 km up to 65 km, and from above the air
     // clouds and snow are white with a trace of warmth.
     let high = smoothstep(12.0, 16.0, log2(max(frame.eye_height, 1.0)));
-    let gold = mix(vec3f(1.07, 1.0, 0.89), vec3f(1.09, 1.08, 1.065), high);
-    let deep_gold = mix(vec3f(1.1, 1.0, 0.84), vec3f(1.11, 1.06, 0.99), high);
-    let clean = mix(vec3f(0.95, 1.0, 1.05), gold, smoothstep(-0.32, 0.02, lean));
-    let bright = mix(clean, deep_gold, smoothstep(0.0, 0.3, lean));
-    v *= mix(vec3f(0.84, 1.0, 1.1), bright, smoothstep(0.1, 0.55, l));
+    let gold = mix(vec3f(1.0), vec3f(1.1, 1.0, 0.82), smoothstep(0.42, 0.7, l));
+    let warm = mix(gold, mix(vec3f(1.09, 1.08, 1.065), vec3f(1.11, 1.06, 0.99), smoothstep(0.0, 0.3, lean)), high);
+    let bright = mix(vec3f(0.95, 1.0, 1.05), warm, smoothstep(-0.32, 0.02, lean));
+    let shade = 1.0 - smoothstep(0.1, 0.5, l);
+    v = mix(v, vec3f(l), 0.22 * shade * (1.0 - high));
+    v *= mix(mix(vec3f(0.84, 1.0, 1.2), vec3f(0.86, 1.0, 1.08), high), bright, 1.0 - shade);
     // More contrast than AgX has by itself, rolling off to a clean white.
     // In the dark it works on brightness alone, or the weaker colours vanish and leaves turn neon.
     let steep = pow(max(v, vec3f(0.0)), vec3f(1.42)) * 1.38;
-    let even = max(v, vec3f(0.0)) * pow(max(l, 1e-4), 0.34) * 1.28;
+    // Shade on the ground stays open enough to look into; space keeps its black.
+    let even = max(v, vec3f(0.0)) * pow(max(l, 1e-4), mix(0.2, 0.34, high)) * mix(1.14, 1.28, high);
     v = mix(even, steep, smoothstep(0.1, 0.45, l));
     let v2 = v * v;
     v = v / sqrt(sqrt(1.0 + v2 * v2));
     let g = dot(v, vec3f(0.2126, 0.7152, 0.0722));
-    // Colours that are already strong get stronger: rock in the sun goes to ember while
-    // cloud and mist stay clean.
+    // Only the sky and true reds and oranges, like flowers, get stronger. Leaves would turn neon.
     let most = max(v.r, max(v.g, v.b));
     let chroma = (most - min(v.r, min(v.g, v.b))) / max(most, 1e-4);
-    let ember = saturate((v.r - v.b) / max(most, 1e-4)) * smoothstep(0.0, 0.15, v.r - v.g);
-    v = max(g + (v - g) * (1.0 + (0.1 + 0.35 * smoothstep(0.08, 0.35, chroma) * mix(0.4, 1.0, smoothstep(-0.4, 0.1, lean)) + 0.35 * ember) * smoothstep(0.02, 0.3, g)), vec3f(0.0));
+    let ember = saturate((v.r - v.b) / max(most, 1e-4)) * smoothstep(0.1, 0.3, v.r - v.g);
+    let blue = smoothstep(0.08, 0.35, chroma) * (1.0 - smoothstep(-0.3, 0.0, lean));
+    v = max(g + (v - g) * (1.0 + (0.18 * blue + 0.3 * ember) * smoothstep(0.02, 0.3, g)), vec3f(0.0));
     return pow(saturate(outset * v), vec3f(2.2));
 }
 

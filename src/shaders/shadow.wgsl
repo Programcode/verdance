@@ -159,6 +159,14 @@ fn shadow_at(pos: vec3f, normal: vec3f) -> f32 {
     return lit * shadow_far(pos, level);
 }
 
+// Tint for direct sunlight on surfaces. A low sun lights what faces it in gold while the sky
+// keeps the shade cool. From above the air, or with the sun high, light is as physics has it.
+fn warm_sun() -> vec3f {
+    let low = 1.0 - smoothstep(0.35, 0.7, dot(frame.eye_up, frame.sun_dir));
+    let near = 1.0 - smoothstep(12.0, 16.0, log2(max(frame.eye_height, 1.0)));
+    return mix(vec3f(1.0), vec3f(1.2, 1.0, 0.64), low * near);
+}
+
 fn sky_tap(p: vec3f, away: vec2f) -> f32 {
     return textureSampleCompareLevel(shadow_map, shadow_compare, p.xy + away, i32(shadow.zenith.info.z), p.z);
 }
