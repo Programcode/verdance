@@ -3,7 +3,7 @@
 //! To the player the ship is one more body. Down is the ship's own floor, so its "centre" lies one planet radius under
 //! the deck. That far off, up is the same everywhere aboard and a flat deck is flat to a millimetre.
 
-use glam::{DVec3, dvec3};
+use glam::DVec3;
 
 use super::Berth;
 use crate::body::Ground;
@@ -130,16 +130,6 @@ impl Solid {
         ];
         let (depth, way) = ways.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
         p + way * (depth + radius)
-    }
-
-    /// Whether it lies between two places.
-    pub fn between(&self, a: DVec3, b: DVec3) -> bool {
-        let d = b - a;
-        let inverse = dvec3(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
-        let (t0, t1) = ((self.low - a) * inverse, (self.high - a) * inverse);
-        let enter = t0.min(t1).max_element().max(0.0);
-        let leave = t0.max(t1).min_element().min(1.0);
-        enter < leave
     }
 }
 

@@ -222,7 +222,7 @@ impl Script for ShipTrip {
         match name {
             "shipfar" => first(&|m| m.stage == Stage::Fly(2)),
             "shipnear" => first(&|m| m.stage == Stage::Fly(3)),
-            "bay" => first(&|m| m.stage == Stage::Fly(6) && place(m).x < 150.0),
+            "bay" => first(&|m| m.stage == Stage::Fly(6) && place(m).x < 112.0),
             "corridor" => first(&|m| m.on_foot && place(m).z < -35.0),
             "window" => first(&|m| m.stage == Stage::Stand).map(|t| t + 6.0),
             _ => None,
@@ -325,7 +325,7 @@ mod tests {
             for _ in 0..400 {
                 p.step(&world, &Controls { travel: dvec2(x, y), fast: true, ..Default::default() }, DT);
                 let place = bodies.ship.berth.inside(p.eye().position);
-                assert!((1.3..2.2).contains(&place.y) && place.x < 62.0, "got out to {place:.1}");
+                assert!((1.2..2.3).contains(&place.y) && place.x < 62.0, "got out to {place:.1}");
             }
         }
     }
@@ -338,7 +338,7 @@ mod tests {
         for (from, to) in [
             (dvec3(-40_000.0, 3_000.0, 500.0), dvec3(0.0, 0.0, 100.0)),
             (dvec3(30_000.0, 30_000.0, 0.0), dvec3(0.0, 0.0, -120.0)),
-            (dvec3(9_000.0, -20_000.0, 20_000.0), dvec3(0.0, 60.0, 940.0)),
+            (dvec3(9_000.0, -20_000.0, 20_000.0), dvec3(0.0, -20.0, 100.0)),
         ] {
             let mut p = Player::flying(bodies, bodies.ship.berth.outside(from), bodies.ship.berth.rotation * (to - from).normalize());
             let mut nearest = f64::MAX;

@@ -8,18 +8,18 @@ use glam::{Vec3, vec2, vec3};
 use super::build::{Build, Dice, Lamp, Paint, Size, Skin, ring};
 use super::hull::{Deck, Solid};
 
-const HULL: Paint = Paint::new([0.20, 0.20, 0.195], 0.55, 0.0, Skin::Plates);
-const DARK: Paint = Paint::new([0.055, 0.057, 0.062], 0.6, 0.0, Skin::Plates);
-const CREAM: Paint = Paint::new([0.52, 0.48, 0.40], 0.5, 0.0, Skin::Plates);
-const RUST: Paint = Paint::new([0.44, 0.115, 0.03], 0.55, 0.0, Skin::Plates);
-const CABINS: Paint = Paint::new([0.13, 0.13, 0.13], 0.5, 0.0, Skin::Cabins);
-const STEEL: Paint = Paint::new([0.22, 0.215, 0.20], 0.45, 0.4, Skin::Plain);
+const HULL: Paint = Paint::new([0.125, 0.125, 0.12], 0.55, 0.0, Skin::Plates);
+const DARK: Paint = Paint::new([0.042, 0.043, 0.046], 0.6, 0.0, Skin::Plates);
+const CREAM: Paint = Paint::new([0.36, 0.33, 0.27], 0.5, 0.0, Skin::Plates);
+const RUST: Paint = Paint::new([0.33, 0.075, 0.018], 0.55, 0.0, Skin::Plates);
+const CABINS: Paint = Paint::new([0.085, 0.085, 0.085], 0.5, 0.0, Skin::Cabins);
+const STEEL: Paint = Paint::new([0.15, 0.145, 0.135], 0.45, 0.4, Skin::Plain);
 const CABLE: Paint = Paint::new([0.10, 0.10, 0.10], 0.5, 0.3, Skin::Plain);
 
-const WALL: Paint = Paint::new([0.40, 0.375, 0.32], 0.5, 0.0, Skin::Panels);
+const WALL: Paint = Paint::new([0.46, 0.43, 0.365], 0.5, 0.0, Skin::Panels);
 const LOWER: Paint = Paint::new([0.105, 0.115, 0.12], 0.45, 0.0, Skin::Panels);
 const CEILING: Paint = Paint::new([0.13, 0.13, 0.13], 0.6, 0.0, Skin::Panels);
-const FLOOR: Paint = Paint::new([0.14, 0.135, 0.125], 0.38, 0.0, Skin::Tread);
+const FLOOR: Paint = Paint::new([0.085, 0.082, 0.078], 0.30, 0.0, Skin::Tread);
 const RIB: Paint = Paint::new([0.075, 0.08, 0.085], 0.42, 0.2, Skin::Plain);
 const FRAME: Paint = Paint::new([0.46, 0.13, 0.035], 0.42, 0.0, Skin::Plain);
 const PIPE: Paint = Paint::new([0.30, 0.28, 0.24], 0.35, 0.6, Skin::Plain);
@@ -251,7 +251,9 @@ fn drums(b: &mut Build) {
             let empty = side > 0.0 && i == 4 || side < 0.0 && i == 6;
             let y = LINE - 48.0;
             b.size = Size::Hull;
-            if !empty && ((z.abs() - TOWER).abs() > 48.0) {
+            if side < 0.0 && i == 0 {
+                garden(b, vec3(0.0, y, z));
+            } else if !empty && ((z.abs() - TOWER).abs() > 48.0) {
                 let paint = paints[k % 7];
                 b.tapered(
                     &[(-38.0, 9.0), (-36.0, 17.0), (-30.0, 26.0), (-27.0, 28.0), (27.0, 28.0), (30.0, 26.0), (36.0, 17.0), (38.0, 9.0)]
@@ -279,6 +281,37 @@ fn drums(b: &mut Build) {
                 }
             }
         }
+    }
+}
+
+/// One drum is all glass, with a lit garden in it.
+fn garden(b: &mut Build, m: Vec3) {
+    const SIDES: usize = 18;
+    let mut dice = Dice(5);
+    b.size = Size::Hull;
+    b.wall(m - vec3(28.0, 28.0, 38.0), m + vec3(28.0, 28.0, 38.0));
+    let at = |i: usize, r: f32, z: f32| {
+        let a = i as f32 / SIDES as f32 * TAU;
+        m + vec3(a.cos() * r, a.sin() * r, z)
+    };
+    let hoops = [(-38.0f32, 12.0f32), (-30.0, 24.0), (-20.0, 27.0), (-10.0, 27.6), (0.0, 27.8), (10.0, 27.6), (20.0, 27.0), (30.0, 24.0), (38.0, 12.0)];
+    for (k, w) in hoops.windows(2).enumerate() {
+        for i in 0..SIDES {
+            // Soil side below, leaves above, and lamps shining through them.
+            let up = ((i as f32 + 0.5) / SIDES as f32 * TAU).sin();
+            let glow = if up < -0.75 { 0.25 } else { 0.5 + 1.1 * dice.roll() };
+            let green = [0.30 + 0.25 * dice.roll(), 0.95, 0.34 + 0.12 * dice.roll()];
+            let pane = Paint { rough: 0.12, ..Paint::lamp(green.map(|c| c * 0.55), glow) };
+            b.face(&[at(i, w[0].1, w[0].0), at(i + 1, w[0].1, w[0].0), at(i + 1, w[1].1, w[1].0), at(i, w[1].1, w[1].0)], pane);
+        }
+        let ring: Vec<Vec3> = (0..=SIDES).map(|i| at(i, w[0].1 + 0.1, w[0].0)).collect();
+        b.pipe(&ring, if k % 2 == 0 { 0.7 } else { 0.35 }, 5, STEEL);
+    }
+    for i in 0..SIDES {
+        b.pipe(&hoops.map(|(z, r)| at(i, r + 0.1, z)), if i % 3 == 0 { 0.6 } else { 0.3 }, 5, STEEL);
+    }
+    for s in [-1.0f32, 1.0] {
+        b.tapered(&[(m + Vec3::Z * s * 37.0, 12.6), (m + Vec3::Z * s * 41.0, 10.0)], 18, HULL);
     }
 }
 
@@ -367,7 +400,8 @@ fn house(b: &mut Build) {
             r.iter().map(|v| *v + (*v - m).with_z(0.0).normalize() * by).collect::<Vec<_>>()
         };
         if clear {
-            b.loft(&[grown(&p, 1.3), grown(&q, 1.3)], true, |_, _| STEEL);
+            // A band without a middle: there are rooms in there.
+            b.loft(&[p.clone(), grown(&p, 1.3), grown(&q, 1.3), q.clone()], false, |_, _| STEEL);
         }
         for i in 1..9 {
             let j = (i + 1) % 9;
@@ -375,11 +409,21 @@ fn house(b: &mut Build) {
             plating(b, [e[i], a[i], a[j], e[j]], &mut dice, paint(i));
         }
     }
-    for (z0, z1) in [(bow, -100.0f32), (45.0, stern)] {
-        let mut z = z0 + 9.0;
-        while z + 12.0 < z1 {
-            plating(b, [vec3(SIDE, 20.0, z + 12.0), vec3(SIDE, 20.0, z), vec3(SIDE, 33.0, z), vec3(SIDE, 33.0, z + 12.0)], &mut dice, HULL);
-            z += 15.0;
+    // On the upright side round the mouth and the window, and in a band above the cabins.
+    let mut side = |b: &mut Build, z0: f32, z1: f32, y0: f32, y1: f32| {
+        plating(b, [vec3(SIDE, y0, z1), vec3(SIDE, y0, z0), vec3(SIDE, y1, z0), vec3(SIDE, y1, z1)], &mut dice, HULL);
+    };
+    for (z0, z1, y0, y1) in [
+        (-99.0f32, -87.0f32, -8.5f32, 26.5f32), (-86.5, -76.0, -8.5, -1.0), (-75.5, -64.0, -8.5, -1.0), (-86.5, -76.0, 13.0, 26.5),
+        (-75.5, -64.0, 13.0, 26.5), (-63.0, -48.0, -8.5, 26.5), (-47.0, -31.5, -8.5, 26.5), (31.5, 44.0, -8.5, 26.5),
+        (-30.0, -15.0, -8.5, -3.6), (-15.0, 0.0, -8.5, -3.6), (0.0, 15.0, -8.5, -3.6), (15.0, 30.0, -8.5, -3.6),
+    ] {
+        side(b, z0, z1, y0, y1);
+    }
+    for (z0, n) in [(-182.0f32, 5), (46.0, 9)] {
+        for k in 0..n {
+            let z = z0 + k as f32 * 15.0;
+            side(b, z + 1.0, z + 14.0, 19.0, 26.5);
         }
     }
     // The frame round the mouth, striped, with lamps that show the way in.
@@ -392,15 +436,16 @@ fn house(b: &mut Build) {
     b.size = Size::Large;
     for k in 0..18 {
         let z = -MOUTH + 1.5 + k as f32 * 3.0;
-        b.block(vec3(SIDE + 3.3, -2.4, z - 0.75), vec3(SIDE + 3.5, -0.9, z + 0.75), STRIPE);
-        b.block(vec3(SIDE + 2.3, LINTEL + 1.4, z - 0.6), vec3(SIDE + 2.6, LINTEL + 2.0, z + 0.6), Paint::lamp(PALE, 9.0));
+        let slant = |x: f32| [vec3(x, -2.6, z - 1.1), vec3(x, -2.6, z - 0.1), vec3(x, -0.8, z + 1.1), vec3(x, -0.8, z + 0.1)];
+        b.solid(&[slant(SIDE + 3.38), slant(SIDE + 3.46)], STRIPE);
+        b.block(vec3(SIDE + 2.3, LINTEL + 0.5, z - 0.9), vec3(SIDE + 2.5, LINTEL + 0.75, z + 0.9), Paint::lamp(PALE, 9.0));
     }
     for s in [-1.0f32, 1.0] {
         for k in 0..6 {
             let y = 2.0 + k as f32 * 4.0;
-            b.block(vec3(SIDE + 2.3, y, s * (MOUTH + 1.7) - 0.3), vec3(SIDE + 2.7, y + 1.4, s * (MOUTH + 1.7) + 0.3), Paint::lamp(WARM, 16.0));
+            b.block(vec3(SIDE + 2.3, y, s * (MOUTH + 0.6) - 0.13), vec3(SIDE + 2.5, y + 2.2, s * (MOUTH + 0.6) + 0.13), Paint::lamp(WARM, 16.0));
         }
-        b.lamps.push(Lamp { pos: vec3(SIDE + 5.0, 12.0, s * (MOUTH + 2.0)), color: Vec3::from(WARM) * 60.0, facing: Vec3::ZERO, shines_on_all: false });
+        b.lamps.push(Lamp { pos: vec3(SIDE + 5.0, 12.0, s * (MOUTH + 2.0)), color: Vec3::from(WARM) * 220.0, facing: Vec3::ZERO, shines_on_all: false });
     }
     // Window frame outside.
     let (z0, y0, z1, y1) = (WINDOW[0], WINDOW[1], WINDOW[2], WINDOW[3]);
@@ -437,48 +482,72 @@ fn house(b: &mut Build) {
     }
 }
 
-/// Raised plates, hatches, vents and boxes over one field of the skin. Corners against the clock seen from outside.
+/// Covers one field of the skin with raised plates, vents, hatches and boxes. Corners against the clock seen from outside.
 fn plating(b: &mut Build, q: [Vec3; 4], dice: &mut Dice, paint: Paint) {
     let (u, v) = (q[1] - q[0], q[3] - q[0]);
     let normal = u.cross(v).normalize();
     let (lu, lv) = (u.length(), v.length());
     let (ud, vd) = (u / lu, v / lv);
-    let block = |b: &mut Build, x: f32, y: f32, w: f32, h: f32, tall: f32, paint: Paint| {
-        let at = |x: f32, y: f32, k: f32| q[0] + ud * x + vd * y + normal * k;
-        let c = (tall * 0.5).min(0.5);
-        let ring = |x: f32, y: f32, w: f32, h: f32, k: f32| [at(x, y, k), at(x + w, y, k), at(x + w, y + h, k), at(x, y + h, k)];
-        b.solid(&[ring(x, y, w, h, -0.1), ring(x, y, w, h, tall - c), ring(x + c, y + c, w - 2.0 * c, h - 2.0 * c, tall)], paint);
+    let block = |b: &mut Build, x: f32, y: f32, w: f32, h: f32, low: f32, tall: f32, paint: Paint| {
+        let c = ((tall - low) * 0.5).min(0.4).min(w * 0.3).min(h * 0.3);
+        let ring = |x: f32, y: f32, w: f32, h: f32, k: f32| {
+            [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|(x, y)| q[0] + ud * x + vd * y + normal * k)
+        };
+        let (foot, edge) = (ring(x, y, w, h, low), ring(x, y, w, h, tall - c));
+        let top = ring(x + c, y + c, w - 2.0 * c, h - 2.0 * c, tall);
+        b.loft(&[foot.to_vec(), edge.to_vec(), top.to_vec()], false, |_, _| paint);
+        b.face(&top, paint);
     };
-    let count = (lu * lv / 95.0) as usize + 1;
-    for _ in 0..count {
-        let (w, h) = (dice.between(0.2, 0.62) * lu, dice.between(0.12, 0.4) * lv.min(30.0));
-        if h + 0.6 > lv {
+    // Cut the field in two again and again until the pieces are plates.
+    let mut open = vec![[0.0, 0.0, lu, lv]];
+    while let Some([x, y, w, h]) = open.pop() {
+        let long = w.max(h);
+        if long > 4.0 && w * h > dice.between(14.0, 90.0) {
+            let t = dice.between(0.28, 0.72);
+            if w > h {
+                open.extend([[x, y, w * t, h], [x + w * t, y, w * (1.0 - t), h]]);
+            } else {
+                open.extend([[x, y, w, h * t], [x, y + h * t, w, h * (1.0 - t)]]);
+            }
             continue;
         }
-        let (x, y) = (dice.between(0.3, lu - w - 0.3), dice.between(0.3, lv - h - 0.3));
         let kind = dice.roll();
+        if kind < 0.16 || w < 0.8 || h < 0.8 {
+            continue;
+        }
+        let gap = 0.12;
+        let (x, y, w, h) = (x + gap, y + gap, w - 2.0 * gap, h - 2.0 * gap);
+        let tall = if kind > 0.86 { dice.between(0.7, 1.9) } else { dice.between(0.12, 0.5) };
+        let skin = Paint { skin: Skin::Plates, ..paint };
+        let paint = if kind > 0.97 { RUST } else if (0.72..0.80).contains(&kind) { DARK } else if (0.80..0.84).contains(&kind) { CREAM } else { skin };
         b.size = Size::Large;
-        let tall = dice.between(0.35, 1.5);
-        let paint = if kind > 0.93 { RUST } else if kind > 0.75 { DARK } else { Paint { skin: Skin::Plates, ..paint } };
-        block(b, x, y, w, h, tall, paint);
+        block(b, x, y, w, h, -0.05, tall, paint);
         b.size = Size::Small;
-        if kind < 0.3 && w > 3.0 && h > 2.0 {
+        if (0.72..0.80).contains(&kind) && w > 2.0 && h > 1.6 {
             // Slats.
-            for k in 0..(h / 0.5) as usize - 1 {
-                block(b, x + 0.7, y + 0.5 + k as f32 * 0.5, w - 1.4, 0.22, tall + 0.18, DARK);
+            for k in 0..((h - 0.6) / 0.42) as usize {
+                block(b, x + 0.35, y + 0.4 + k as f32 * 0.42, w - 0.7, 0.2, tall - 0.01, tall + 0.14, STEEL);
             }
-        } else if kind < 0.55 {
+        } else if kind > 0.86 && w > 2.4 && h > 2.0 {
             for _ in 0..3 {
-                let (dx, dy) = (dice.between(0.6, (w - 1.6).max(0.7)), dice.between(0.6, (h - 1.4).max(0.7)));
-                block(b, x + dx, y + dy, dice.between(0.6, 1.4), dice.between(0.5, 1.2), tall + dice.between(0.3, 0.9), STEEL);
+                let (sx, sy) = (dice.between(0.5, 1.3), dice.between(0.4, 1.1));
+                let at = (dice.between(0.3, w - sx - 0.3), dice.between(0.3, h - sy - 0.3));
+                block(b, x + at.0, y + at.1, sx, sy, tall - 0.01, tall + dice.between(0.2, 0.7), STEEL);
+            }
+        } else if kind < 0.30 && w > 1.6 && h > 1.6 {
+            // A hatch with a grip on either side.
+            let (mx, my) = (x + w * 0.5, y + h * 0.5);
+            block(b, mx - 0.6, my - 0.6, 1.2, 1.2, tall - 0.01, tall + 0.08, STEEL);
+            for s in [-0.72f32, 0.66] {
+                block(b, mx + s, my - 0.35, 0.06, 0.7, tall - 0.01, tall + 0.12, BRASS);
             }
         }
     }
-    if dice.roll() > 0.5 {
+    for _ in 0..(dice.roll() * 2.6) as usize {
         let y = dice.between(0.1, 0.9) * lv;
         b.size = Size::Large;
-        let at = |x: f32| q[0] + ud * x + vd * y + normal * 0.6;
-        b.pipe(&[at(0.0), at(lu)], 0.28, 6, PIPE);
+        let at = |x: f32| q[0] + ud * x + vd * y + normal * 0.75;
+        b.pipe(&[at(0.0), at(lu)], dice.between(0.12, 0.32), 6, PIPE);
     }
 }
 
@@ -564,7 +633,7 @@ fn bay(b: &mut Build) {
             if k % 2 == 0 {
                 b.block(vec3(x - 0.45, 6.0, z - s * 1.5), vec3(x + 0.45, 6.35, z - s * 2.1), Paint::lamp(WARM, 16.0));
                 b.block(vec3(x - 0.6, 6.35, z - s * 1.5), vec3(x + 0.6, 6.5, z - s * 2.3), RIB);
-                b.lamps.push(Lamp { pos: vec3(x, 5.8, z - s * 2.4), color: Vec3::from(WARM) * 42.0, facing: vec3(0.0, -0.9, -s * 0.45), shines_on_all: true });
+                b.lamps.push(Lamp { pos: vec3(x, 5.8, z - s * 2.4), color: Vec3::from(WARM) * 130.0, facing: vec3(0.0, -0.9, -s * 0.45), shines_on_all: true });
             }
         }
         b.block(vec3(x - 0.5, high.y - 1.8, low.z), vec3(x + 0.5, high.y, high.z), RIB);
@@ -587,7 +656,7 @@ fn bay(b: &mut Build) {
         for z in [-11.0f32, 11.0] {
             b.block(vec3(x - 3.0, high.y - 3.2, z - 0.35), vec3(x + 3.0, high.y - 2.9, z + 0.35), Paint::lamp(PALE, 9.0));
             b.block(vec3(x - 3.2, high.y - 2.9, z - 0.55), vec3(x + 3.2, high.y - 2.5, z + 0.55), RIB);
-            b.lamps.push(Lamp { pos: vec3(x, high.y - 3.4, z), color: Vec3::from(PALE) * 230.0, facing: Vec3::NEG_Y, shines_on_all: true });
+            b.lamps.push(Lamp { pos: vec3(x, high.y - 3.4, z), color: Vec3::from(PALE) * 700.0, facing: Vec3::NEG_Y, shines_on_all: true });
         }
     }
     pad(b);
@@ -608,9 +677,9 @@ fn bay(b: &mut Build) {
         let z = 4.8 + j as f32 * 2.4;
         b.block(vec3(low.x + 7.0, 14.2, z - 0.08), vec3(low.x + 7.2, 17.2, z + 0.08), RIB);
     }
-    b.lamps.push(Lamp { pos: vec3(low.x + 9.0, 15.6, 12.0), color: Vec3::from(WARM) * 26.0, facing: Vec3::X, shines_on_all: false });
+    b.lamps.push(Lamp { pos: vec3(low.x + 9.0, 15.6, 12.0), color: Vec3::from(WARM) * 70.0, facing: Vec3::X, shines_on_all: false });
     door_frame(b, low.z, 1.0);
-    b.lamps.push(Lamp { pos: vec3(45.3, 3.4, low.z + 1.2), color: Vec3::from(WARM) * 9.0, facing: Vec3::ZERO, shines_on_all: true });
+    b.lamps.push(Lamp { pos: vec3(45.3, 3.4, low.z + 1.2), color: Vec3::from(WARM) * 26.0, facing: Vec3::ZERO, shines_on_all: true });
 }
 
 /// Where the lander sets down: a ring painted on the deck, with lamps let into it.
@@ -691,7 +760,7 @@ fn stores(b: &mut Build) {
         b.block(vec3(x, 2.7 - h, -29.86), vec3(x + 0.07, 2.7, -29.78), if k % 4 == 0 { FRAME } else { STEEL });
     }
     b.block(vec3(32.0, 3.1, -29.6), vec3(34.0, 3.18, -29.3), Paint::lamp(PALE, 12.0));
-    b.lamps.push(Lamp { pos: vec3(33.0, 2.95, -29.0), color: Vec3::from(PALE) * 5.0, facing: vec3(0.0, -0.95, 0.3), shines_on_all: false });
+    b.lamps.push(Lamp { pos: vec3(33.0, 2.95, -29.0), color: Vec3::from(PALE) * 14.0, facing: vec3(0.0, -0.95, 0.3), shines_on_all: false });
 }
 
 fn hall(b: &mut Build) {
@@ -735,7 +804,7 @@ fn hall(b: &mut Build) {
         b.block(vec3(x, 1.72, z - 0.06), vec3(x + s * 0.05, 2.12, z + 0.06), Paint::lamp(WARM, 11.0));
         // One has gone out.
         if k != 5 {
-            b.lamps.push(Lamp { pos: vec3(x + s * 0.3, 1.9, z), color: Vec3::from(WARM) * 3.0, facing: Vec3::ZERO, shines_on_all: true });
+            b.lamps.push(Lamp { pos: vec3(x + s * 0.3, 1.9, z), color: Vec3::from(WARM) * 17.0, facing: Vec3::ZERO, shines_on_all: true });
         }
     }
     // A locker, a fuse box, a fold-down seat.
@@ -787,7 +856,7 @@ fn gallery(b: &mut Build) {
         let ring = |d: f32| [vec3(low.x + 0.7, high.y - 0.8, z + d), vec3(low.x + 4.2, high.y - 0.8, z + d), vec3(low.x + 0.7, high.y - 4.3, z + d)];
         b.solid(&[ring(-0.16), ring(0.16)], RIB);
         b.block(vec3(low.x + 0.7, 2.7, z - 0.12), vec3(low.x + 0.82, 3.3, z + 0.12), Paint::lamp(WARM, 9.0));
-        b.lamps.push(Lamp { pos: vec3(low.x + 1.4, 3.0, z), color: Vec3::from(WARM) * 5.0, facing: Vec3::ZERO, shines_on_all: false });
+        b.lamps.push(Lamp { pos: vec3(low.x + 1.4, 3.0, z), color: Vec3::from(WARM) * 16.0, facing: Vec3::ZERO, shines_on_all: false });
     }
     // Two long benches facing the planet.
     for (z0, z1) in [(-84.0f32, -78.5f32), (-73.5, -68.0)] {
@@ -913,6 +982,9 @@ pub fn glass() -> Solid {
     let (low, high) = (vec3(GALLERY_HIGH.x - 0.65, 0.0, WINDOW[0]), vec3(SIDE, WINDOW[3], WINDOW[2]));
     Solid { low: low.as_dvec3(), high: high.as_dvec3() }
 }
+
+/// The same two openings for the shader, which mirrors them in the deck: z, y, z, y.
+pub const PANES: [[f32; 4]; 2] = [[-MOUTH, 0.0, MOUTH, LINTEL], WINDOW];
 
 /// Openings that the planet and the sun shine in through: a corner and two sides.
 pub fn openings() -> [(Vec3, Vec3, Vec3); 2] {

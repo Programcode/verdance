@@ -35,8 +35,8 @@ The GPU never sees world coordinates. Every object is uploaded as f32 relative t
 
 `renderer::Renderer` owns the passes and calls them in this order:
 
-1. `shadow`: sun cascades, drawn by terrain, forest, lander and props
-2. opaque HDR (`Rgba16Float` + depth): terrain, forest, lander, props. Alpha is the ambient share of a pixel's light
+1. `shadow`: sun cascades, drawn by terrain, forest, lander, ship and props
+2. opaque HDR (`Rgba16Float` + depth): terrain, forest, lander, ship, props. Alpha is the ambient share of a pixel's light
 3. `light.draw_occlusion`: darkens the ambient share in crevices
 4. `water`
 5. `sky`: atmosphere and haze over the opaque image, using depth
@@ -58,15 +58,25 @@ All light uses one scale: linear HDR where the sun at the top of the atmosphere 
 
 A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on both bodies. All instances of a mesh in view go in one draw call, and an empty list costs next to nothing. `examples/props.rs` is a complete program.
 
+## The ship
+
+A ship 1.8 km long hangs still over the landmark's coast, 750 km up. It is shaped in code: `src/ship/design.rs` puts it together with the tools in `build.rs`, on the ship's own axes, and lists the boxes that are solid. Sizes decide how far away a part is drawn.
+
+To the player it is one more body, last in `Bodies::list`. Its "centre" lies one planet radius under its deck, so up is the same everywhere aboard and landing, climbing out and walking are the same code as on the ground. `Ground::hull` tells that a body has walls (`src/ship/hull.rs`): the lander is a ball kept out of boxes and a walker an upright post. Within 15 km the ship is the body that counts, and it slows whoever comes near.
+
+Lamps and the planet's light inside are worked out once at the start, per corner of the shape (`lamps.rs`), so a hundred lamps cost as much to draw as none. Sunlight is live, through the shadow maps, which gather round the ship near it. The strongest lamps also go in the list of small lights, for the lander and props.
+
 ## Running
 
 ```
 cargo run --release                          fly it
 cargo run --release -- tour                  watch the trip in a window, then print real frame times
 cargo run --release -- tour --moon           the same for the trip to the moon and back
+cargo run --release -- tour --ship           the same for the trip to the ship
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --moon                                 the moon trip instead: planet to moon and back
+      --ship                                 the trip to the ship, flown by hand, in and up to its window
       --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
       --played                               a stand-in player presses the real controls, hints included
@@ -78,6 +88,8 @@ The scripted trip has a fixed clock, so the same frame number is always the same
 The moon trip (`src/moon_trip.rs`) is recorded once at start from a stand-in player pressing the real controls, so it shows what a player gets. Named shots: `moonrise`, `crossing`, `moonfall`, `moonland`, `lookback`.
 
 A capture waits for terrain and plants to finish loading unless `--live-streaming` is given, which keeps loading on the clock to expose stalls and popping. It writes `metrics.json` beside the frames, including any camera jump, and `sheet.png` with frames from the whole run.
+
+The ship trip (`src/ship_trip.rs`) is recorded the same way. Named shots: `shipfar`, `shipnear`, `bay`, `corridor`, `window`. `examples/ship.rs` looks at the ship from any place you give it.
 
 `flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code. It keeps its positions relative to the nearest body (`src/body.rs`) and changes over halfway between them, far from anything that could show it. Speed follows the distance to the nearest ground. Near a body the view is held level. In space it floats free and settles level again on the way down.
 
@@ -116,4 +128,5 @@ Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walkin
 | `src/life.rs`, `shaders/life.wgsl` | life: flocks, and motes, leaves and fireflies near the eye |
 | `src/shadow.rs`, `src/light.rs`, `src/post.rs` and their shaders, `shaders/solid.wgsl` | light |
 | `src/flight.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/moon_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
+| `src/ship/`, `src/ship_trip.rs`, `shaders/ship*.wgsl` | ship |
 | `src/gpu.rs`, `src/renderer.rs`, `src/props.rs`, `shaders/props*.wgsl`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |

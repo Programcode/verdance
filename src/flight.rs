@@ -515,7 +515,7 @@ impl Player {
         // The ship slows everyone who comes near it.
         let hull = ground.body.hull();
         let beside = bodies.ship.distance(self.center + self.lander.position + up * HULL_MIDDLE) - HULL_RADIUS;
-        let beside = beside.max(0.0);
+        let beside = beside.max(0.0) * 0.65;
         let clear = above.min(beside * (1.0 + beside / 20_000.0));
         if c.cancel {
             self.course = None;
@@ -542,13 +542,13 @@ impl Player {
 
         // Sinking slows with height, so the last metres are always gentle.
         let sink = -wanted.dot(up);
-        let gentle = 0.36 * clear + 0.45;
+        let gentle = 0.36 * above + 0.45;
         if sink > gentle {
             wanted += up * (sink - gentle);
         }
-        if clear < 30.0 && c.climb < 0.1 && self.course.is_none() {
+        if above < 30.0 && c.climb < 0.1 && self.course.is_none() {
             let side = wanted - up * wanted.dot(up);
-            wanted -= side * (1.0 - smooth(clear / 30.0)) * 0.5;
+            wanted -= side * (1.0 - smooth(above / 30.0)) * 0.5;
         }
 
         // In space the lander coasts: it takes a while to gather way and to lose it.
@@ -1242,7 +1242,7 @@ impl Walker {
 
 /// The same beside the ship: slow enough to steer into a bay.
 fn ship_speed(clear: f64) -> f64 {
-    6.0 + 0.3 * clear
+    6.0 + 0.36 * clear
 }
 
 /// Metres per second at full stick. Rises with height so the ground always

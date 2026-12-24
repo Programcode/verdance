@@ -32,6 +32,8 @@ pub struct Berth {
     pub position: DVec3,
     /// Ship's axes to planet space.
     pub rotation: DQuat,
+    /// The landmark that the windows look at.
+    pub coast: DVec3,
 }
 
 impl Berth {
@@ -50,12 +52,12 @@ impl Berth {
         // Aim between the coast and the planet's edge, and a little towards the sun.
         let edge = -(PLANET_RADIUS / position.length()).acos();
         let flat = coast.reject_from(up).normalize();
-        let flat = (flat + sun.reject_from(up).normalize() * 0.22).normalize();
-        let down = coast.dot(up).asin() * 0.7 + edge * 0.3;
+        let flat = (flat + sun.reject_from(up).normalize() * 0.30).normalize();
+        let down = coast.dot(up).asin() * 1.12 - edge * 0.12;
         let out = flat * down.cos() + up * down.sin();
         let along = out.cross(up).normalize();
         let roof = along.cross(out);
-        Self { position, rotation: DQuat::from_mat3(&DMat3::from_cols(out, roof, along)) }
+        Self { position, coast: horn * PLANET_RADIUS, rotation: DQuat::from_mat3(&DMat3::from_cols(out, roof, along)) }
     }
 
     /// Planet space to the ship's own axes.
@@ -87,6 +89,7 @@ struct Vertex {
 struct Uniform {
     /// Rows of the rotation, with the eye-relative position in w.
     rows: [[f32; 4]; 3],
+    panes: [[f32; 4]; 2],
 }
 
 /// Triangles that are drawn or left out together.
@@ -107,6 +110,7 @@ pub struct Ship {
     bind_group: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
     caster: wgpu::RenderPipeline,
+    spark: wgpu::RenderPipeline,
     /// Metres from the eye to the ship's origin.
     away: f64,
 }
@@ -114,8 +118,8 @@ pub struct Ship {
 /// Its shape does not depend on the planet, so everything shares one.
 static BUILT: LazyLock<Build> = LazyLock::new(design::build);
 
-/// Beyond this the ship is less than a pixel.
-const FARTHEST: f64 = 3.0e6;
+/// Beyond this nothing of the ship is drawn, not even its light.
+const FARTHEST: f64 = 1.5e6;
 
 impl Ship {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, berth: Berth, sun: DVec3) -> Self {
@@ -123,7 +127,7 @@ impl Ship {
         let start = std::time::Instant::now();
         let light = lamps::bake(build, (berth.rotation.inverse() * sun).as_vec3());
         let (vertices, indices, parts) = pack(build, &light);
-        eprintln!("ship: {} corners, {} triangles, {} parts, lamps {:.0?}, sun {:.2}", vertices.len(), indices.len() / 3, parts.len(), start.elapsed(), berth.rotation.inverse() * sun);
+        eprintln!("ship: {} corners, {} triangles, {} parts, lamps {:.0?}, sun {:.2}, coast {:.2}", vertices.len(), indices.len() / 3, parts.len(), start.elapsed(), berth.rotation.inverse() * sun, berth.rotation.inverse() * (berth.coast - berth.position).normalize());
         let device = &gpu.device;
         let buffer = |label, bytes: &[u8], usage| {
             let b = device.create_buffer(&wgpu::BufferDescriptor {
@@ -197,7 +201,36 @@ impl Ship {
             compilation_options: Default::default(),
             targets: &[Some(HDR_FORMAT.into())],
         };
+        let spark_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ship spark"),
+            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
+            ..Default::default()
+        });
+        let spark = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ship spark"),
+            layout: Some(&spark_layout),
+            vertex: wgpu::VertexState { module: &lit, entry_point: Some("spark_vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: Some(nearest.clone()),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &lit,
+                entry_point: Some("spark_fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
+            spark,
             berth,
             parts,
             seen: Vec::new(),
@@ -243,7 +276,7 @@ impl Ship {
         let turn = Mat3::from_quat(self.berth.rotation.as_quat());
         let o = offset.as_vec3();
         let rows = [0, 1, 2].map(|i| [turn.x_axis[i], turn.y_axis[i], turn.z_axis[i], o[i]]);
-        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&Uniform { rows }));
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&Uniform { rows, panes: design::PANES }));
         let planes = side_planes(&globals.frame.view_proj);
         let shown = self.parts.iter().filter(|p| {
             let near = offset + self.berth.rotation * p.middle.as_dvec3();
@@ -256,13 +289,20 @@ impl Ship {
     }
 
     pub fn draw(&self, shadow: &Shadow, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
-        if self.seen.is_empty() {
+        if self.away > FARTHEST || globals.frame.eye_height < 40_000.0 {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
-        self.triangles(pass, &self.seen);
+        if !self.seen.is_empty() {
+            pass.set_pipeline(&self.pipeline);
+            self.triangles(pass, &self.seen);
+        }
+        if self.away > 30_000.0 {
+            pass.set_pipeline(&self.spark);
+            pass.set_bind_group(2, &self.bind_group, &[]);
+            pass.draw(0..4, 0..1);
+        }
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
@@ -309,7 +349,7 @@ fn add(ranges: &mut Vec<std::ops::Range<u32>>, p: &Part) {
 /// Metres from the eye at which parts of a size stop mattering.
 fn range(size: Size) -> f64 {
     match size {
-        Size::Hull => FARTHEST,
+        Size::Hull => 1.0e6,
         Size::Large => 12_000.0,
         Size::Small => 900.0,
         Size::Inside => 500.0,

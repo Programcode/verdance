@@ -1,6 +1,11 @@
 // The ship: solid shapes with the pattern of plates, panels and treads laid over them here, so that there is something
 // to see at every distance. Needs shadow.wgsl and solid.wgsl in front.
-struct Place { x: vec4f, y: vec4f, z: vec4f };
+struct Place {
+    x: vec4f, y: vec4f, z: vec4f,
+    // The openings towards the planet: z, y, z, y. Both lie in the ship's side.
+    panes: array<vec4f, 2>,
+};
+const SIDE: f32 = 64.0;
 @group(2) @binding(0) var<uniform> place: Place;
 
 struct Hull {
@@ -47,19 +52,58 @@ struct Plate {
     edge: f32,
 };
 
-// Plates laid like bricks. `wide` is the width of a seam and `pixel` that of a pixel, metres.
+// Every square of a grid cut into a few plates, no two squares the same way. `wide` is the width of a seam and `pixel`
+// that of a pixel, metres.
 fn plates(at: vec2f, size: vec2f, wide: f32, pixel: f32) -> Plate {
-    let row = floor(at.y / size.y);
-    let u = at.x / size.x + hash12(vec2f(row, size.x));
-    let shade = hash12(vec2f(floor(u), row) + size);
-    let f = vec2f(fract(u), fract(at.y / size.y));
-    let near = min(f, 1.0 - f) * size;
+    let cell = floor(at / size);
+    var low = vec2f(0.0);
+    var high = vec2f(1.0);
+    let f = at / size - cell;
+    var seed = cell + size;
+    for (var i = 0; i < 3; i++) {
+        let r = hash12(seed + f32(i) * 17.3);
+        let s = (high - low) * size;
+        // Long pieces are cut across, and some are left whole.
+        if r < 0.22 { break; }
+        let t = mix(0.3, 0.7, fract(r * 13.7));
+        if s.x * fract(r * 5.1 + 0.5) > s.y * 0.5 {
+            let cut = mix(low.x, high.x, t);
+            if f.x < cut { high.x = cut; } else { low.x = cut; seed += 3.7; }
+        } else {
+            let cut = mix(low.y, high.y, t);
+            if f.y < cut { high.y = cut; } else { low.y = cut; seed += 9.1; }
+        }
+    }
+    let shade = hash12(seed + 40.0 + floor((low.x + low.y * 7.0) * 91.0));
+    let near = min(f - low, high - f) * size;
     let edge = min(near.x, near.y);
     let seen = saturate(wide / pixel);
     let seam = (1.0 - smoothstep(wide * 0.5, wide * 0.5 + pixel, edge)) * seen;
-    let way = select(vec2f(0.0, sign(f.y - 0.5)), vec2f(sign(f.x - 0.5), 0.0), near.x < near.y);
+    let middle = (low + high) * 0.5;
+    let way = select(vec2f(0.0, sign(f.y - middle.y)), vec2f(sign(f.x - middle.x), 0.0), near.x < near.y);
     let slope = (1.0 - smoothstep(wide * 0.5, wide * 1.6 + pixel, edge)) * seen;
     return Plate(shade, seam, way * slope, edge);
+}
+
+// The planet mirrored in a smooth deck, through whichever opening the ray leaves by. `rough` blurs the edges.
+fn through_panes(own: vec3f, dir_own: vec3f, dir: vec3f, rough: f32) -> vec3f {
+    if dir_own.x < 0.02 { return vec3f(0.0); }
+    let t = (SIDE - own.x) / dir_own.x;
+    if t <= 0.0 { return vec3f(0.0); }
+    let hit = own.zy + dir_own.zy * t;
+    let blur = 0.05 + t * rough * rough * 0.9;
+    var open = 0.0;
+    for (var i = 0; i < 2; i++) {
+        let p = place.panes[i];
+        let in_z = smoothstep(p.x - blur, p.x + blur, hit.x) * (1.0 - smoothstep(p.z - blur, p.z + blur, hit.x));
+        open += in_z * smoothstep(p.y - blur, p.y + blur, hit.y) * (1.0 - smoothstep(p.w - blur, p.w + blur, hit.y));
+    }
+    if open <= 0.0 { return vec3f(0.0); }
+    let to = frame.planet_center;
+    let far = length(to);
+    let edge = sqrt(max(1.0 - pow(frame.planet_radius / far, 2.0), 0.0));
+    let soft = 0.01 + 0.5 * rough * rough;
+    return open * vec3f(1.0, 1.4, 1.9) * smoothstep(edge - soft, edge + soft, dot(dir, to / far));
 }
 
 // Worn, streaked and stained: smooth noise from a few hashes.
@@ -90,8 +134,8 @@ fn fs(in: Hull) -> @location(0) vec4f {
     let skin = in.finish.z;
     var lean = vec2f(0.0);
     if skin > 0.5 && skin < 1.5 || skin > 3.5 {
-        let big = plates(at, vec2f(24.0, 7.0), 0.20, pixel);
-        let mid = plates(at + 3.1, vec2f(6.0, 2.33), 0.045, pixel);
+        let big = plates(at, vec2f(22.0, 14.0), 0.14, pixel);
+        let mid = plates(at + 3.1, vec2f(5.2, 3.9), 0.035, pixel);
         let worn = stain(at * vec2f(0.05, 0.4)) * 0.6 + stain(at * vec2f(0.4, 1.9)) * 0.4;
         color *= (0.70 + 0.55 * big.shade) * (0.86 + 0.28 * mid.shade) * (0.78 + 0.44 * worn);
         color *= (1.0 - 0.75 * big.seam) * (1.0 - 0.6 * mid.seam);
@@ -111,20 +155,22 @@ fn fs(in: Hull) -> @location(0) vec4f {
         let cell = floor(at / size);
         let f = fract(at / size) * size;
         let block = hash12(floor(cell / vec2f(9.0, 2.0)) + 3.0);
-        let lit = step(0.72, hash12(cell + 7.0)) * step(0.62, block);
+        // Rows are broken up: no windows at all along some stretches.
+        let some = step(0.45, hash12(floor((cell + vec2f(4.0, 0.0)) / vec2f(13.0, 1.0)) + 51.0));
+        let lit = step(0.66, hash12(cell + 7.0)) * step(0.5, block);
         let blur = pixel * 0.7;
         let hole = smoothstep(0.9 - blur, 0.9 + blur, f.x) * (1.0 - smoothstep(2.1 - blur, 2.1 + blur, f.x))
-            * smoothstep(1.4 - blur, 1.4 + blur, f.y) * (1.0 - smoothstep(2.9 - blur, 2.9 + blur, f.y));
+            * some * smoothstep(1.4 - blur, 1.4 + blur, f.y) * (1.0 - smoothstep(2.9 - blur, 2.9 + blur, f.y));
         let warmth = 0.6 + 0.8 * hash12(cell + 31.0);
-        color = mix(color, mix(vec3f(0.015, 0.02, 0.025), vec3f(1.0, 0.55, 0.23), lit), hole);
+        color = mix(color, mix(color * 0.35, vec3f(1.0, 0.55, 0.23), lit), hole);
         given = hole * lit * 3.2 * warmth;
         rough = mix(rough, 0.12, hole);
         lean *= 1.0 - hole;
     } else if skin > 2.5 {
         // Deck: strips across the way, with raised ribs near the feet and paths worn smooth.
-        let strip = plates(at, vec2f(3.0, 1.5), 0.03, pixel);
+        let strip = plates(at, vec2f(4.0, 3.0), 0.014, pixel);
         let worn = stain(at * 0.6) * 0.6 + stain(at * 2.7) * 0.4;
-        color *= (0.80 + 0.4 * strip.shade) * (0.7 + 0.6 * worn) * (1.0 - 0.7 * strip.seam);
+        color *= (0.80 + 0.4 * strip.shade) * (0.7 + 0.6 * worn) * (1.0 - 0.6 * strip.seam);
         rough += 0.24 * (worn - 0.55) + 0.1 * (strip.shade - 0.5);
         lean = strip.lean * 0.3;
         let near = 1.0 - smoothstep(0.004, 0.012, pixel);
@@ -136,7 +182,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
             lean += near * bump * r * vec2f(0.5, 1.6);
         }
     } else if skin > 1.5 {
-        let panel = plates(at, vec2f(1.9, 1.24), 0.018, pixel);
+        let panel = plates(at, vec2f(2.4, 2.6), 0.016, pixel);
         let worn = stain(at * vec2f(0.9, 1.7)) * 0.5 + stain(at * vec2f(3.0, 6.0)) * 0.5;
         // Hands and boots leave the lower walls darker.
         let low = select(1.0, 0.72 + 0.28 * smoothstep(0.0, 1.1, in.own.y + 0.4 * worn), a.y < 0.5);
@@ -164,12 +210,40 @@ fn fs(in: Hull) -> @location(0) vec4f {
             let spot = pow(saturate(dot(mirror, l)), sharp * 0.25) * saturate(dot(n, l) * 4.0);
             gleam += g.color.rgb * spot * sharp * 0.0125 / (d2 + 0.5);
         }
+        let own_mirror = vec3f(dot(mirror, place_x()), dot(mirror, place_y()), dot(mirror, place_z()));
+        gleam += through_panes(in.own, own_mirror, mirror, rough);
         gleam *= mix(vec3f(0.04) + 0.5 * pow(1.0 - saturate(dot(n, v)), 5.0), color, in.finish.x);
     }
-    return solid_light(in.pos, n, v, color, rough, in.finish.x, color * given + gleam, in.light.w, 1.0, in.light.rgb);
+    return solid_light(in.pos, n, v, color, rough, in.finish.x, color * given + gleam, in.light.w, in.light.w, in.light.rgb);
 }
 
 // The ship's axes in the world.
 fn place_x() -> vec3f { return vec3f(place.x.x, place.y.x, place.z.x); }
 fn place_y() -> vec3f { return vec3f(place.x.y, place.y.y, place.z.y); }
 fn place_z() -> vec3f { return vec3f(place.x.z, place.y.z, place.z.z); }
+
+// From far off the ship is a point of light, like a star that does not twinkle but beats.
+struct Spark {
+    @builtin(position) clip: vec4f,
+    @location(0) at: vec2f,
+};
+
+@vertex
+fn spark_vs(@builtin(vertex_index) i: u32) -> Spark {
+    let corner = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
+    let middle = frame.view_proj * vec4f(place.x.w, place.y.w, place.z.w, 1.0);
+    let wide = 3.2 / frame.size * frame.size.y / 540.0;
+    return Spark(vec4f(middle.xy + corner * wide * middle.w * 2.0, middle.zw), corner);
+}
+
+@fragment
+fn spark_fs(in: Spark) -> @location(0) vec4f {
+    let far = length(vec3f(place.x.w, place.y.w, place.z.w));
+    // Only above the air, and gone once the ship itself can be seen.
+    let shown = smoothstep(40000.0, 90000.0, frame.eye_height) * smoothstep(30000.0, 90000.0, far) * (1.0 - smoothstep(1.2e6, 1.5e6, far));
+    let beat = 0.45 + 0.55 * pow(0.5 + 0.5 * cos(frame.time * 2.4), 6.0);
+    let spot = exp(-dot(in.at, in.at) * 4.5);
+    // It counts as something solid, or the sky would be painted over it.
+    if spot * shown < 0.1 { discard; }
+    return vec4f(vec3f(1.0, 0.72, 0.42) * 7.0 * spot * beat * shown, 0.0);
+}

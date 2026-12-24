@@ -1,19 +1,18 @@
 //! Light inside the ship. Lamps, windows and walls hold still, so what reaches each corner of the shape is worked out
 //! once at the start. Drawing it then costs the same with one lamp or a hundred. Direct sunlight is not in here.
 
-use glam::{Vec3, vec3};
+use glam::{Vec3, Vec3A, vec3};
 use rayon::prelude::*;
 
 use super::build::{Build, Corner};
 use super::design;
-use super::hull::Solid;
 
 /// The most light a corner can hold. The sun is 20.
 pub const BRIGHTEST: f32 = 24.0;
 /// What the sunlit planet looks like from here, per steradian.
-const PLANET: Vec3 = vec3(0.62, 0.86, 1.15);
+const PLANET: Vec3 = vec3(1.0, 1.4, 1.9);
 /// Openings are cut into this many squares each way.
-const GRID: usize = 4;
+const GRID: usize = 3;
 
 struct Source {
     pos: Vec3,
@@ -46,8 +45,9 @@ pub fn bake(build: &Build, sun: Vec3) -> Vec<[f32; 4]> {
     }
     // Only what is near the rooms can stand in the way.
     let (low, high) = (vec3(-10.0, -1.0, -90.0), vec3(75.0, 40.0, 34.0));
-    let solids: Vec<&Solid> = (build.solids.iter())
-        .filter(|s| s.high.as_vec3().cmpgt(low).all() && s.low.as_vec3().cmplt(high).all())
+    let solids: Vec<[Vec3A; 2]> = (build.solids.iter())
+        .map(|s| [s.low.as_vec3a(), s.high.as_vec3a()])
+        .filter(|[a, b]| Vec3::from(*b).cmpgt(low).all() && Vec3::from(*a).cmplt(high).all())
         .collect();
     (build.corners.par_iter().with_min_len(256))
         .map(|c| if c.room == 0 { outside(c, &sources[..lamps]) } else { inside(c, &sources, &solids) })
@@ -67,16 +67,33 @@ fn shine(c: &Corner, s: &Source) -> Vec3 {
 fn outside(c: &Corner, lamps: &[Source]) -> [f32; 4] {
     let near = lamps.iter().filter(|s| s.pos.x > 65.0);
     let sum: Vec3 = near.map(|s| shine(c, s)).sum();
-    [sum.x, sum.y, sum.z, BRIGHTEST]
+    // Half of it, or the blue of the planet drowns the paint.
+    [sum.x, sum.y, sum.z, BRIGHTEST * 0.5]
 }
 
-fn inside(c: &Corner, sources: &[Source], solids: &[&Solid]) -> [f32; 4] {
-    let from = (c.pos + c.normal * 0.06).as_dvec3();
-    let open = |to: Vec3| !solids.iter().any(|s| s.between(from, to.as_dvec3()));
+/// Whether anything stands between two places. What stood in the way last time often does again, so ask that first.
+fn blocked(solids: &[[Vec3A; 2]], last: &mut usize, a: Vec3, b: Vec3) -> bool {
+    let a = Vec3A::from(a);
+    let inverse = (Vec3A::from(b) - a).recip();
+    let hits = |[low, high]: &[Vec3A; 2]| {
+        let (t0, t1) = ((*low - a) * inverse, (*high - a) * inverse);
+        t0.min(t1).max_element().max(0.0) < t0.max(t1).min_element().min(1.0)
+    };
+    if solids.get(*last).is_some_and(hits) {
+        return true;
+    }
+    let found = solids.iter().position(hits);
+    *last = found.unwrap_or(*last);
+    found.is_some()
+}
+
+fn inside(c: &Corner, sources: &[Source], solids: &[[Vec3A; 2]]) -> [f32; 4] {
+    let from = c.pos + c.normal * 0.06;
+    let mut last = usize::MAX;
     let mut sum = Vec3::ZERO;
     for s in sources {
         let light = shine(c, s);
-        if light.max_element() > 0.004 && open(s.pos + (from.as_vec3() - s.pos).normalize() * 0.12) {
+        if light.max_element() > 0.02 && !blocked(solids, &mut last, from, s.pos + (from - s.pos).normalize() * 0.12) {
             sum += light;
         }
     }
@@ -89,13 +106,13 @@ fn inside(c: &Corner, sources: &[Source], solids: &[&Solid]) -> [f32; 4] {
             let (a, h) = (*i as f32 * 2.399_963, (*i as f32 + 0.5) / RAYS as f32);
             let flat = h.sqrt();
             let way = (side * a.cos() + other * a.sin()) * flat + c.normal * (1.0 - h).sqrt();
-            open(c.pos + c.normal * 0.06 + way * 2.6)
+            !blocked(solids, &mut last, from, from + way * 2.6)
         })
         .count();
     let round = match c.room {
-        1 => vec3(0.42, 0.40, 0.40),
-        2 => vec3(0.42, 0.27, 0.15),
-        _ => vec3(0.46, 0.46, 0.48),
+        1 => vec3(1.0, 0.98, 1.05),
+        2 => vec3(1.5, 1.0, 0.60),
+        _ => vec3(1.1, 1.12, 1.25),
     };
     sum += round * (0.25 + 0.75 * free as f32 / RAYS as f32);
     [sum.x, sum.y, sum.z, 0.0]
