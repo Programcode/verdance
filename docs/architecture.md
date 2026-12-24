@@ -107,7 +107,7 @@ On foot, a program can move the player from outside: `player.throw(velocity)` se
 
 ```
 cargo run --release -- bench                 frame times at every named shot and three moving stretches, pass by pass
-      --through 40-145                       fly a stretch twice in real time and list the long frames
+      --through 0-214 --out FILE              fly a stretch twice as the game does, list the long frames, write every frame
       --cold SHOT                            take the longest frames of a shot apart. With --through, names the passes
       --steady MINUTES                       walk to and fro with the resolution drop working
 gh workflow run package -f job=bench         the same on a hosted Mac. `base` also times another commit there
