@@ -1,5 +1,6 @@
 //! What the high ranges have that is too small for their grid: gullies, wind-packed snow, rocks in it, and the shore to land on.
 
+use super::erosion::{self, SquareMesh};
 use super::grid::Square;
 use super::noise::{hash, smoothstep};
 use super::peaks::{Tarn, at_flat};
@@ -104,8 +105,128 @@ pub fn haven(tarns: &[Tarn], range: &Square, seed: u32) -> Haven {
     best.1
 }
 
+/// A brook in a high valley, with a meadow beside it near the tree line.
+pub struct Brook {
+    /// Where it runs, from its spring down, and the level of its water. Metres from the middle of the range.
+    path: Vec<(DVec2, f64)>,
+    low: DVec2,
+    high: DVec2,
+    pub meadow: DVec2,
+}
+
+/// Half the width of its water.
+const BROOK: f64 = 2.6;
+/// Metres to each side that it has levelled, and more by the meadow.
+const FLAT: f64 = 55.0;
+
+impl Brook {
+    /// Finds the broadest valley floor that lies in the sun at the height where the trees end, and follows its water.
+    pub fn new(range: &Square, seed: u32) -> Self {
+        let at = |p: DVec2, level: usize| range.sample(p.x, p.y, level);
+        let sun = DVec2::from_angle(0.31);
+        let n = 180;
+        let step = 0.66 * 2.0 * range.half() / n as f64;
+        let mut best = (f64::MIN, DVec2::ZERO);
+        for i in 0..n * n {
+            let p = DVec2::new((i % n) as f64 - n as f64 * 0.5, (i / n) as f64 - n as f64 * 0.5) * step;
+            let (h, a, b) = at(p, 1);
+            let (h, lean) = (h as f64, a.hypot(b) as f64);
+            if !(2_900.0..3_300.0).contains(&h) || lean > 0.16 {
+                continue;
+            }
+            // Open on every side for a while, then walls.
+            let around = |r: f64| (0..12).map(move |k| p + DVec2::from_angle(k as f64 * std::f64::consts::PI / 6.0) * r).map(|q| at(q, 0).0 as f64 - h);
+            let flat = around(160.0).filter(|d| d.abs() < 18.0).count() as f64 / 12.0;
+            let walls = around(1_400.0).map(|d| d.clamp(0.0, 700.0)).sum::<f64>() / 12.0 / 700.0;
+            let lit = (3..120).all(|k| (at(p + sun * k as f64 * 64.0, 0).0 as f64) < h + 20.0 + k as f64 * 64.0 * 0.25);
+            let score = 1.6 * flat + walls - 5.0 * lean + if lit { 3.0 } else { 0.0 } - (h - 3_050.0).abs() / 600.0;
+            if score > best.0 {
+                best = (score, p);
+            }
+        }
+        let meadow = best.1;
+        // Water on a small grid around it: down to the edge, and up to where little is left.
+        let (n, cell) = (96usize, 64.0);
+        let place = |i: usize| meadow + DVec2::new((i % n) as f64 - n as f64 * 0.5, (i / n) as f64 - n as f64 * 0.5) * cell;
+        let height: Vec<f32> = (0..n * n).map(|i| at(place(i), 0).0).collect();
+        let rim: Vec<bool> = (0..n * n).map(|i| i % n == 0 || i / n == 0 || i % n == n - 1 || i / n == n - 1).collect();
+        let flow = erosion::flow(&SquareMesh { n, cell }, &height, &rim);
+        // The largest stream close by.
+        let middle = n / 2 * n + n / 2;
+        let near = (0..n * n).filter(|&i| place(i).distance(meadow) < 200.0 && !rim[i]).max_by(|&a, &b| flow.area[a].total_cmp(&flow.area[b])).unwrap_or(middle);
+        let mut cells = vec![near];
+        while cells.len() < 30 {
+            let here = cells[0];
+            let from = (0..n * n).filter(|&i| i != here && flow.to[i] as usize == here && !rim[i]).max_by(|&a, &b| flow.area[a].total_cmp(&flow.area[b]));
+            match from {
+                Some(i) if flow.area[i] > 0.12e6 => cells.insert(0, i),
+                _ => break,
+            }
+        }
+        while cells.len() < 60 {
+            let last = *cells.last().unwrap();
+            let next = flow.to[last] as usize;
+            if next == last || rim[next] {
+                break;
+            }
+            cells.push(next);
+        }
+        // From corners to curves.
+        let mut line: Vec<DVec2> = cells.iter().map(|&i| place(i)).collect();
+        for _ in 0..4 {
+            let mut round = vec![line[0]];
+            round.extend(line.windows(2).flat_map(|w| [w[0].lerp(w[1], 0.25), w[0].lerp(w[1], 0.75)]));
+            round.push(*line.last().unwrap());
+            line = round;
+        }
+        let bent = |p: DVec2| p + DVec2::new(at_flat(p, 150.0, seed + 320), at_flat(p, 150.0, seed + 321)) * 17.0 + DVec2::new(at_flat(p, 46.0, seed + 322), at_flat(p, 46.0, seed + 323)) * 4.0;
+        let mut path = Vec::new();
+        let mut level = f64::MAX;
+        for p in line.into_iter().map(bent) {
+            level = level.min(at(p, 0).0 as f64 - 0.8);
+            path.push((p, level));
+        }
+        let low = path.iter().fold(DVec2::MAX, |a, p| a.min(p.0)) - 160.0;
+        let high = path.iter().fold(DVec2::MIN, |a, p| a.max(p.0)) + 160.0;
+        // Stand a little off the water.
+        let (i, _) = path.iter().enumerate().min_by(|a, b| a.1.0.distance(meadow).total_cmp(&b.1.0.distance(meadow))).unwrap();
+        let along = (path[(i + 2).min(path.len() - 1)].0 - path[i.saturating_sub(2)].0).normalize_or(DVec2::X);
+        let meadow = path[i].0 + along.perp() * 24.0;
+        Self { path, low, high, meadow }
+    }
+
+    /// Metres from the edge of the water, its level there, and how much of the ground it has levelled.
+    pub fn near(&self, p: DVec2) -> Option<(f64, f64, f64)> {
+        if p.cmplt(self.low).any() || p.cmpgt(self.high).any() {
+            return None;
+        }
+        const SKIP: usize = 12;
+        let rough = (0..self.path.len()).step_by(SKIP).min_by(|&a, &b| self.path[a].0.distance_squared(p).total_cmp(&self.path[b].0.distance_squared(p)))?;
+        if self.path[rough].0.distance(p) > 320.0 {
+            return None;
+        }
+        let (from, to) = (rough.saturating_sub(5 * SKIP), (rough + 5 * SKIP).min(self.path.len() - 1));
+        // Between two bends the ground passes from the level of one to that of the other.
+        let (mut best, mut level, mut all) = (f64::MAX, 0.0, 0.0);
+        for w in self.path[from..=to].windows(2) {
+            let run = w[1].0 - w[0].0;
+            let t = ((p - w[0].0).dot(run) / run.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            let d = p.distance_squared(w[0].0 + run * t);
+            best = best.min(d);
+            let near = (d + 4.0).powi(-3) * run.length();
+            level += near * (w[0].1 + (w[1].1 - w[0].1) * t);
+            all += near;
+        }
+        let away = best.sqrt() - BROOK;
+        let wide = FLAT + 60.0 * smoothstep(260.0, 90.0, p.distance(self.meadow));
+        // It begins as a trickle and leaves the map where nobody sees it end.
+        let ends = smoothstep(5.0, 60.0, p.distance(self.path[0].0)) * smoothstep(10.0, 90.0, p.distance(self.path[self.path.len() - 1].0));
+        Some((away, level / all, smoothstep(wide, 0.35 * wide, away) * ends))
+    }
+}
+
 /// The way the wind blows over the high snow.
-fn wind() -> DVec2 {
+pub fn wind() -> DVec2 {
     DVec2::from_angle(-0.45)
 }
 

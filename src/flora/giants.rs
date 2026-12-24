@@ -92,6 +92,29 @@ fn curtain(b: &mut Builder, rng: &mut Rng, top: Vec3, along: Vec3, len: f32) {
     });
 }
 
+/// A few curtains side by side along a branch, the longest near the middle.
+pub fn beard(seed: u32, _: u32) -> Built {
+    let mut rng = Rng::new(seed, 1);
+    let wide = rng.range(0.5, 1.1);
+    let plan: Vec<_> = (0..8)
+        .map(|i| {
+            // Near ones first: the farther levels keep only these.
+            let x = (i as f32 * 0.618).fract() * 2.0 - 1.0;
+            (Vec3::new(x * wide, 0.0, rng.signed() * 0.12), around(rng.angle()), (1.0 - 0.55 * x * x) * rng.range(0.7, 1.9))
+        })
+        .collect();
+    let lods = [(8, 1.0, 22.0), (4, 1.35, 60.0), (2, 1.9, 160.0)]
+        .map(|(n, grow, until)| {
+            let mut b = Builder::default();
+            for &(at, along, len) in &plan[..n] {
+                curtain(&mut b, &mut Rng::new(seed, 2), at, along * grow, len * grow.sqrt());
+            }
+            (b, until)
+        })
+        .into();
+    Built { lods, attach: Vec::new(), lamps: Vec::new() }
+}
+
 /// Variants 0 and 1: a braided root arch. 2 and 3: a fallen giant with its root plate in the air.
 pub fn giant(seed: u32, variant: u32) -> Built {
     if variant % 4 < 2 { root_arch(seed) } else { fallen_giant(seed) }
