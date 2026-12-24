@@ -21,7 +21,7 @@ use crate::input::Input;
 use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
-use crate::renderer::Renderer;
+use crate::renderer::{Probe, Renderer};
 use crate::away_trip;
 use crate::trip::{Script, Sun, Trip};
 use crate::view::View;
@@ -113,7 +113,7 @@ pub fn run(watch: Option<Watch>) {
     let events = EventLoop::new().expect("no display to open a window on");
     events.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        tour: watch.map(|watch| Tour { watch, frames: Vec::new() }),
+        tour: watch.map(|watch| Tour { watch, frames: Vec::new(), drawn: None }),
         input: Input::new(),
         captured: false,
         waited: 0.0,
@@ -197,8 +197,14 @@ impl App {
         }
         let view = if let (Some(tour), Some(trip)) = (&mut self.tour, &world.script) {
             // The first moments are start-up, not flying.
+            if let Some(last) = tour.drawn.take() {
+                tour.frames.push(Timed { whole: whole * 1e3, ..last });
+            }
             if self.time > 2.0 {
-                tour.frames.push((trip.chapter(self.time), whole * 1e3));
+                tour.drawn = Some(Timed { part: trip.chapter(self.time), at: self.time, ..Default::default() });
+                let mut probe = Probe::default();
+                probe.whole = true;
+                world.renderer.probe = Some(probe);
             }
             world.renderer.lander.pose = trip.lander(self.time);
             trip.view(self.time)
@@ -241,7 +247,10 @@ impl App {
         }
         let cover = 1.0 - (self.time / FADE_SECONDS).min(1.0);
         let (hud, opening, renderer, ready) = (&s.hud, &s.opening, &mut world.renderer, self.settled);
+        let begun = Instant::now();
+        let mut free = 0.0;
         present(&s.surface, &s.gpu, &s.config, |output| {
+            free = begun.elapsed().as_secs_f64() * 1e3;
             if ready {
                 renderer.render(&s.gpu, &view, output);
             }
@@ -250,6 +259,14 @@ impl App {
             }
             hud.draw(&s.gpu, output);
         });
+        if let Some(frame) = self.tour.as_mut().and_then(|t| t.drawn.as_mut())
+            && let Some(probe) = world.renderer.probe.take()
+        {
+            let done: Vec<_> = probe.cpu.iter().map(|(n, ms)| format!("{n} {ms:.1}")).collect();
+            let ground = &world.renderer.terrain.stats;
+            (frame.waited, frame.drawn) = (free, begun.elapsed().as_secs_f64() * 1e3);
+            frame.parts = format!("{:.2},{},{},{}", s.governor.scale, ground.upload_bytes, ground.tiles_late, done.join(" | "));
+        }
     }
 }
 
@@ -273,28 +290,55 @@ fn present(
 
 struct Tour {
     watch: Watch,
-    /// Part of the trip, and how long that frame took in milliseconds.
-    frames: Vec<(&'static str, f64)>,
+    frames: Vec<Timed>,
+    /// The last one drawn. How long it took is known once the next begins.
+    drawn: Option<Timed>,
+}
+
+/// One frame of a tour, in milliseconds.
+#[derive(Clone, Default)]
+struct Timed {
+    /// Part of the trip, and seconds into it.
+    part: &'static str,
+    at: f64,
+    whole: f64,
+    /// Until the window had a picture free to draw in, and until the frame was handed in.
+    waited: f64,
+    drawn: f64,
+    /// What the processor did meanwhile, and what else went on.
+    parts: String,
 }
 
 impl Tour {
     fn report(&self) {
         println!("{:>12} {:>7} {:>9} {:>9} {:>9}", "part", "frames", "typical", "slow 1%", "worst");
         let mut parts = vec!["all"];
-        for (part, _) in &self.frames {
-            if !parts.contains(part) {
-                parts.push(part);
+        for f in &self.frames {
+            if !parts.contains(&f.part) {
+                parts.push(f.part);
             }
         }
         for part in parts {
             let mut ms: Vec<f64> =
-                self.frames.iter().filter(|(p, _)| part == "all" || *p == part).map(|f| f.1).collect();
+                self.frames.iter().filter(|f| part == "all" || f.part == part).map(|f| f.whole).collect();
             if ms.is_empty() {
                 continue;
             }
             ms.sort_by(f64::total_cmp);
             let at = |share: f64| ms[((ms.len() - 1) as f64 * share) as usize];
             println!("{part:>12} {:>7} {:>6.1} ms {:>6.1} ms {:>6.1} ms", ms.len(), at(0.5), at(0.99), at(1.0));
+        }
+        let mut longest: Vec<_> = self.frames.iter().collect();
+        longest.sort_by(|a, b| b.whole.total_cmp(&a.whole));
+        println!("longest: ms, seconds into the trip, ms until the window was free, ms until handed in, scale, bytes of ground, tiles late, processor");
+        for f in longest.iter().take(12) {
+            println!("{:>8.1} at {:>6.2} s: {:.1}, {:.1}, {}", f.whole, f.at, f.waited, f.drawn, f.parts);
+        }
+        // Every frame, to lay several tours over each other.
+        if let Ok(file) = std::env::var("VERDANCE_FRAMES") {
+            let lines = self.frames.iter().map(|f| format!("{:.4},{:.2},{:.2},{:.2},{}\n", f.at, f.whole, f.waited, f.drawn, f.parts));
+            let all = "at,ms,free,drawn,scale,ground_bytes,late,parts\n".to_string() + &lines.collect::<String>();
+            std::fs::write(file, all).expect("could not write the frames");
         }
     }
 }
