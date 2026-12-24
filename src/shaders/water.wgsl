@@ -27,11 +27,12 @@ fn vs(v: Vertex, tile: Tile) -> Out {
     out.place = tile.corner_range.xy + vec2f(v.grid) / QUADS * tile.offset_size.w;
     out.depth = mix(v.depth.x, v.depth.y, p.morph);
     var pos = p.pos;
-    if out.depth < SURF_DEEP {
-        let dist = length(pos);
+    let dist = length(pos);
+    // Never higher up the land than waves reach, and not where they are too far away to see.
+    if out.depth < SURF_DEEP && out.depth > -1.8 && dist < SURF_FAR {
         let sea = surf(out.depth, out.place);
         // Further out it is only shaded, and ashore it keeps clear of the ground by more than a rounding error.
-        let lift = select(sea.level * (1.0 - smoothstep(900.0, 1800.0, dist)), sea.level + 0.0004 * dist * step(-4.0, sea.inside), out.depth < 0.0);
+        let lift = select(sea.level * (1.0 - smoothstep(0.4 * SURF_FAR, 0.8 * SURF_FAR, dist)), sea.level + 0.0004 * dist * step(-4.0, sea.inside), out.depth < 0.0);
         pos += up_at(pos) * lift;
     }
     out.clip = frame.view_proj * vec4f(pos, 1.0);
@@ -61,6 +62,8 @@ const RIVER_BACK: vec3f = vec3f(0.0035, 0.0100, 0.0070);
 
 // Deeper than this, waves do not feel the ground.
 const SURF_DEEP: f32 = 30.0;
+// Metres from which they are only shaded, not raised.
+const SURF_FAR: f32 = 2200.0;
 
 struct Waves {
     slope: vec2f,
@@ -183,7 +186,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     var shore: Surf;
     if surfing {
         shore = surf(in.depth, in.place);
-        if in.depth < 0.0 && shore.inside <= 0.0 {
+        if in.depth < 0.0 && dist < SURF_FAR && shore.inside <= 0.0 {
             discard;
         }
     }
@@ -212,7 +215,8 @@ fn fs(in: Out) -> @location(0) vec4f {
         let steep = fall * rise * (1.0 - smoothstep(0.16, 0.5, length(fall)));
         // The bay is sheltered: small waves are smaller here, and gone where the water is only a film.
         w.slope = w.slope * mix(0.12, 0.75, smoothstep(0.0, 60.0, shore.off)) + steep * min(1.0, 0.9 / max(length(steep), 1e-3)) * (1.0 - smoothstep(2500.0, 6000.0, dist));
-        w.hidden *= mix(0.1, 1.0, smoothstep(0.0, 40.0, shore.off));
+        // The face of a wave is torn and full of ripples: it shimmers, where a smooth one would flash like glass.
+        w.hidden = w.hidden * mix(0.1, 1.0, smoothstep(0.0, 40.0, shore.off)) + 0.045 * smoothstep(0.08, 0.5, length(steep)) * smoothstep(-2.0, 12.0, shore.off);
     }
     let n = normalize(up - (eu * w.slope.x + ev * w.slope.y));
 

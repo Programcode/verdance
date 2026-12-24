@@ -394,7 +394,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         }
     }
     // Sand by the sea, as far up as waves and storms reach.
-    let coast = f32(abs(in.height_morph.x - in.rise) < 0.05) * smoothstep(0.25, 0.7, cover.z) * (1.0 - smoothstep(3.0, 5.0, in.rise)) * smoothstep(-14.0, -9.0, in.rise);
+    let coast = f32(abs(in.height_morph.x - in.rise) < 0.05) * smoothstep(0.25, 0.7, cover.z) * (1.0 - smoothstep(3.0, 5.0, in.rise)) * smoothstep(-14.0, -9.0, in.rise) * (1.0 - smoothstep(15000.0, 40000.0, dist));
     let dry = saturate(1.0 - moisture * 1.9 + uneven * 0.5);
     var g: Matter;
     for (var i = first; i < 12; i++) {
