@@ -299,6 +299,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     let bank = shore * smoothstep(0.30, 0.55, small + shore * 0.35);
     let seep = 1.0 - smoothstep(2.0, 16.0, edge + uneven * 12.0);
     let wet = saturate(max(max(1.0 - smoothstep(0.0, 0.7, -depth + uneven * 0.4), seep), (moisture - 0.45) * 2.4 * (1.15 - small) + hollow * 0.5));
+    // Rain leaves nothing dry.
+    let rained = storm_rain(in.pos);
 
     // How much there is of everything, from the ground up: mud, what falls and grows on it, then
     // stones, sand, rock and snow.
@@ -599,7 +601,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
 
     // Wet ground is darker and shinier.
-    let soaked = wet * (1.0 - coast) * (1.0 - bar.here) * (1.0 - crown) * (1.0 - snow) * (1.0 - 0.75 * green * (1.0 - bare));
+    let soaked = max(wet, rained) * (1.0 - coast) * (1.0 - bar.here) * (1.0 - crown) * (1.0 - snow) * (1.0 - 0.75 * green * (1.0 - bare));
     g.color *= mix(1.0, 0.55, soaked);
     g.rough = mix(g.rough, 0.24, soaked * 0.85);
 

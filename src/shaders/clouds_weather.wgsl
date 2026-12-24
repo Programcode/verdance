@@ -9,10 +9,13 @@ struct Paint {
     site: vec4f,
     // w: kilometres from the landmark to the landing spot
     east: vec4f,
-    // w: half width of the fine map, metres
     north: vec4f,
-    // x: 1 for the fine map. y: planet radius. zw: direction of the descent in the site's east/north plane
+    // x: 0 the globe, 1 the landmark's map, 2 the storm's. y: planet radius. zw: direction of the descent in the site's east/north plane
     mode: vec4f,
+    // The same for the great storm. storm.w: half width of the map being painted, metres
+    storm: vec4f,
+    storm_east: vec4f,
+    storm_north: vec4f,
 };
 @group(0) @binding(0) var<uniform> paint: Paint;
 @group(0) @binding(1) var weather_out: texture_storage_2d_array<rgba8unorm, write>;
@@ -437,6 +440,51 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     return clamp(out, vec4f(0.0), vec4f(1.0));
 }
 
+// One great storm with an eye, wound clockwise as south of the equator. Lengths in kilometres.
+fn great_storm(base: vec4f, dir: vec3f) -> vec4f {
+    if dot(dir, paint.storm.xyz) < 0.99 { return base; }
+    let away = dir - paint.storm.xyz;
+    let at = vec2f(dot(away, paint.storm_east.xyz), dot(away, paint.storm_north.xyz)) * paint.mode.y / 1000.0;
+    let r = max(length(at), 0.5);
+    let w = dir * paint.mode.y / 1000.0;
+    let broad = fbm(w / 95.0 + 3.0, 3);
+    let lumps = fbm(w / 21.0, 5);
+    let fine = fbm(w / 7.0 + 9.0, 4);
+    let wound = log(r / 24.0);
+    // Falls behind the further out it is: arms that trail.
+    let turn = -atan2(at.y, at.x) + 2.5 * wound + broad * 0.5;
+    let round = vec2f(cos(turn), sin(turn));
+    // Fine across the arms, long the other way.
+    let strands = fbm(vec3f(round * 4.6, 7.0) + wound * 1.3, 4);
+    let arms = 0.5 + 0.5 * cos(turn * 2.0 + strands * 1.6 + 0.8);
+
+    let rim = r + fine * 2.2 + lumps * 2.0;
+    let open = smoothstep(22.0, 26.0, rim);
+    // It ends in a cliff, tall all along.
+    let shore = r + strands * 34.0 + lumps * 16.0 + fine * 5.0 - 122.0;
+    let core = falling(-4.0, 5.0, shore);
+    let cliff = hump(shore, -11.0, 13.0);
+    // Clumps with gaps between them, thinning out to a veil.
+    let streaks = fbm(vec3f(round * 11.0, wound * 2.4), 4);
+    let clumps = streaks * 1.3 + lumps * 0.9 + fine * 0.5;
+    let bands = pow(arms, 1.6) * falling(200.0, 470.0, r + strands * 60.0 + broad * 70.0) * smoothstep(12.0, 45.0, shore);
+    let wall = hump(rim, 37.0, 12.0);
+    var c = max(core, bands) * (0.92 + lumps * 0.35 + strands * 0.35) + wall * 0.3;
+    let loose = smoothstep(4.0, 24.0, shore);
+    c = mix(0.98 * smoothstep(0.18, 0.55, c + fine * 0.18) * clamp(0.55 + c * 0.5, 0.0, 1.0), smoothstep(0.08, 0.80, c * 1.45 + clumps * 0.42) * smoothstep(0.02, 0.25, c), loose);
+    c = max(c * open, (1.0 - open) * smoothstep(0.0, 0.35, fine + lumps * 0.6) * 0.36);
+    // Towers in the wall and along the arms, lower cloud between them.
+    let towers = 0.46 + 0.34 * arms * core + strands * 0.5 + lumps * 0.45 + clumps * 0.16;
+    let tall = max(wall, cliff * (0.80 + lumps * 0.5 + strands * 0.3));
+    let kind = mix(clamp(towers, 0.12, 0.92), 0.98 + fine * 0.06, clamp(tall, 0.0, 1.0)) * open + (1.0 - open) * 0.2;
+    // Ice blown out over the top, in long streaks.
+    let veil = smoothstep(24.0, 70.0, r) * falling(230.0, 540.0, r + strands * 120.0 + broad * 60.0);
+    let fringe = sqrt(arms) * falling(230.0, 500.0, r + strands * 90.0 + broad * 70.0) * loose;
+    let high = clamp(veil * (0.55 + strands * 0.9) + hump(shore, 4.0, 26.0) * 0.5 + fringe * (0.75 + streaks * 0.8), 0.0, 1.0);
+    let share = falling(330.0, 560.0, r + lumps * 60.0 + broad * 80.0);
+    return clamp(mix(base, vec4f(c, kind, high, clamp(0.35 + lumps * 1.3 + fine * 0.7, 0.0, 1.0)), share), vec4f(0.0), vec4f(1.0));
+}
+
 fn face_dir(face: u32, uv: vec2f) -> vec3f {
     let s = uv * 2.0 - 1.0;
     switch face {
@@ -457,13 +505,15 @@ fn paint_weather(@builtin(global_invocation_id) id: vec3u) {
     var dir: vec3f;
     var extra = 0;
     if paint.mode.x > 0.5 {
-        let at = (uv * 2.0 - 1.0) * paint.north.w / paint.mode.y;
-        dir = paint.site.xyz * sqrt(max(1.0 - dot(at, at), 0.0)) + paint.east.xyz * at.x + paint.north.xyz * at.y;
+        let at = (uv * 2.0 - 1.0) * paint.storm.w / paint.mode.y;
+        let up = sqrt(max(1.0 - dot(at, at), 0.0));
+        dir = paint.site.xyz * up + paint.east.xyz * at.x + paint.north.xyz * at.y;
+        if paint.mode.x > 1.5 { dir = paint.storm.xyz * up + paint.storm_east.xyz * at.x + paint.storm_north.xyz * at.y; }
         extra = 3;
     } else {
         dir = normalize(face_dir(id.z, uv));
     }
-    textureStore(weather_out, vec2i(id.xy), i32(id.z), open_break(all_weather(dir, extra), dir));
+    textureStore(weather_out, vec2i(id.xy), i32(id.z), great_storm(open_break(all_weather(dir, extra), dir), dir));
 }
 
 @compute @workgroup_size(8, 8, 1)

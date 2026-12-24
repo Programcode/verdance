@@ -39,13 +39,43 @@ fn far_layer(ray: vec3f, limit: f32) -> vec4f {
 
     let mu = dot(ray, frame.sun_dir);
     let sun = frame.sun_illuminance * sun_transmittance(p);
-    let sky = (sky_irradiance(p, up) + night_from_afar(up, up)) / 3.14159;
+    let sky = (steady_irradiance(p, up) + night_from_afar(up, up)) / 3.14159;
     // Sheets are greyer than heaps, and low sun spreads over more cloud.
     let bright = mix(0.8, 1.12, smoothstep(0.1, 0.6, w.g)) * pow(max(sun_up, 0.02), 0.35);
     let thick = sun * scattered(deep, mu) * bright + sky * 0.62;
     let thin = sun * (cloud_lobe(mu, 0.75) * 0.45 + 0.105) + sky * 0.9;
     let color = mix(thick, thin, veil * (1.0 - hidden) * rim / covered);
     return vec4f(apply_haze(color, p) * covered, 1.0 - covered);
+}
+
+// Lightning inside the clouds. Laid over the finished picture, because it is gone before the next few frames.
+fn lit_within(cloud: vec4f, uv: vec2f) -> vec4f {
+    if frame.storm_here.z <= 0.0 || cloud.a > 0.98 { return cloud; }
+    let ray = view_ray(uv);
+    let level = select(CLOUD_BASE, 7000.0, frame.eye_height > 7000.0);
+    let cross = cross_height(ray, level);
+    var t = 5000.0;
+    if abs(frame.eye_height - 4200.0) > 2900.0 && cross.x <= cross.y { t = select(cross.y, cross.x, cross.x > 0.0); }
+    if t <= 0.0 { return cloud; }
+    let p = ray * t;
+    // From very far away a flash fills at least a pixel or two.
+    // At night from orbit the whole tower around it glows.
+    let night = 1.0 - smoothstep(-0.12, 0.05, dot(up_at(p), frame.sun_dir));
+    let high = smoothstep(4.0e4, 3.0e5, frame.eye_height);
+    let wide = max(11000.0 * (1.0 + 1.4 * high * night), t * field.pick.w * 0.6);
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let bolt = frame.bolts[i];
+        if bolt.w <= 0.0 { continue; }
+        let d = distance(bolt.xyz, p) / wide;
+        sum += bolt.w * (exp(-d * d) + 0.10 / (1.0 + d * d * 0.5));
+    }
+    // Under a dark sky it blinds, against sunlit cloud or the lit half of the globe it has to compete.
+    let bright = mix(0.36, 0.11, frame.storm_here.x) * mix(1.0, 0.25 + 1.0 * night, high);
+    // Brighter where the cloud is tall, so its shape shows.
+    let w = weather_at(p, max(t * field.pick.w, 800.0));
+    let shape = 0.15 + 0.85 * w.g * smoothstep(0.35, 0.8, w.r);
+    return vec4f(cloud.rgb + BOLT_COLOR * frame.sun_illuminance * sum * bright * shape * (1.0 - cloud.a), cloud.a);
 }
 
 @fragment
@@ -57,7 +87,7 @@ fn fs(in: Screen) -> @location(0) vec4f {
         var limit = 1e12;
         if depth > 0.0 { limit = length(position_at(in.uv, depth)); }
         layer = far_layer(view_ray(in.uv), limit);
-        if far >= 1.0 { return layer; }
+        if far >= 1.0 { return lit_within(layer, in.uv); }
     }
     let size = vec2i(textureDimensions(clouds_tex));
     let scale = f32(field.steps.z);
@@ -77,5 +107,5 @@ fn fs(in: Screen) -> @location(0) vec4f {
         sum += share * textureLoad(clouds_tex, c, 0);
         total += share;
     }
-    return mix(sum / total, layer, far);
+    return lit_within(mix(sum / total, layer, far), in.uv);
 }

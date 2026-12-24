@@ -26,7 +26,10 @@ fn filmic(color: vec3f) -> vec3f {
     // Gold belongs to the ground. It fades from 4 km up to 65 km, and from above the air
     // clouds and snow are white with a trace of warmth.
     let high = smoothstep(12.0, 16.0, log2(max(frame.eye_height, 1.0)));
-    let gold = mix(vec3f(1.0), vec3f(1.1, 1.0, 0.82), smoothstep(0.42, 0.7, l));
+    // Around the great storm there is no gold: its cloud is white above and blue-grey below. Under it, what light
+    // gets in stays warm.
+    let cold = frame.storm.w * (1.0 - smoothstep(2.5e5, 5.0e5, length(frame.storm.xyz))) * (1.0 - frame.storm_here.x);
+    let gold = mix(vec3f(1.0), mix(vec3f(1.1, 1.0, 0.82), vec3f(1.0, 1.01, 1.03), cold), smoothstep(0.42, 0.7, l));
     let warm = mix(gold, mix(vec3f(1.09, 1.08, 1.065), vec3f(1.11, 1.06, 0.99), smoothstep(0.0, 0.3, lean)), high);
     let bright = mix(vec3f(0.95, 1.0, 1.05), warm, smoothstep(-0.32, 0.02, lean));
     let shade = 1.0 - smoothstep(0.1, 0.5, l);
