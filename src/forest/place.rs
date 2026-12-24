@@ -5,6 +5,8 @@
 //! comes from a hash of the square, so a tree is always the same tree at the same spot. Lower
 //! layers know about the giants above them: they stay out of trunks and grow darker in shade.
 
+use super::mood::Moods;
+pub use super::mood::{Kin, Room};
 use crate::flora::{Flora, Kind};
 use crate::shadow::Glow;
 use crate::planet::{PLANET_RADIUS, Planet, Surface, east_north_up};
@@ -149,7 +151,7 @@ const FACES: [(DVec3, DVec3, DVec3); 6] = [
 ];
 
 /// Direction of a point on a cube face, `u` and `v` in lattice squares at `level`.
-fn cube_dir(face: u8, level: u32, u: f64, v: f64) -> DVec3 {
+pub(super) fn cube_dir(face: u8, level: u32, u: f64, v: f64) -> DVec3 {
     let n = (1u64 << level) as f64;
     let (axis, a, b) = FACES[face as usize];
     let s = ((u / n * 2.0 - 1.0) * FRAC_PI_4).tan();
@@ -158,7 +160,7 @@ fn cube_dir(face: u8, level: u32, u: f64, v: f64) -> DVec3 {
 }
 
 /// Face and position on it in lattice squares at `level`.
-fn cube_uv(dir: DVec3, level: u32) -> (u8, f64, f64) {
+pub(super) fn cube_uv(dir: DVec3, level: u32) -> (u8, f64, f64) {
     let mut face = 0;
     let mut best = f64::MIN;
     for (i, (axis, _, _)) in FACES.iter().enumerate() {
@@ -188,16 +190,16 @@ fn mix64(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-struct Rng(u64);
+pub(super) struct Rng(u64);
 impl Rng {
-    fn at(salt: u64, face: u8, level: u32, x: u32, y: u32) -> Self {
+    pub(super) fn at(salt: u64, face: u8, level: u32, x: u32, y: u32) -> Self {
         Rng(mix64(mix64(salt << 40 | (face as u64) << 8 | level as u64) ^ ((x as u64) << 32 | y as u64)))
     }
-    fn bits(&mut self) -> u64 {
+    pub(super) fn bits(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         mix64(self.0)
     }
-    fn unit(&mut self) -> f32 {
+    pub(super) fn unit(&mut self) -> f32 {
         (self.bits() >> 40) as f32 / (1u64 << 24) as f32
     }
     fn range(&mut self, a: f32, b: f32) -> f32 {
@@ -206,7 +208,7 @@ impl Rng {
 }
 
 /// Smooth noise 0..1 over the planet's surface with features about `wavelength` metres wide.
-fn patches(dir: DVec3, wavelength: f64, salt: u64) -> f32 {
+pub(super) fn patches(dir: DVec3, wavelength: f64, salt: u64) -> f32 {
     let p = dir * (PLANET_RADIUS / wavelength);
     let base = p.floor();
     let f = p - base;
@@ -232,7 +234,7 @@ fn patches(dir: DVec3, wavelength: f64, salt: u64) -> f32 {
     lerp(plane(0), plane(1), f.z) as f32
 }
 
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(super) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -389,6 +391,7 @@ pub struct Placement {
     landing: DVec3,
     to_landmark: DVec3,
     right: DVec3,
+    moods: Moods,
 }
 
 /// Small plants spread from a parent, so they stand in clumps with gaps between.
@@ -554,7 +557,20 @@ impl Placement {
                 Some(Prop { dir, along: to_landmark * cos + right * sin, kind, shape: shapes[shape % shapes.len()], scale })
             })
             .collect();
-        Placement { plants, props, heroes, by_kind, landing, to_landmark, right }
+        let moods = Moods::new(landing, to_landmark, right, site.landmark.normalize(), crate::trip::Sun::new(planet).at(0.0));
+        Placement { plants, props, heroes, by_kind, landing, to_landmark, right, moods }
+    }
+
+    /// 0 where the landing looks, 1 in the forest beyond.
+    pub fn away(&self, dir: DVec3) -> f32 {
+        self.moods.away(dir)
+    }
+
+    /// The rooms of the forest within `reach` metres of `dir`, nearest first.
+    pub fn rooms_about(&self, dir: DVec3, reach: f64) -> Vec<Room> {
+        let mut rooms = self.moods.near(dir, reach);
+        rooms.sort_by(|a, b| a.mid.distance(dir).total_cmp(&b.mid.distance(dir)));
+        rooms
     }
 
     fn shapes(&self, kind: Kind) -> &[usize] {
@@ -634,7 +650,7 @@ impl Placement {
         wild
     }
 
-    fn giant(&self, planet: &Planet, face: u8, x: u32, y: u32) -> Option<Giant> {
+    fn giant(&self, planet: &Planet, face: u8, x: u32, y: u32, rooms: &[Room]) -> Option<Giant> {
         let level = LAYERS[CANOPY].lattice;
         let mut rng = Rng::at(1, face, level, x, y);
         if let Some(h) = self.heroes.iter().find(|h| h.face == face && h.square == (x, y)) {
@@ -671,9 +687,15 @@ impl Placement {
         // Dense stands, thin places between them, gaps where a giant fell and light comes in, and
         // now and then a wide opening that reads from the air.
         let stand = 0.42 + 0.58 * smooth(0.36, 0.56, patches(dir, 130.0, 13));
-        let gap = smooth(0.24, 0.36, patches(dir, 62.0, 11)) * smooth(0.2, 0.27, patches(dir, 210.0, 15));
+        let wide = smooth(0.2, 0.27, patches(dir, 210.0, 15));
+        let gap = smooth(0.24, 0.36, patches(dir, 62.0, 11)) * wide;
         let chance = rng.unit();
-        let keep = gap * stand * self.wild(dir, 30.0, 46.0, 1.0) * 0.98;
+        if chance >= 0.98 {
+            return None;
+        }
+        let mood = self.moods.at(dir, rooms);
+        // Past the landing the rooms of the forest decide.
+        let keep = (gap * stand * (1.0 - mood.away) + mood.trees() * (0.6 + 0.4 * stand) * wide * mood.away) * self.wild(dir, 30.0, 46.0, 1.0) * 0.98;
         if chance >= keep {
             return None;
         }
@@ -690,7 +712,7 @@ impl Placement {
         let (normal, slope) = slope_at(planet, dir, 6.0);
         // One stand is mostly one kind of crown at one height. A few giants stand clear of it.
         let grove = patches(dir, 420.0, 12);
-        let emergent = rng.unit() < 0.07;
+        let emergent = rng.unit() < 0.07 + 0.35 * mood.hall * mood.away;
         let mix = (grove * 1.9 - 0.45 + rng.unit() * 0.6).clamp(0.0, 0.999);
         let copper = patches(dir, 170.0, 16) + rng.range(-0.1, 0.1) > 0.74;
         // Split and half-dead crowns break up the roof.
@@ -716,7 +738,7 @@ impl Placement {
         let vigour = 0.6 + 0.4 * smooth(0.3, 0.9, s.forest) * smooth(p.max_slope, p.max_slope * 0.4, slope);
         // Old stands next to young ones, with an edge you can see from the air.
         let age = 0.6 + 0.3 * smooth(0.42, 0.5, patches(dir, 340.0, 14)) + 0.36 * smooth(0.5, 0.57, patches(dir, 150.0, 17));
-        let scale = if emergent { rng.range(1.12, 1.4) } else { age * rng.range(0.88, 1.14) } * vigour;
+        let scale = if emergent { rng.range(1.12, 1.4) } else { mood.tall(age) * rng.range(0.88, 1.14) } * vigour;
         let mut lean = Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * 0.035;
         let (mut scale, mut tip) = (scale, 0.0);
         if loose {
@@ -736,6 +758,13 @@ impl Placement {
             }
             lean += Vec3::new(own.range(-1.0, 1.0), own.range(-1.0, 1.0), own.range(-1.0, 1.0)) * 0.28 * bent;
             mossy = smooth(0.06, 0.24, s.climb) * smooth(0.35, 0.75, s.moisture);
+        }
+        // Let the view from a gap pass over it.
+        if scale * p.height > mood.roof && mood.away > 0.5 {
+            scale = mood.roof / p.height;
+            if scale < 0.4 {
+                return None;
+            }
         }
         // Sink the base by what the slope drops across the trunk.
         let sink = (p.trunk_radius * scale * (slope + 1.5 * tip)).min(2.5) as f64 + 0.15;
@@ -757,6 +786,16 @@ impl Placement {
     /// the landing do not count.
     fn shore(&self, dir: DVec3, bank: f32, reach: f32) -> f32 {
         if bank > reach || (dir - self.landing).length() * PLANET_RADIUS < NEAR_BANK { 0.0 } else { smooth(reach, reach * 0.35, bank) }
+    }
+
+    /// Low plants where people walk stay low enough to look over, however dense they are: nobody wants their face in them.
+    fn below_eyes(&self, shape: usize, scale: f32, away: f32, rng: &mut Rng) -> f32 {
+        let p = &self.plants[shape];
+        if away <= 0.0 || !matches!(p.kind, Kind::Shrub | Kind::Broadleaf | Kind::Fern) {
+            return scale;
+        }
+        let most = scale.min(1.45 * rng.range(0.75, 1.0) / p.height);
+        scale + (most - scale) * away
     }
 
     /// Growth that spills down a bank to the water and hangs over it.
@@ -781,7 +820,7 @@ impl Placement {
         };
         let shapes = self.shapes(kind);
         let shape = *shapes.get((rng.bits() % shapes.len().max(1) as u64) as usize)?;
-        let scale = rng.range(small, big) * (0.7 + 0.3 * thick);
+        let scale = self.below_eyes(shape, rng.range(small, big) * (0.7 + 0.3 * thick), self.moods.away(dir), rng);
         let up = (dir.as_vec3() + downhill(dir, normal) * rng.range(0.05, 0.4)).normalize();
         let pos = dir * (PLANET_RADIUS + s.height - 0.04 * scale as f64) - origin;
         let warm = rng.range(-0.14, 0.14);
@@ -789,6 +828,52 @@ impl Placement {
         let reach = (LAYERS[layer].range / kind_range(kind)) as f32;
         let yaw = rng.range(0.0, std::f32::consts::TAU);
         Some(instance(pos.as_vec3(), up, yaw, scale, shape, 0.7, tint, reach, rng))
+    }
+
+    /// The rooms of the forest that matter to the squares `lo..hi` of `level`.
+    fn rooms(&self, face: u8, level: u32, lo: (u32, u32), hi: (u32, u32)) -> Vec<Room> {
+        let mid = |a: u32, b: u32| (a as f64 + b as f64) * 0.5;
+        let wide = f64::hypot((hi.0 - lo.0) as f64, (hi.1 - lo.1) as f64) * 0.5 * square_size(level);
+        self.moods.near(cube_dir(face, level, mid(lo.0, hi.0), mid(lo.1, hi.1)), wide)
+    }
+
+    /// Which of `rooms` matter to the 8 x 8 canopy squares from `at`. None on the climb into the high ranges, whose
+    /// belts have rules of their own.
+    fn rooms_in(&self, planet: &Planet, face: u8, at: (u32, u32), rooms: &[Room], out: &mut Vec<Room>) {
+        let level = LAYERS[CANOPY].lattice;
+        let mid = cube_dir(face, level, (at.0 + 4) as f64, (at.1 + 4) as f64);
+        out.clear();
+        if self.moods.away(mid) == 0.0 || planet.surface(mid, 0.0).climb < 0.08 {
+            out.extend(rooms.iter().filter(|r| r.matters(mid, square_size(level) * 5.7)));
+        }
+    }
+
+    /// What lies in the middle of each room and draws the eye: a fallen giant in the light, lanterns in
+    /// a dark glade, now and then an arch of roots in a hall.
+    fn pieces(&self, planet: &Planet, rooms: &[Room]) -> Vec<Prop> {
+        let piece = |r: &Room| {
+            let mut rng = Rng(r.hash);
+            let (kind, pick, scale, turn) = match r.kin {
+                // Across the view towards the landmark, so that it can be seen over the trunk.
+                Kin::Gap => (Kind::Giant, 2 + (rng.bits() & 1) as usize, rng.range(0.7, 1.05), rng.range(1.0, 2.1)),
+                Kin::Glade => (Kind::Beacon, rng.bits() as usize, rng.range(0.85, 1.1), 0.0),
+                Kin::Hall if rng.unit() < 0.4 => (Kind::Giant, (rng.bits() & 1) as usize, rng.range(0.7, 1.1), rng.range(0.0, 3.1)),
+                _ => return None,
+            };
+            let shapes = self.shapes(kind);
+            let shape = *shapes.get(pick % shapes.len().max(1))?;
+            if self.moods.away(r.mid) < 0.9 {
+                return None;
+            }
+            let s = planet.surface(r.mid, 0.0);
+            let dry = s.height > s.water.max(0.0) + 0.3 && s.bank > 14.0;
+            if !dry || s.forest < 0.45 || s.climb > 0.05 || s.sand > 0.5 || slope_at(planet, r.mid, 6.0).1 > 0.45 {
+                return None;
+            }
+            let along = r.sight.as_dvec3() * (turn as f64).cos() + r.mid.cross(r.sight.as_dvec3()) * (turn as f64).sin();
+            Some(Prop { dir: r.mid, along, kind, shape, scale })
+        };
+        rooms.iter().filter_map(piece).collect()
     }
 
     /// Giants whose crown may reach the square region `lo..hi` of `level` squares.
@@ -799,10 +884,17 @@ impl Placement {
         let n = (1i64 << canopy) - 1;
         let from = |v: u32| ((v as f64 * k - pad).floor() as i64).clamp(0, n) as u32;
         let to = |v: u32| ((v as f64 * k + pad).ceil() as i64 - 1).clamp(0, n) as u32;
-        let mut out = Vec::new();
-        for y in from(lo.1)..=to(hi.1) {
-            for x in from(lo.0)..=to(hi.0) {
-                out.extend(self.giant(planet, face, x, y));
+        let (lo, hi) = ((from(lo.0), from(lo.1)), (to(hi.0), to(hi.1)));
+        let rooms = self.rooms(face, canopy, lo, (hi.0 + 1, hi.1 + 1));
+        let (mut some, mut out) = (Vec::new(), Vec::new());
+        for by in (lo.1 & !7..=hi.1).step_by(8) {
+            for bx in (lo.0 & !7..=hi.0).step_by(8) {
+                self.rooms_in(planet, face, (bx, by), &rooms, &mut some);
+                for y in by.max(lo.1)..=hi.1.min(by + 7) {
+                    for x in bx.max(lo.0)..=hi.0.min(bx + 7) {
+                        out.extend(self.giant(planet, face, x, y, &some));
+                    }
+                }
             }
         }
         out
@@ -814,6 +906,10 @@ impl Placement {
         let (face, u, v) = cube_uv(pos.normalize(), level);
         let at = (u as u32, v as u32);
         let near = |g: &Giant| g.base.distance(pos) < radius + 6.0;
+        // The longest of them reaches 30 m from its middle.
+        let mut rooms = self.moods.near(pos.normalize(), radius);
+        rooms.retain(|r| (r.mid - pos.normalize()).length() * PLANET_RADIUS < radius + 40.0);
+        let pieces = self.pieces(planet, &rooms);
         self.giants_over(planet, face, level, at, (at.0 + 1, at.1 + 1), radius)
             .iter()
             .filter(|g| near(g))
@@ -821,7 +917,7 @@ impl Placement {
                 let p = &self.plants[g.shape];
                 Trunk { base: g.base, radius: p.trunk_radius * g.scale, height: p.height * g.scale }
             })
-            .chain(self.fallen(planet).filter(|t| t.base.distance(pos) < radius))
+            .chain(self.fallen(planet, self.props.iter().chain(&pieces)).filter(|t| t.base.distance(pos) < radius))
             .collect()
     }
 
@@ -839,11 +935,14 @@ impl Placement {
             CANOPY => {
                 // Blocks of 8 x 8 squares keep neighbours together, which makes culling tight.
                 let mut giants = Vec::new();
+                let rooms = self.rooms(id.face, l.lattice, lo, hi);
+                let mut some = Vec::new();
                 for by in (0..steps).step_by(8) {
                     for bx in (0..steps).step_by(8) {
+                        self.rooms_in(planet, id.face, (lo.0 + bx, lo.1 + by), &rooms, &mut some);
                         for y in by..by + 8 {
                             for x in bx..bx + 8 {
-                                if let Some(g) = self.giant(planet, id.face, lo.0 + x, lo.1 + y) {
+                                if let Some(g) = self.giant(planet, id.face, lo.0 + x, lo.1 + y, &some) {
                                     giants.push(((x as i32, y as i32), g));
                                 }
                             }
@@ -876,7 +975,8 @@ impl Placement {
             }
             _ => {
                 let giants = self.giants_over(planet, id.face, l.lattice, lo, hi, 22.0);
-                let climb = planet.surface(mid, 0.0).climb;
+                let ground = planet.surface(mid, 0.0);
+                let climb = ground.climb;
                 let rules = match layer {
                     MID if climb > HIGH => HIGH_MID,
                     SHRUB if climb > HIGH => HIGH_SHRUB,
@@ -888,14 +988,18 @@ impl Placement {
                     _ => GRASS_RULES,
                 };
                 // Is there a river near enough to look for its banks?
-                let wet = matches!(layer, MID | SHRUB) && (planet.surface(mid, 0.0).bank as f64) < square_size(l.cell) * 0.75 + 15.0;
+                let wet = matches!(layer, MID | SHRUB) && (ground.bank as f64) < square_size(l.cell) * 0.75 + 15.0;
+                let rooms = self.rooms(id.face, l.lattice, lo, hi);
+                // Crests carry no giants, and forests end somewhere. Good enough by the cell.
+                let treeless = on_sharp_crest(planet, mid, ground.height) as u32 as f32;
+                let sparse = 1.0 - smooth(0.35, 0.75, ground.forest) * smooth(0.12, 0.05, climb);
                 let block = steps.min(8);
                 for by in (0..steps).step_by(block as usize) {
                     for bx in (0..steps).step_by(block as usize) {
                         for y in by..by + block {
                             for x in bx..bx + block {
                                 let at = (lo.0 + x, lo.1 + y);
-                                let grown = self.sprout(planet, layer, rules, climb > 0.5, id.face, at, &giants, origin, wet);
+                                let grown = self.sprout(planet, layer, rules, climb > 0.5, id.face, at, &giants, &rooms, (treeless, sparse), origin, wet);
                                 if layer == MID && climb > 0.05 && climb < 0.62 {
                                     self.beards(grown.as_ref(), climb, &mut plants);
                                 }
@@ -907,7 +1011,9 @@ impl Placement {
             }
         }
         if layer == MID {
-            plants.extend(self.props(planet, id, origin));
+            plants.extend(self.lay(planet, &self.props, id, origin));
+            let rooms = self.rooms(id.face, l.lattice, lo, hi);
+            plants.extend(self.lay(planet, &self.pieces(planet, &rooms), id, origin));
         }
         let radius = plants
             .iter()
@@ -919,17 +1025,20 @@ impl Placement {
     }
 
     /// The chosen giants, logs and boulders as rows of round obstacles.
-    fn fallen<'a>(&'a self, planet: &'a Planet) -> impl Iterator<Item = Trunk> + 'a {
+    fn fallen<'a>(&'a self, planet: &'a Planet, props: impl Iterator<Item = &'a Prop> + Clone + 'a) -> impl Iterator<Item = Trunk> + 'a {
         // The first two shapes are arches with room to walk under.
         let first = self.shapes(Kind::Giant).get(2).copied().unwrap_or(usize::MAX);
-        let small = self.props.iter().filter(move |p| matches!(p.kind, Kind::Log | Kind::Boulder) || p.kind == Kind::Giant && p.shape < first && p.scale < 0.6);
+        // Big arches by the landing have always let a walker's shoulders through.
+        let arch = move |p: &Prop| p.kind == Kind::Giant && p.shape < first && (p.scale < 0.6 || self.moods.away(p.dir) > 0.5);
+        let small = props.clone().filter(move |p| matches!(p.kind, Kind::Log | Kind::Boulder | Kind::Beacon) || arch(p));
         let small = small.flat_map(move |p| {
             let plant = &self.plants[p.shape];
             let (reach, height) = ((plant.crown_radius * p.scale) as f64, plant.height * p.scale);
             let (at, radius) = match p.kind {
                 Kind::Boulder => (vec![0.0], reach * 0.8),
                 // Only its two feet stand in the way.
-                Kind::Giant => (vec![-0.8 * reach, 0.8 * reach], 0.25),
+                Kind::Giant => (vec![-0.8 * reach, 0.8 * reach], 0.25f64.max(0.9 * p.scale as f64 * (p.scale > 0.6) as u32 as f64)),
+                Kind::Beacon => (vec![0.0], (plant.trunk_radius * p.scale) as f64),
                 _ => {
                     let radius = 0.55 * p.scale as f64;
                     let steps = ((reach - radius) / radius.max(0.3)).ceil().max(1.0);
@@ -941,7 +1050,7 @@ impl Placement {
                 Trunk { base: dir * (PLANET_RADIUS + planet.height(dir, 0.0)), radius: radius as f32, height }
             })
         });
-        let great = self.props.iter().filter(move |p| p.kind == Kind::Giant && p.shape >= first).flat_map(move |p| {
+        let great = props.filter(move |p| p.kind == Kind::Giant && p.shape >= first).flat_map(move |p| {
             let steps = (self.plants[p.shape].crown_radius * p.scale / 1.5) as i32;
             (-steps..=steps).map(move |i| {
                 let dir = (p.dir + p.along * (i as f64 * 1.5 / PLANET_RADIUS)).normalize();
@@ -953,10 +1062,31 @@ impl Placement {
         small.chain(great)
     }
 
-    /// The chosen pieces that lie in this cell.
-    fn props(&self, planet: &Planet, id: CellId, origin: DVec3) -> Vec<Instance> {
+    /// What of a small plant, a log or a boulder nobody walks through, as round obstacles.
+    pub fn solid(&self, p: &Instance, origin: DVec3) -> Vec<Trunk> {
+        let plant = &self.plants[(p.shape_sky_random & 0xfff) as usize];
+        let scale = (p.yaw_scale >> 16) as f32 / 4096.0;
+        let height = plant.height * scale;
+        let base = origin + Vec3::from(p.pos).as_dvec3();
+        let reach = plant.crown_radius * scale;
+        match plant.kind {
+            Kind::Boulder if height > 0.8 => vec![Trunk { base, radius: reach * 0.75, height }],
+            Kind::Log if height > 0.8 => {
+                let radius = 0.55 * scale;
+                let along = plant_rotation(unpack_up(p.up), (p.yaw_scale & 0xffff) as f32 / 65536.0 * std::f32::consts::TAU) * Vec3::X;
+                let steps = ((reach - radius) / radius).ceil().max(1.0) as i32;
+                let at = |i: i32| base + (along * (i as f32 / steps as f32 * (reach - radius))).as_dvec3();
+                (-steps..=steps).map(|i| Trunk { base: at(i), radius, height }).collect()
+            }
+            Kind::Midstorey | Kind::TreeFern => vec![Trunk { base, radius: (plant.trunk_radius * scale).max(0.15), height }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Those of the chosen pieces that lie in this cell.
+    fn lay(&self, planet: &Planet, props: &[Prop], id: CellId, origin: DVec3) -> Vec<Instance> {
         let mut out = Vec::new();
-        for (i, p) in self.props.iter().enumerate() {
+        for (i, p) in props.iter().enumerate() {
             let (face, u, v) = cube_uv(p.dir, LAYERS[MID].cell);
             if (face, u as u32, v as u32) != (id.face, id.x, id.y) {
                 continue;
@@ -967,7 +1097,8 @@ impl Placement {
             let yaw = (-along.dot(flat * Vec3::Z)).atan2(along.dot(flat * Vec3::X)).rem_euclid(std::f32::consts::TAU);
             let sink = self.plants[p.shape].trunk_radius as f64 * p.scale as f64 * 0.12;
             let pos = p.dir * (PLANET_RADIUS + planet.height(p.dir, 0.0) - sink) - origin;
-            out.push(instance(pos.as_vec3(), normal, yaw, p.scale, p.shape, 0.7, Vec3::ONE, 1.0, &mut Rng(mix64(i as u64))));
+            let reach = if p.kind == Kind::Giant && self.moods.away(p.dir) > 0.5 { 0.5 } else { 1.0 };
+            out.push(instance(pos.as_vec3(), normal, yaw, p.scale, p.shape, 0.7, Vec3::ONE, reach, &mut Rng(mix64(i as u64))));
         }
         out
     }
@@ -1068,6 +1199,10 @@ impl Placement {
             return None;
         }
         let s = planet.surface(dir, 0.0);
+        // Nor does anything grow in salt water.
+        if s.water == 0.0 {
+            return None;
+        }
         let depth = s.water - s.height;
         let reeds = depth < 0.5;
         // A mountain brook is too quick for pads, and has room for reeds only here and there.
@@ -1100,7 +1235,7 @@ impl Placement {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sprout(&self, planet: &Planet, layer: usize, rules: &[Rule], tufted: bool, face: u8, at: (u32, u32), giants: &[Giant], origin: DVec3, wet: bool) -> Option<Instance> {
+    fn sprout(&self, planet: &Planet, layer: usize, rules: &[Rule], tufted: bool, face: u8, at: (u32, u32), giants: &[Giant], rooms: &[Room], ground: (f32, f32), origin: DVec3, wet: bool) -> Option<Instance> {
         let level = LAYERS[layer].lattice;
         let mut rng = Rng::at(100 + layer as u64, face, level, at.0, at.1);
         let mut spot = DVec2::new(at.0 as f64 + rng.unit() as f64, at.1 as f64 + rng.unit() as f64);
@@ -1120,7 +1255,10 @@ impl Placement {
             return None;
         }
         let known = wet.then(|| planet.surface(dir, 0.0));
+        // Here and there the growth along a river stands back, so that whoever comes to it sees the water first.
+        let window = known.as_ref().map_or(0.0, |s| smooth(0.44, 0.56, patches(dir, 60.0, 402)) * smooth(45.0, 30.0, s.bank) * smooth(-3.0, 0.0, s.bank) * self.moods.away(dir) * smooth(0.12, 0.05, s.climb));
         if let Some(s) = &known
+            && window < 0.5
             && let Some(p) = self.verge(planet, layer, dir, s, origin, &mut Rng::at(300 + layer as u64, face, level, at.0, at.1))
         {
             return Some(p);
@@ -1129,6 +1267,7 @@ impl Placement {
         if wild <= 0.0 {
             return None;
         }
+        let mood = self.moods.at(dir, rooms).on(ground.0, ground.1);
         // Shade and trunks of the giants around this spot.
         let mut sky = 1.0f32;
         let mut trunk = f32::MAX;
@@ -1153,15 +1292,17 @@ impl Placement {
             let patch = patches(dir, r.patch, 40 + layer as u64 * 8 + i as u64);
             let cover = if r.share >= 1.0 { 1.0 } else { smooth(1.0 - r.share - 0.12, 1.0 - r.share + 0.12, patch) };
             let light = smooth(r.light.0 - 0.15, r.light.0 + 0.1, sky) * smooth(r.light.1 + 0.25, r.light.1 - 0.05, sky);
+            // Bare crests catch the clouds, so moss does without shade there.
+            let light = if r.kind == Kind::Moss { light.max(ground.0) } else { light };
             // Fungi crowd the roots of the giants.
-            let roots = if r.kind == Kind::Fungus { 0.12 + 0.88 * smooth(5.0, 1.5, trunk) } else { 1.0 };
+            let roots = if r.kind == Kind::Fungus { (0.12 + 0.88 * smooth(5.0, 1.5, trunk)).max(mood.glade * mood.away) } else { 1.0 };
             // Grass holds the middle of a clump, creeping plants the gaps.
             let own = match (&clump, r.kind) {
                 (Some(c), Kind::Grass) => smooth(1.05, 0.45, c.off),
                 (Some(c), Kind::Carpet) => 0.45 + 0.55 * smooth(0.3, 0.8, c.off),
                 _ => 1.0,
             };
-            weights[i] = r.chance * cover * light * wild * roots * own;
+            weights[i] = r.chance * cover * light * wild * roots * own * mood.grows(r.kind) * if r.kind == Kind::Fern { 1.0 } else { 1.0 - 0.85 * window };
             total += weights[i];
         }
         if roll >= total {
@@ -1180,9 +1321,9 @@ impl Placement {
                 continue;
             }
             let stone = matches!(r.kind, Kind::Boulder | Kind::Moss | Kind::Carpet);
-            let bare = (1.0 - s.sand) * (1.0 - s.snow);
+            let bare = (1.0 - s.sand) * (1.0 - s.snow) * (1.0 - s.salt);
             let fits = match r.kind {
-                Kind::Boulder => (0.4 + 1.6 * s.rock + 0.5 * s.sand).min(1.6),
+                Kind::Boulder => (0.4 + 1.6 * s.rock + 0.5 * s.sand).min(1.6) * (1.0 - 0.93 * s.salt),
                 Kind::Moss => bare * (0.3 + 0.7 * s.moisture),
                 Kind::Grass => bare * (1.0 - s.rock * 0.9),
                 // The river leaves driftwood on its beaches.
@@ -1223,6 +1364,7 @@ impl Placement {
             let scale = r.scale.0 + (r.scale.1 - r.scale.0) * size * wild.max(0.35);
             // Everything woody crouches near the tree line.
             let scale = if s.climb > 0.0 && matches!(r.kind, Kind::Midstorey | Kind::TreeFern | Kind::Shrub) { scale * (1.0 - 0.58 * smooth(0.28, 0.56, s.climb)) } else { scale };
+            let scale = self.below_eyes(shape, scale, mood.away, &mut rng);
             let foot = (p.trunk_radius * scale).max(0.05);
             if slope > p.max_slope || (!stone && trunk < foot + 0.1) || (r.kind == Kind::Log && trunk < 2.5) {
                 return None;
@@ -1243,7 +1385,18 @@ impl Placement {
                 tint = high_tint(r.kind, &s, dir, tint, &mut rng);
             }
             let yaw = rng.range(0.0, std::f32::consts::TAU);
-            let mut reach = (LAYERS[layer].range / kind_range(r.kind)) as f32;
+            // Between the trunks of a forest nobody sees low growth from as far as in the open.
+            let mut reach = (LAYERS[layer].range / kind_range(r.kind)) as f32 * if layer == MID { 1.0 } else { 1.0 - 0.35 * mood.away };
+            tint *= mood.dim();
+            if r.kind == Kind::Carpet && mood.litter() > 0.0 && rng.unit() < mood.litter() {
+                // Dead leaves, a few of them only just fallen. The shader paints the others brown, see `tinted`.
+                let old = rng.unit();
+                tint = match old {
+                    _ if old < 0.05 => Vec3::new(1.92, 0.75 + 6.0 * old, 0.3),
+                    _ if old < 0.75 => Vec3::new(1.95, 0.1, rng.unit()),
+                    _ => Vec3::new(1.85, 0.72 + 0.25 * old, 0.7) * rng.range(0.7, 1.0),
+                };
+            }
             if r.kind == Kind::Giant {
                 // Under a closed roof nobody sees a fallen one from as far as the chosen ones in the open.
                 reach = 0.6;

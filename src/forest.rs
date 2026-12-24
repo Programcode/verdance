@@ -6,6 +6,7 @@
 //! ground itself takes on the colour of the canopy.
 
 mod impostor;
+mod mood;
 pub mod place;
 mod stream;
 
@@ -34,6 +35,8 @@ const DRAW: &str = include_str!("shaders/forest.wgsl");
 const VISIBLE: u32 = 300_000;
 const CASTING: u32 = 150_000;
 const LODS: usize = 3;
+/// Canopy round the eye beyond which trees get simpler sooner, see `Stream::crowd`.
+const CROWD: f32 = 12.0;
 /// The plants are the same in every game.
 const SEED: u32 = 1;
 /// Rings of far trees around the eye, nearest first. Matches forest_common.wgsl.
@@ -72,6 +75,7 @@ struct ViewUniform {
     smallest: f32,
     is_shadow: u32,
     toward: Vec4,
+    trees: Vec4,
 }
 
 /// Arguments of an indexed indirect draw.
@@ -124,9 +128,12 @@ pub struct Stats {
     /// Triangles in each shadow map the last time it was drawn.
     pub shadow_triangles: Vec<u64>,
     pub megabytes: f64,
+    /// See `Stream::crowd`, and what it makes of the distances at which trees get simpler.
+    pub crowd: f32,
+    pub tree_detail: f32,
 }
 
-/// Trunks around a walker, looked up again only after a few steps.
+/// Trunks, logs and boulders around a walker, looked up again only after a few steps.
 #[derive(Default)]
 pub struct Trees {
     pub near: Vec<Trunk>,
@@ -141,6 +148,9 @@ impl Trees {
             // Measured along the ground, so someone high in the air still meets the trees they pass.
             let below = dir * (PLANET_RADIUS + forest.planet.height(dir, 0.0));
             self.near = if low { forest.trunks_near(below, 12.0) } else { Vec::new() };
+            // At the height of the eyes the fins of a great trunk stand out further than its core.
+            self.near.iter_mut().filter(|t| t.height > 15.0).for_each(|t| t.radius *= 1.3);
+            self.near.extend(forest.stream.solid(below, 12.0).filter(|_| low));
             self.asked = eye;
         }
     }
@@ -166,6 +176,9 @@ pub struct Forest {
     texture_bytes: u64,
     /// Multiplies the distance at which plants swap to simpler meshes.
     pub detail: f32,
+    /// The same for trees alone, less where they crowd round the eye. Set by `stream`.
+    tree_detail: f32,
+    crowd: f32,
 }
 
 impl Forest {
@@ -323,6 +336,8 @@ impl Forest {
             bin_step,
             texture_bytes,
             detail: 1.6,
+            tree_detail: 1.0,
+            crowd: 0.0,
         }
     }
 
@@ -331,7 +346,13 @@ impl Forest {
 
     /// Ask for the plants this view needs. True once nothing is left to load.
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
-        self.stream.update(&gpu.queue, view)
+        let ready = self.stream.update(&gpu.queue, view);
+        // Past the landing up to three times as many trees stand within reach as at the landing, most of their crowns
+        // out of sight overhead. Keep what they cost together about the same.
+        self.crowd = self.stream.crowd(view.eye);
+        let away = self.placement.away(view.eye.normalize());
+        self.tree_detail = 1.0 - away * (1.0 - (CROWD / self.crowd.max(CROWD)).sqrt().max(0.42));
+        ready
     }
 
     /// Plants the last view wanted that were still growing.
@@ -377,6 +398,7 @@ impl Forest {
             smallest: pixel * 0.7,
             is_shadow: 0,
             toward: Vec4::ZERO,
+            trees: Vec4::splat(self.tree_detail),
         };
         self.main.prepare(gpu, &self.stream, globals.view.eye, uniform, &self.args, encoder);
         self.main.pick(&self.cull, encoder);
@@ -412,6 +434,7 @@ impl Forest {
                 is_shadow: 1,
                 // Grass and herbs only cast into the finest map, where their shadows can be seen.
                 toward: c.sun.as_vec3().extend(texel * 9.0),
+                trees: Vec4::splat(self.tree_detail),
             };
             let v = &mut self.shadows[c.index];
             // Nothing that grows is big enough to show in the widest maps.
@@ -549,6 +572,7 @@ impl Forest {
         let views = self.shadows.iter().chain([&self.main]).map(|v| v.visible.size() + v.chunks.size()).sum::<u64>();
         let bytes = self.texture_bytes + views + buffers.iter().map(|b| b.size()).sum::<u64>();
         out.megabytes = bytes as f64 / 1e6;
+        (out.crowd, out.tree_detail) = (self.crowd, self.tree_detail);
         out
     }
 }

@@ -180,6 +180,10 @@ fn in_bloom(tint: vec3f) -> bool {
 }
 
 fn tinted(albedo: vec3f, tint: vec3f) -> vec3f {
+    if in_bloom(tint) && tint.g < 0.2 {
+        // Dead leaves on the forest floor, from dark and damp to dry.
+        return dot(albedo, vec3f(0.3, 0.6, 0.1)) * vec3f(1.55, 0.90, 0.46) * (0.75 + tint.b);
+    }
     if in_bloom(tint) {
         return dot(albedo, vec3f(0.3, 0.6, 0.1)) * tint * vec3f(2.6, 2.6, 2.0);
     }
@@ -286,7 +290,9 @@ fn fs_leaf(in: Out) -> @location(0) vec4f {
     let albedo = textureSample(albedo_map, surface, in.uv, in.layer);
     let detail = textureSample(detail_map, surface, in.uv, in.layer);
     let n = bumped(normalize(in.normal.xyz), in.pos, in.uv, detail.xy * 2.0 - 1.0);
-    if albedo.a < 0.5 || faded(in.fade, in.clip.xy) {
+    // Someone who pushes through leaves does not get one flat across the eyes.
+    let brushed = dot(in.pos, in.pos) < 1.7 && screen_noise(floor(in.clip.xy)) > smoothstep(0.55, 1.3, length(in.pos));
+    if albedo.a < 0.5 || brushed || faded(in.fade, in.clip.xy) {
         discard;
     }
     // Leaves are too small for soft edges to show: one tap, a little towards the sun.

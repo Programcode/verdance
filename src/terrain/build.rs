@@ -48,7 +48,12 @@ pub struct WaterVertex {
     pub wet: f32,
     pub coarse: [f32; 3],
     pub grid: [u16; 2],
+    /// Metres of still sea over the ground, here and on the parent, negative ashore. `INLAND` where the water is not the sea.
+    pub depth: [f32; 2],
 }
+
+/// Deep enough for waves not to feel the ground.
+const INLAND: f32 = 5_000.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sphere {
@@ -359,6 +364,10 @@ fn water_mesh(
             // Past the bank the surface carries on under the ground, which draws the shoreline itself.
             // Rivers too narrow for this mesh are painted on the ground instead.
             let river = quad < RIVER_QUAD && (s.bank as f64) < quad * 2.5;
+            // Waves run up a beach by the sea.
+            if s.salt > 0.3 && s.height >= 0.0 && s.height < 1.6 {
+                return Some(0.0);
+            }
             if s.water != f64::MIN && (s.height < 0.0 || river || quad < 1.3) { Some(s.water) } else { river.then_some(s.river) }
         })
         .collect();
@@ -396,19 +405,29 @@ fn water_mesh(
                 let (i, j) = (k % SIDE, k / SIDE);
                 let dir = id.dir(i as f64 / QUADS as f64, j as f64 / QUADS as f64);
                 let pos = body.center() + dir * (body.radius() + level.unwrap_or(0.0)) - origin;
+                let depth = if *level != Some(0.0) { INLAND } else if ground[k] < 0.0 { surface[k].shoal } else { -ground[k] };
+                let mut coarse_depth = (0.0, 0.0);
                 let coarse = parent_water.map_or(pos, |(parent_origin, water)| {
                     let mut dry = false;
                     let p = on_parent(id, i, j, &[], |k| {
                         dry |= water[k].wet == 0.0;
+                        coarse_depth = (coarse_depth.0 + water[k].depth[0], coarse_depth.1 + 1.0);
                         glam::Vec3::from(water[k].pos).as_dvec3()
                     });
-                    if dry { pos } else { p + (parent_origin - origin) }
+                    if dry {
+                        coarse_depth.1 = 0.0;
+                        pos
+                    } else {
+                        p + (parent_origin - origin)
+                    }
                 });
+                let coarse_depth = if coarse_depth.1 > 0.0 { coarse_depth.0 / coarse_depth.1 } else { depth };
                 WaterVertex {
                     pos: pos.as_vec3().to_array(),
                     wet: level.map_or(0.0, |_| if puddle[k] { 2.0 } else { 1.0 }),
                     coarse: coarse.as_vec3().to_array(),
                     grid: [i as u16, j as u16],
+                    depth: [depth, coarse_depth],
                 }
             })
             .collect(),

@@ -86,14 +86,14 @@ fn bank_at(dir: vec3f, end: f32, high: f32) -> vec2f {
         let here = exp(-lee * lee) * saturate(0.35 + 0.8 * open) * sqrt(left) * smoothstep(8e3, 20e3, out);
         if here > thick {
             thick = here;
-            under = exp(-abs(d) / 2300.0) * saturate(0.25 + 0.7 * open);
+            under = exp(-abs(d) / 3800.0) * saturate(0.25 + 0.8 * open);
             at = vec2f(d, out);
         }
     }
     if thick < 0.01 { return vec2f(0.0); }
     let drift = vec3f(at.x / 2600.0 - frame.time * 0.004, at.y / 5200.0, high * 0.01);
     let billow = 0.55 * puff(drift) + 0.45 * puff(drift * vec3f(4.1, 5.2, 2.7) + 9.0);
-    let dense = thick * smoothstep(0.34, 0.70, billow) * 0.8;
+    let dense = thick * smoothstep(0.34, 0.70, billow) * 0.55;
     return vec2f(1.0 - exp(-dense / max(abs(dot(dir, n)), 0.2)), under);
 }
 
@@ -129,7 +129,7 @@ fn fs(in: Screen) -> @location(0) vec4f {
         if seen <= 0.0 { continue; }
         let bank = bank_at(dir, end, high);
         let lost = bank.x * seen;
-        light += through * lost * ember_glow_color() * (0.55 * bank.y + 0.02) * select(0.7, 1.0, i == 1);
+        light += through * lost * ember_glow_color() * (1.5 * bank.y * bank.y + 0.03) * select(0.7, 1.0, i == 1);
         through *= 1.0 - lost;
     }
     // From inside, short steps near the eye. From above, short ones near the ground where it is thick.
@@ -154,6 +154,10 @@ fn fs(in: Screen) -> @location(0) vec4f {
     let off = sqrt(max(dot(heart, heart) - along * along, 0.0) + 4.0e5);
     let swept = (atan((end - along) / off) + atan(along / off)) / off;
     light += through * glow * swept * 85.0 * exp(-off / 5600.0);
+
+    // From orbit it is the beacon you steer by, until the curve of the ground hides it.
+    let beacon = smoothstep(4.0e4, 1.6e5, high_eye) * smoothstep(-0.05, 0.12, dot(normalize(frame.fire.xyz - frame.ember.xyz), -normalize(heart)));
+    light += through * ember_glow_color() * beacon * (0.6 * exp(-off / (13000.0 + 0.008 * along)) + 0.10 * exp(-off / (50000.0 + 0.03 * along))) * step(0.0, along);
 
     // The column. `q` is measured from the middle of the lake, along its own up.
     let up = normalize(frame.fire.xyz - frame.ember.xyz);

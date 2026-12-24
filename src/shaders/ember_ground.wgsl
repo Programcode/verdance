@@ -87,13 +87,23 @@ fn fs(in: Out) -> @location(0) vec4f {
     let land = country(whole + 5000.0, footprint);
     let bank = pow(max(extra.w * 2.0 - 1.0, 0.0), 2.0) * 1000.0;
 
-    // Rifts cool where they pinch: their skin thickens, and less light reaches their banks.
+    // Rifts cool where they pinch: their skin thickens, and less light reaches the country beside them.
     let hot = extra.x;
+    // Seen from high up, fire is what shows the way.
+    let aloft = smoothstep(6000.0, 45000.0, dist);
     let melt = cover.z;
     var fire = vec3f(0.0);
     if melt > 0.002 {
         let inside = pow(max(1.0 - extra.w * 2.0, 0.0), 2.0) * 1000.0;
-        fire = heat_color(fire_heat(s.p.xy, whole, footprint, sqrt(length(s.dx.xy) * length(s.dy.xy)), inside) * mix(0.5, 1.0, hot) + 0.42 * far * hot) * (1.0 + 2.0 * far);
+        // The lake is the brightest thing on this world, and next to it the middle of an open rift.
+        let lake = 1.0 - smoothstep(1.15, 1.3, distance(in.pos, frame.fire.xyz) / frame.fire.w);
+        let core = smoothstep(60.0, 650.0, inside) * hot * hot * (1.0 - lake);
+        // The coarse tiles seen from far off spread the heat out too thin.
+        let burning = max(hot, 0.95 * smoothstep(1.2, 4.0, dist / frame.ember.w));
+        let beacon = lake * smoothstep(12000.0, 110000.0, dist);
+        fire = heat_color((fire_heat(s.p.xy, whole, footprint, sqrt(length(s.dx.xy) * length(s.dy.xy)), inside) * mix(0.5, 1.0, hot) + 0.42 * far * burning) * (1.0 + 0.3 * lake * aloft + 0.8 * beacon + 0.35 * core * aloft) + 0.15 * beacon + 0.38 * core * aloft * (1.0 - 0.75 * far) + 0.12 * core) * (1.0 + (0.5 + 4.5 * lake) * far);
+        // From orbit the others step back for it. From further off they all shine again.
+        fire *= mix(mix(1.0, 0.4, smoothstep(120000.0, 450000.0, dist) * (1.0 - lake)), 2.0, smoothstep(2.0, 6.0, dist / frame.ember.w));
         // Once it is only a point it shines like one, brighter than any star.
         fire *= 1.0 + 24.0 * smoothstep(5.0, 45.0, length(frame.ember.xyz) / frame.ember.w);
         if melt > 0.995 {
@@ -133,7 +143,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     albedo = mix(albedo, vec3f(0.115, 0.108, 0.106), ashen * (1.0 - near));
     // Sulphur, thickest in hollows.
     let sulphur = saturate(cover.y * 1.4 - 0.35 + 0.5 * hollow + 0.5 * (0.5 - rock)) * mix(level, 1.0, 0.5 * far);
-    albedo = mix(albedo, vec3f(0.50, 0.37, 0.085) * (0.5 + 0.7 * rock), sulphur * 0.85);
+    albedo = mix(albedo, vec3f(0.50, 0.32, 0.10) * (0.5 + 0.7 * rock), sulphur * 0.85);
 
     g.n = normalize(mix(g.n, s.n, far));
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
@@ -141,7 +151,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     let warm = (exp(-bank / 11.0) + 0.95 * exp(-bank / 130.0)) * (1.0 - far) * mix(0.6, 1.0, hot);
     let gap = max(smoothstep(0.42, 0.10, rock) * exp(-bank / 9.0), smoothstep(0.08, 0.42, hollow) * near);
     let inside = heat_color(min(warm, 1.0) * mix(0.74, 0.50, rock) * gap);
+    // Its light fills the country on both sides, which only shows from above.
+    let spread = albedo / 3.14159 * ember_glow_color() * hot * hot * 7.0 * smoothstep(1500.0, 20000.0, dist) * (0.35 + 0.65 * dot(n, up));
     let open = saturate(g.open * (1.0 - 0.4 * max(hollow, 0.0)));
-    let lit = ember_light(in.pos, v, lie.ground, n, albedo, open, g.sunny, bank / hot, 0.8 * (1.0 - ashen) * (1.0 - far), inside);
+    let lit = ember_light(in.pos, v, lie.ground, n, albedo, open, g.sunny, bank / max(hot, 0.1), 0.8 * (1.0 - ashen) * (1.0 - far), inside + spread);
     return mix(lit, vec4f(fire, 0.0), melt);
 }

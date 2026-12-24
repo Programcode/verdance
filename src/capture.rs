@@ -21,6 +21,7 @@ use crate::planet::Planet;
 use crate::renderer::Renderer;
 use crate::terrain::TerrainStats;
 use crate::away_trip;
+use crate::jungle_views::{self, JungleViews};
 use crate::range_views::{self, RangeViews};
 use crate::trip::{self, Script, Sun, Trip};
 use crate::view::View;
@@ -57,6 +58,7 @@ struct Options {
     /// The trip to another body, by its place in `Bodies::list`, instead of the planet trip.
     away: Option<usize>,
     range: bool,
+    jungle: bool,
     from: f64,
     to: f64,
     live: bool,
@@ -138,6 +140,7 @@ fn parse(args: &[String]) -> Options {
         from: 0.0,
         away: None,
         range: false,
+        jungle: false,
         to: f64::INFINITY,
         live: false,
         samples: 2,
@@ -157,8 +160,10 @@ fn parse(args: &[String]) -> Options {
                     o.away = Some(body);
                 } else if range_views::SHOTS.contains(&name.as_str()) {
                     o.range = true;
+                } else if jungle_views::SHOTS.contains(&name.as_str()) {
+                    o.jungle = true;
                 } else if !trip::SHOTS.contains(&name.as_str()) {
-                    let all = [trip::SHOTS.as_slice(), away_trip::shots(MOON), away_trip::shots(EMBER), away_trip::shots(SHIP), &range_views::SHOTS].concat().join(", ");
+                    let all = [trip::SHOTS.as_slice(), away_trip::shots(MOON), away_trip::shots(EMBER), away_trip::shots(SHIP), &range_views::SHOTS, &jungle_views::SHOTS].concat().join(", ");
                     fail(&format!("no shot called {name}. Shots: {all}"));
                 }
                 o.moments.push((name, None));
@@ -222,6 +227,8 @@ pub fn run(args: &[String]) {
         away_trip::script(Sun::bodies(planet.clone()), to)
     } else if o.range {
         Box::new(RangeViews::new(planet.clone()))
+    } else if o.jungle {
+        Box::new(JungleViews::new(planet.clone(), &renderer.forest.placement))
     } else {
         Box::new(Trip::through(&planet, &renderer.forest.placement))
     };
@@ -581,7 +588,7 @@ pub fn compare(args: &[String]) {
     // Named shots always get a picture. So do the frames that changed most.
     let named = |f: &str| {
         let name = f.split('.').next().unwrap_or_default();
-        trip::SHOTS.contains(&name) || range_views::SHOTS.contains(&name) || away_trip::body_of(name).is_some()
+        trip::SHOTS.contains(&name) || range_views::SHOTS.contains(&name) || jungle_views::SHOTS.contains(&name) || away_trip::body_of(name).is_some()
     };
     frames
         .iter()

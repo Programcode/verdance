@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use glam::{DVec3, Vec3, Vec4};
 
-use super::place::{CellId, Heights, Instance, LAYERS, Patch, Placement, square_size};
+use super::place::{CANOPY, CellId, Heights, Instance, LAYERS, MID, Patch, Placement, SHRUB, Trunk, smooth, square_size};
 use crate::planet::Planet;
 use crate::shadow::Glow;
 use crate::view::View;
@@ -44,6 +44,10 @@ struct Loaded {
     radius: f64,
     pages: Vec<Page>,
     glows: Vec<Glow>,
+    /// Feet and scale of its canopy trees.
+    trees: Vec<(Vec3, f32)>,
+    /// Small trees, logs and boulders to bump into.
+    solid: Vec<Trunk>,
     born: f64,
 }
 
@@ -244,6 +248,10 @@ impl Stream {
             let reach = self.reaches.get((p.shape_sky_random & 0xfff) as usize).copied().unwrap_or(f32::MAX);
             self.widest = self.widest.max(scale * reach);
         }
+        let canopy = patch.id.layer as usize == CANOPY;
+        let trees = patch.plants.iter().filter(|_| canopy).map(|p| (Vec3::from(p.pos), (p.yaw_scale >> 16) as f32 / 4096.0)).collect();
+        let low = matches!(patch.id.layer as usize, MID | SHRUB);
+        let solid = patch.plants.iter().filter(|_| low).flat_map(|p| self.placement.solid(p, patch.origin)).collect();
         let tallest = LAYERS[patch.id.layer as usize].tallest as f32;
         let mut pages = Vec::new();
         for plants in patch.plants.chunks(PAGE) {
@@ -255,7 +263,7 @@ impl Stream {
             });
             pages.push(Page { center: (lo + hi) * 0.5, radius: (hi - lo).length() * 0.5 + tallest, count: plants.len() as u32, id });
         }
-        self.cells.insert(patch.id, Entry::Here(Loaded { slot, origin: patch.origin, radius: patch.radius, pages, glows: patch.glows, born: time }));
+        self.cells.insert(patch.id, Entry::Here(Loaded { slot, origin: patch.origin, radius: patch.radius, pages, glows: patch.glows, trees, solid, born: time }));
     }
 
     /// Tell the GPU where every cell is relative to the eye this frame.
@@ -289,6 +297,36 @@ impl Stream {
             }
         }
         out.truncate(PAGES);
+    }
+
+    /// Small trees, logs and boulders that reach within `radius` metres of `pos`.
+    pub fn solid(&self, pos: DVec3, radius: f64) -> impl Iterator<Item = Trunk> {
+        let near = self.cells.values().filter_map(move |e| match e {
+            Entry::Here(c) if !c.solid.is_empty() && c.origin.distance(pos) < c.radius + radius => Some(&c.solid),
+            _ => None,
+        });
+        near.flatten().filter(move |t| t.base.distance(pos) < radius + t.radius as f64).copied()
+    }
+
+    /// How much canopy closes in around an eye beneath it: big trees close by count most, and none do from above.
+    pub fn crowd(&self, eye: DVec3) -> f32 {
+        let up = eye.normalize().as_vec3();
+        let mut sum = 0.0;
+        for e in self.cells.values() {
+            let Entry::Here(c) = e else { continue };
+            if c.trees.is_empty() || c.origin.distance(eye) > c.radius + 140.0 {
+                continue;
+            }
+            let offset = (c.origin - eye).as_vec3();
+            for (at, scale) in &c.trees {
+                let to = offset + *at;
+                let d = to.length();
+                if d < 140.0 {
+                    sum += scale * scale * smooth(140.0, 40.0, d) * smooth(45.0, 18.0, -to.dot(up));
+                }
+            }
+        }
+        sum
     }
 
     /// Lights of luminous plants within `range` metres.
