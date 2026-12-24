@@ -368,7 +368,9 @@ fn vs_far(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance:
 
     // Plant space, in units of its reach, around its middle.
     let inverse = transpose(s.turn);
-    let eye = inverse * (to_eye * max(length(mid) / reach, 2.0));
+    // The sun is far from every tree. Seen from as near as the eye, a picture would be stretched past its own edge.
+    let far = select(max(length(mid) / reach, 2.0), 200.0, view.is_shadow == 1u);
+    let eye = inverse * (to_eye * far);
     let ray = inverse * ((pos - mid) / reach) - eye;
     let grid = clamp((dir_to_square(normalize(eye)) * 0.5 + 0.5) * (VIEWS - 1.0), vec2f(0.0), vec2f(VIEWS - 1.001));
     let cell = floor(grid);
