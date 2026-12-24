@@ -34,6 +34,8 @@ const DRAW: &str = include_str!("shaders/forest.wgsl");
 const VISIBLE: u32 = 300_000;
 const CASTING: u32 = 150_000;
 const LODS: usize = 3;
+/// The plants are the same in every game.
+const SEED: u32 = 1;
 /// Rings of far trees around the eye, nearest first. Matches forest_common.wgsl.
 const FAR_RINGS: usize = 8;
 
@@ -166,15 +168,29 @@ pub struct Forest {
 impl Forest {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
         let device = &gpu.device;
-        let mut flora = Flora::build(1);
-        // Point every index straight at its vertex. The Mac runner's graphics driver keeps
-        // only 16 bits of a draw's base vertex.
-        for m in &mut flora.meshes {
-            for i in &mut flora.indices[m.solid.start as usize..m.cutout.end as usize] {
-                *i += m.base_vertex as u32;
-            }
-            m.base_vertex = 0;
-        }
+        // Plants grow while the driver works through the shaders. Neither needs the other.
+        let growing = std::thread::spawn(|| match Flora::load(SEED) {
+            Some((flora, _)) => (flora, true),
+            None => (Flora::build(SEED), false),
+        });
+        let draw_layout = draw_layout(device);
+        let texture_layout = texture_layout(device);
+        let module = gpu.shader_parts("forest", &[shadow::WGSL, COMMON, DRAW]);
+        let layouts = |group_1| [Some(&globals.layout), group_1, Some(&draw_layout), Some(&texture_layout)];
+        let (lit, shaded) = (layouts(Some(&shadow.layout)), layouts(Some(&shadow.caster_layout)));
+        let (pipelines, casters, cull, baker) = std::thread::scope(|threads| {
+            let casters = threads.spawn(|| Pipelines::new(device, &module, &shaded, true));
+            let cull = threads.spawn(|| Cull::new(gpu));
+            let baker = threads.spawn(|| impostor::Baker::new(gpu, &texture_layout));
+            let pipelines = Pipelines::new(device, &module, &lit, false);
+            (
+                pipelines,
+                casters.join().expect("plant shadows could not be set up"),
+                cull.join().expect("picking plants could not be set up"),
+                baker.join().expect("the far trees could not be set up"),
+            )
+        });
+        let (mut flora, saved) = growing.join().expect("the plants could not grow");
         let placement = Arc::new(Placement::new(&planet, place::plants(&flora)));
         let stream = Stream::new(device, planet.clone(), placement.clone());
 
@@ -217,7 +233,6 @@ impl Forest {
                         args.push(DrawArgs {
                             index_count: r.len() as u32,
                             first_index: r.start,
-                            base_vertex: m.base_vertex,
                             ..Default::default()
                         });
                     }
@@ -225,7 +240,6 @@ impl Forest {
                 if tree {
                     let m = &flora.meshes[lods[0].mesh];
                     subjects.push(impostor::Subject {
-                        base_vertex: m.base_vertex,
                         indices: [m.solid.clone(), m.cutout.clone()],
                         middle,
                         reach,
@@ -252,13 +266,9 @@ impl Forest {
             usage: wgpu::BufferUsages::UNIFORM,
         });
 
-        let bake_module = gpu.shader_parts("forest bake", &[shadow::WGSL, COMMON, DRAW, include_str!("shaders/forest_bake.wgsl")]);
-        let draw_layout = draw_layout(device);
-        let texture_layout = texture_layout(device);
         let maps = [
-            upload(gpu, &flora.textures.albedo, impostor::ALBEDO, 0),
-            // Bumps and roughness look the same at half the size, for a quarter of the memory.
-            upload(gpu, &flora.textures.detail, impostor::DETAIL, 1),
+            upload(gpu, &flora.textures.albedo, impostor::ALBEDO),
+            upload(gpu, &flora.textures.detail, impostor::DETAIL),
         ];
         let near = sampler(device, wgpu::AddressMode::Repeat, 8);
         let far = sampler(device, wgpu::AddressMode::ClampToEdge, 1);
@@ -278,25 +288,19 @@ impl Forest {
         };
         let blank = impostor::blank(gpu);
         let baking = textures([&blank[0], &blank[1]]);
-        let atlas = impostor::bake(gpu, &bake_module, &subjects, (&vertices, &indices), (&texture_layout, &baking));
+        let atlas = impostor::bake(gpu, &baker, &subjects, (&vertices, &indices), &baking);
         let textures = textures([&atlas.albedo, &atlas.detail]);
         let texture_bytes = maps[0].1 + maps[1].1 + atlas.bytes;
 
-        let cull = Cull::new(gpu);
-        let module = gpu.shader_parts("forest", &[shadow::WGSL, COMMON, DRAW]);
-        let layouts = |group_1| [Some(&globals.layout), group_1, Some(&draw_layout), Some(&texture_layout)];
-        let (lit, shaded) = (layouts(Some(&shadow.layout)), layouts(Some(&shadow.caster_layout)));
-        let (pipelines, casters) = std::thread::scope(|threads| {
-            let casters = threads.spawn(|| Pipelines::new(device, &module, &shaded, true));
-            (Pipelines::new(device, &module, &lit, false), casters.join().expect("plant shadows could not be set up"))
-        });
         let view = |most| Viewpoint::new(device, &cull, &draw_layout, &stream, &shape_buffer, &bin_buffer, bins, most);
         let main = view(VISIBLE);
         let shadows = (0..shadow::MAX_LEVELS).map(|_| view(CASTING)).collect();
         // Pixels and vertices are on the GPU now.
-        flora.textures = Default::default();
-        flora.vertices = Vec::new();
-        flora.indices = Vec::new();
+        let known = Flora { meshes: flora.meshes.clone(), species: flora.species.clone(), ..Default::default() };
+        let whole = std::mem::replace(&mut flora, known);
+        if !saved {
+            std::thread::spawn(move || whole.save(SEED));
+        }
         Self {
             planet,
             placement,
@@ -536,7 +540,7 @@ fn near_reach(flora: &Flora, mesh: usize, middle: f32) -> f32 {
     let center = Vec3::new(0.0, middle, 0.0);
     (m.solid.clone().chain(m.cutout.clone()))
         .map(|i| {
-            let v = &flora.vertices[(flora.indices[i as usize] as i64 + m.base_vertex as i64) as usize];
+            let v = &flora.vertices[flora.indices[i as usize] as usize];
             Vec3::from(v.pos).distance(center)
         })
         .fold(0.1, f32::max)
@@ -629,31 +633,41 @@ fn sampler(device: &wgpu::Device, address: wgpu::AddressMode, anisotropy: u16) -
     })
 }
 
-/// `skip` leaves out that many of the largest mips.
-fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat, skip: usize) -> (wgpu::TextureView, u64) {
-    let data: Vec<u8> = array.layers.iter().flat_map(|mips| &mips[skip..]).flatten().copied().collect();
-    let size = array.size >> skip;
-    let texture = gpu.device.create_texture_with_data(
-        &gpu.queue,
-        &wgpu::TextureDescriptor {
-            label: Some("plant textures"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: array.layers.len() as u32 },
-            mip_level_count: (array.layers[0].len() - skip) as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        },
-        wgpu::wgt::TextureDataOrder::LayerMajor,
-        &data,
-    );
+fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat) -> (wgpu::TextureView, u64) {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("plant textures"),
+        size: wgpu::Extent3d { width: array.size, height: array.size, depth_or_array_layers: array.layers.len() as u32 },
+        mip_level_count: array.layers[0].len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut bytes = 0;
+    for (layer, mips) in array.layers.iter().enumerate() {
+        for (mip, data) in mips.iter().enumerate() {
+            let side = array.size >> mip;
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: mip as u32,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: None },
+                wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            );
+            bytes += data.len() as u64;
+        }
+    }
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
-    (view, data.len() as u64)
+    (view, bytes)
 }
 
 impl Cull {

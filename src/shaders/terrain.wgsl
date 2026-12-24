@@ -141,13 +141,15 @@ fn fs(in: Out) -> @location(0) vec4f {
     // stones, sand, rock and snow.
     let damp = smoothstep(0.35, 0.65, moisture);
     let shed = max(forest * 1.3, damp * 0.75);
-    let litter = saturate(shed * 1.5 - 0.55 + (small - 0.5) * 2.4 - shore);
+    // Between living plants the earth is never swept clean: dead leaves and a film of green lie there.
+    let alive = (1.0 - cover.z) * (1.0 - shore) * smoothstep(0.15, 0.40, moisture) * (1.0 - smoothstep(60.0, 140.0, dist));
+    let litter = saturate(shed * 1.5 - 0.55 + 0.75 * alive + (small - 0.5) * 2.4 - shore);
     // Roots push through under the trees, in tangles with clear ground between.
     let tangle = saturate(max(forest, damp * 0.6) * smoothstep(0.40, 0.60, blotches(s, 32.0) * 0.6 + patchy * 0.4) * 1.3) * (1.0 - smoothstep(60.0, 140.0, dist));
     // Moss takes the high spots and leaves the rest bare. Ragged at the edge: a last pattern a hand
     // wide decides each tuft.
     let tuft = blotches(s, 1.0) - 0.5;
-    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 - shore * 0.8 - hollow) * 0.9;
+    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive - shore * 0.8 - hollow) * 0.9;
     let pebbles = bank * (1.0 - cover.z) * step(depth, 60.0);
     let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17, 0.36, steep)) + uneven * 0.35 * step(0.02, cover.x + steep));
     let ledge = bare * saturate(smoothstep(0.55, 0.9, s.n.z) * moisture * 1.5 + hollow * 0.4 + uneven + tuft * 0.5 - 0.35) * (1.0 - cover.y);
@@ -162,7 +164,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     let grown = 0.3 + 0.7 * smoothstep(0.3, 1.0, fract(octave));
 
     let plain = vec3f(1.0);
-    let mossy = mix(vec3f(0.34, 0.27, 0.42), vec3f(0.62, 0.48, 0.50), saturate(broad + tuft));
+    let mossy = mix(vec3f(0.34, 0.27, 0.42), vec3f(0.62, 0.48, 0.50), saturate(broad + tuft))
+        * mix(vec3f(1.0), vec3f(1.05, 1.70, 0.90), alive);
     // Seen along the light, leaves hide their own shadows.
     let leafy = mix(vec3f(0.95, 1.10, 1.05), vec3f(2.05, 1.75, 1.15), saturate(broad + (0.74 - moisture) * 1.9))
         * (0.75 + 0.5 * pow(saturate(dot(v, frame.sun_dir) * 0.5 + 0.5), 3.0))

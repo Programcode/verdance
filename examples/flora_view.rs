@@ -89,10 +89,9 @@ fn raster(f: &Flora, items: &[Item], proj: Mat4, w: usize, h: usize) -> Raster {
         .flat_map_iter(|(n, it)| {
             let m = &f.meshes[it.mesh];
             let mvp = proj * it.at;
-            let base = m.base_vertex as u32;
             let range = m.solid.start as usize..m.cutout.end as usize;
             f.indices[range].chunks(3).filter_map(move |t| {
-                let idx = [t[0] + base, t[1] + base, t[2] + base];
+                let idx = [t[0], t[1], t[2]];
                 let v = idx.map(|i| &f.vertices[i as usize]);
                 let c = v.map(|v| mvp * Vec3::from(v.pos).extend(1.0));
                 if c.iter().any(|c| c.w < 0.05) {
@@ -299,11 +298,11 @@ fn render(f: &Flora, items: &[Item], view: &View, w: usize, h: usize, ground: bo
             let tx = ((e1 * d2.y - e2 * d1.y) / det).normalize_or(Vec3::X);
             let ty = ((e2 * d1.x - e1 * d2.x) / det).normalize_or(Vec3::Z);
             let mut alb = sample(&f.textures.albedo, t.layer, uv, t.mip, true).truncate();
-            let mut det = sample(&f.textures.detail, t.layer, uv, t.mip, false);
+            let mut det = sample(&f.textures.detail, t.layer, uv, t.mip - 1.0, false);
             if nm.w > 0.01 && t.layer < layer::FIRST_LEAF {
                 let (uv, mip) = (uv * layer::MOSS_SCALE, t.mip + layer::MOSS_SCALE.log2());
                 let m = sample(&f.textures.albedo, layer::MOSS, uv, mip, true).truncate();
-                let md = sample(&f.textures.detail, layer::MOSS, uv, mip, false);
+                let md = sample(&f.textures.detail, layer::MOSS, uv, mip - 1.0, false);
                 let k = ((nm.w * 1.6 - 0.3) + (md.z - 0.5) * 0.8).clamp(0.0, 1.0);
                 alb = alb.lerp(m, k);
                 det = det.lerp(md, k);
@@ -396,10 +395,9 @@ impl Sheet {
 
 fn frame(f: &Flora, mesh: usize, az: f32, el: f32, w: usize, h: usize) -> Vec<Vec3> {
     let m = f.meshes[mesh].clone();
-    let base = m.base_vertex as u32;
     let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
     for &i in &f.indices[m.solid.start as usize..m.cutout.end as usize] {
-        let p = Vec3::from(f.vertices[(i + base) as usize].pos);
+        let p = Vec3::from(f.vertices[i as usize].pos);
         (lo, hi) = (lo.min(p), hi.max(p));
     }
     let hang = lo.y < -3.0 && hi.y < 1.0;
@@ -469,7 +467,7 @@ fn draw(f: &Flora, out: &str, args: &[String]) {
                 for (k, t) in [&f.textures.albedo, &f.textures.detail].into_iter().enumerate() {
                     let img: Vec<Vec3> = (0..n * n)
                         .map(|i| {
-                            let c = texel(&t.layers[l][1], n, (i % n) as i32, (n - 1 - i / n) as i32, false);
+                            let c = texel(&t.layers[l][1 - k], n, (i % n) as i32, (n - 1 - i / n) as i32, false);
                             if k == 0 {
                                 let a = if c.w > 0.5 { 1.0 } else { 0.25 };
                                 (c.truncate() * a + Vec3::splat(0.35 * (1.0 - a))).powf(2.2)

@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --release
-      # The planet is shaped here once and goes in the download, so nobody waits for it. Each download then has to
+      # The planet and its plants are made here once and go in the download, so nobody waits for them. Each download then has to
       # find its own, with nothing kept from before.
       - name: Bundle for Mac
         if: runner.os == 'macOS'

@@ -2,8 +2,9 @@
 
 use wgpu::util::DeviceExt;
 
-use super::VERTEX;
+use super::{COMMON, DRAW, VERTEX};
 use crate::gpu::{DEPTH_FORMAT, Gpu, texture_entry};
+use crate::shadow;
 
 /// Pixels along one page. A page is 8 x 8 views.
 const PAGE: u32 = 768;
@@ -13,7 +14,6 @@ pub const ALBEDO: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub const DETAIL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub struct Subject {
-    pub base_vertex: i32,
     pub indices: [std::ops::Range<u32>; 2],
     pub middle: f32,
     pub reach: f32,
@@ -88,93 +88,109 @@ fn targets(views: &[wgpu::TextureView; 2]) -> [Option<wgpu::RenderPassColorAttac
     })
 }
 
+/// What it takes to draw the pictures. Made apart from drawing them, because the driver takes its
+/// time over it and it needs no plants.
+pub struct Baker {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    shrink_layout: wgpu::BindGroupLayout,
+    shrink: wgpu::RenderPipeline,
+}
+
+impl Baker {
+    pub fn new(gpu: &Gpu, textures_layout: &wgpu::BindGroupLayout) -> Self {
+        let device = &gpu.device;
+        let module = &gpu.shader_parts("forest bake", &[shadow::WGSL, COMMON, DRAW, include_str!("../shaders/forest_bake.wgsl")]);
+        let formats = [ALBEDO, DETAIL].map(|f| Some(f.into()));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bake"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 9,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(16),
+                },
+                count: None,
+            }],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bake"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("bake"),
+                bind_group_layouts: &[None, None, Some(&layout), Some(textures_layout)],
+                ..Default::default()
+            })),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs_bake"),
+                compilation_options: Default::default(),
+                buffers: &[Some(VERTEX)],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs_bake"),
+                compilation_options: Default::default(),
+                targets: &formats,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let shrink_module = gpu.shader("shrink", include_str!("../shaders/forest_shrink.wgsl"));
+        let plain = wgpu::TextureSampleType::Float { filterable: false };
+        let shrink_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shrink"),
+            entries: &[texture_entry(0, plain), texture_entry(1, plain)],
+        });
+        let shrink = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shrink"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shrink"),
+                bind_group_layouts: &[None, Some(&shrink_layout)],
+                ..Default::default()
+            })),
+            vertex: wgpu::VertexState {
+                module: &shrink_module,
+                entry_point: Some("fullscreen_vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shrink_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &formats,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { layout, pipeline, shrink_layout, shrink }
+    }
+}
+
 pub fn bake(
     gpu: &Gpu,
-    module: &wgpu::ShaderModule,
+    baker: &Baker,
     subjects: &[Subject],
     (vertices, indices): (&wgpu::Buffer, &wgpu::Buffer),
-    (textures_layout, textures): (&wgpu::BindGroupLayout, &wgpu::BindGroup),
+    textures: &wgpu::BindGroup,
 ) -> Atlas {
     let device = &gpu.device;
-    let formats = [ALBEDO, DETAIL].map(|f| Some(f.into()));
-
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("bake"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 9,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: true,
-                min_binding_size: wgpu::BufferSize::new(16),
-            },
-            count: None,
-        }],
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("bake"),
-        layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("bake"),
-            bind_group_layouts: &[None, None, Some(&layout), Some(textures_layout)],
-            ..Default::default()
-        })),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs_bake"),
-            compilation_options: Default::default(),
-            buffers: &[Some(VERTEX)],
-        },
-        primitive: Default::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("fs_bake"),
-            compilation_options: Default::default(),
-            targets: &formats,
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-
-    let shrink_module = gpu.shader("shrink", include_str!("../shaders/forest_shrink.wgsl"));
-    let plain = wgpu::TextureSampleType::Float { filterable: false };
-    let shrink_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("shrink"),
-        entries: &[texture_entry(0, plain), texture_entry(1, plain)],
-    });
-    let shrink = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("shrink"),
-        layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("shrink"),
-            bind_group_layouts: &[None, Some(&shrink_layout)],
-            ..Default::default()
-        })),
-        vertex: wgpu::VertexState {
-            module: &shrink_module,
-            entry_point: Some("fullscreen_vs"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shrink_module,
-            entry_point: Some("fs"),
-            compilation_options: Default::default(),
-            targets: &formats,
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-
+    let Baker { layout, pipeline, shrink_layout, shrink } = baker;
     // Draw at twice the size, so the first shrink already smooths the edges.
     let big = Pair::new(gpu, PAGE * 2, 1, 1);
     let big_page = big.page(0, 0);
@@ -197,7 +213,7 @@ pub fn bake(
     });
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("bake"),
-        layout: &layout,
+        layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 9,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -221,7 +237,7 @@ pub fn bake(
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(3, textures, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -232,7 +248,7 @@ pub fn bake(
                 pass.set_bind_group(2, &bind_group, &[at as u32]);
                 for range in &s.indices {
                     if !range.is_empty() {
-                        pass.draw_indexed(range.clone(), s.base_vertex, 0..1);
+                        pass.draw_indexed(range.clone(), 0, 0..1);
                     }
                 }
             }
@@ -242,7 +258,7 @@ pub fn bake(
             let to = atlas.page(i as u32, mip);
             let source = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shrink"),
-                layout: &shrink_layout,
+                layout: shrink_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from[0]) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&from[1]) },
@@ -253,7 +269,7 @@ pub fn bake(
                 color_attachments: &targets(&to),
                 ..Default::default()
             });
-            pass.set_pipeline(&shrink);
+            pass.set_pipeline(shrink);
             pass.set_bind_group(1, &source, &[]);
             pass.draw(0..3, 0..1);
             drop(pass);

@@ -87,6 +87,12 @@ fn main() {
             "moon" => Some(from_moon(ground, 12.0, morning)),
             "moon-wide" => Some(from_moon(ground, 50.0, morning)),
             "moon-orbit" => Some(from_moon(up * (PLANET_RADIUS + 400_000.0), 30.0, morning)),
+            // Where the painted moon and the real ground trade places.
+            "moon-swap" => {
+                let home = -moon.center.normalize();
+                let side = home.cross(morning).normalize();
+                Some(from_moon(moon.center + (home + side * 0.6).normalize() * 8.0 * moon.radius, 50.0, morning))
+            }
             "moon-near" => Some(from_moon(moon.center * (1.0 - 3.6 * moon.radius / moon.center.length()), 40.0, morning)),
             _ => None,
         };

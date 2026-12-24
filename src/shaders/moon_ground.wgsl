@@ -25,9 +25,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     let lie = lie_of(in, up, slope * mix(1.0, 1.6, far));
     let s = spot_of(in, up, v, lie);
 
-    var albedo = mix(vec3f(0.40, 0.365, 0.315), vec3f(0.105, 0.125, 0.15), cover.z);
-    albedo = mix(albedo, vec3f(0.36, 0.235, 0.165), cover.w);
-    albedo = mix(albedo, vec3f(0.56, 0.55, 0.53), cover.y * 0.75);
+    var albedo = moon_albedo(cover.z, cover.w, cover.y);
 
     // Dust and stones give the grain, the colour above the shade.
     let near = 1.0 - smoothstep(30.0, 160.0, dist);
@@ -51,21 +49,12 @@ fn fs(in: Out) -> @location(0) vec4f {
     albedo *= mix(grain, 1.0, far);
 
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
-    let sun = max(dot(n, frame.sun_dir), 0.0);
     // Close by the ground itself decides where the sun reaches, from space the round of the moon.
-    let edge = mix(dot(lie.ground, frame.sun_dir), dot(up, frame.sun_dir), far);
-    let lit = sun * smoothstep(-0.05, 0.09, edge);
-    // Dust sends light back the way it came.
-    let toward_eye = max(dot(normalize(mix(lie.ground, up, far)), v), 0.02);
-    let light = 0.72 * mix(lit, 1.4 * lit / (lit + toward_eye), 0.4);
-    let open = mix(saturate(g.open * (1.0 - 0.7 * max(hollow, 0.0))), 1.0, far);
-    let direct = light * shadow_at(in.pos, lie.ground) * mix(g.sunny, 1.0, far) * vec3f(1.0, 0.97, 0.92);
-
+    let broad = normalize(mix(lie.ground, up, far));
+    let open = mix(saturate(g.open * (1.0 - 0.4 * max(hollow, 0.0))), 1.0, far);
+    let direct = moon_sunlight(n, broad, v) * shadow_at(in.pos, lie.ground) * mix(g.sunny, 1.0, far);
     // No sky to light the shade. Only the planet's day side, and what sunlit ground around throws back.
-    let home = normalize(frame.planet_center - in.pos);
-    let planet = max(dot(n, home), 0.0) * (0.5 - 0.5 * dot(home, frame.sun_dir)) * 0.0012;
-    let bounce = saturate(dot(up, frame.sun_dir) * 2.0) * (0.5 - 0.35 * dot(n, up)) * 0.10 * brightness(albedo) * (1.0 - far);
-    let around = (planet * vec3f(0.55, 0.8, 1.2) + bounce * vec3f(1.0, 0.95, 0.88)) * open;
+    let around = moon_shade(in.pos, n, up, brightness(albedo)) * open;
 
     let total = albedo * frame.sun_illuminance / 3.14159 * (direct + around);
     return vec4f(total, brightness(around) / max(brightness(direct + around), 1e-6));
