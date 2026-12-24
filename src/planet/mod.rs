@@ -322,6 +322,8 @@ impl Planet {
         };
         // On a cliff, neighbouring samples are far apart along the rock. Leave out what would only show as scales.
         let mut lake = f64::MIN;
+        // Level of the closest lake, and how far out from its middle this is.
+        let mut beside = (0.0, f64::MAX);
         let away = if in_country > 0.0 { peaks::away(DVec2::new(x, y)) * in_country } else { 0.0 };
         if away > 0.0 {
             // Gullies stay off the shores of the lakes, so that these keep their water.
@@ -330,6 +332,9 @@ impl Planet {
                 if far.distance(t.at) < 3.6 * t.reach {
                     let d = t.off(far, self.seed);
                     calm = f64::min(calm, smoothstep(1.5, 2.6, d));
+                    if d < beside.1 {
+                        beside = (t.level, d);
+                    }
                     if d < 1.2 {
                         // Its shore is a bank like any river's.
                         (lake, river, bank) = (t.level, t.level, ((d - 1.0) * t.reach) as f32);
@@ -355,6 +360,11 @@ impl Planet {
             let (h, s) = self.strata(p, height, cliff * (1.0 - 0.65 * in_range as f32), min_wavelength);
             height = h;
             slope *= s;
+        }
+        if beside.1 < 1.7 {
+            // Whatever the bumps did, the shore stands higher than the water all the way round.
+            let lip = beside.0 + 1.8 * smoothstep(1.0, 1.15, beside.1);
+            height += (lip - height).max(0.0) * smoothstep(0.99, 1.04, beside.1) * smoothstep(1.7, 1.4, beside.1);
         }
         if in_valley > 0.0 && min_wavelength < 16.0 && bank > -4.0 {
             // Hummocks: old root plates, silted logs, ground that was never levelled.

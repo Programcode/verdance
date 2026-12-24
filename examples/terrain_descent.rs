@@ -3,7 +3,7 @@
 //!
 //! cargo run --profile fast --example terrain_descent [FROM] [TO] [TIMES FASTER]
 //!
-//! MOON=1 flies the moon trip instead.
+//! MOON=1 flies the moon trip instead. RANGE=1 comes down the same way on the saddle in the snowy range.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,7 +32,21 @@ fn main() {
     let on_moon = std::env::var_os("MOON").is_some();
     let trip: Box<dyn Script> =
         if on_moon { Box::new(MoonTrip::new(bodies.clone())) } else { Box::new(Trip::through(&planet, &scene.forest.placement)) };
-    let view_at = |t: f64| trip.view(from + t);
+    // The same flight, carried over to the other place to land.
+    let range = std::env::var_os("RANGE").is_some().then(|| {
+        let (home, pass) = (planet.site().landing, planet.pass().0);
+        (glam::DQuat::from_rotation_arc(home, pass), planet.height(pass, 0.0) - planet.height(home, 0.0))
+    });
+    let view_at = |t: f64| {
+        let mut view = trip.view(from + t);
+        if let Some((turn, rise)) = range {
+            let up = turn * view.eye.normalize();
+            let above_sea = view.eye.length() - verdance::planet::PLANET_RADIUS + rise;
+            view.eye = up * (verdance::planet::PLANET_RADIUS + above_sea.max(planet.height(up, 0.0) + 1.7));
+            view.rotation = turn * view.rotation;
+        }
+        view
+    };
     let first = view_at(0.0);
     let start = Instant::now();
     while !scene.stream(&gpu, &first) {
