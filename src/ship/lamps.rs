@@ -65,7 +65,7 @@ fn shine(c: &Corner, s: &Source) -> Vec3 {
 
 /// The skin of the ship sees the whole planet, and the few lamps that hang outside.
 fn outside(c: &Corner, lamps: &[Source], planet: Vec3) -> [f32; 4] {
-    let near = lamps.iter().filter(|s| s.pos.x > 65.0);
+    let near = lamps.iter().filter(|s| s.pos.x > 65.0 || s.pos.y > 100.0);
     let sum: Vec3 = near.map(|s| shine(c, s)).sum();
     // Less of it on the sides, or the blue of the planet drowns the paint. More underneath, to show the plates there.
     let share = 0.5 + 0.22 * c.normal.dot(planet).max(0.0);
@@ -113,8 +113,10 @@ fn inside(c: &Corner, sources: &[Source], solids: &[[Vec3A; 2]]) -> [f32; 4] {
     let round = match c.room {
         1 => vec3(1.0, 0.98, 1.05),
         2 => vec3(1.5, 1.0, 0.60),
+        design::CABIN_ROOM => vec3(0.5, 0.45, 0.4),
         _ => vec3(1.1, 1.12, 1.25),
     };
     sum += round * (0.25 + 0.75 * free as f32 / RAYS as f32);
-    [sum.x, sum.y, sum.z, 0.0]
+    // The lift goes outside, and it is all glass.
+    [sum.x, sum.y, sum.z, if c.room == design::CABIN_ROOM { BRIGHTEST * 0.4 } else { 0.0 }]
 }

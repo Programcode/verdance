@@ -293,6 +293,7 @@ fn measure(
     let output = target.view();
     let draw = |renderer: &mut Renderer, i: usize| {
         renderer.lander.pose = trip.lander(from + i as f64 * STEP);
+        renderer.ship.lift = trip.lift(from + i as f64 * STEP);
         renderer.render(gpu, &view_at(i), &output)
     };
 
@@ -385,6 +386,7 @@ fn dissect(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Readb
         let at = from + i as f64 * STEP;
         renderer.probe = Some(Probe::default());
         renderer.lander.pose = trip.lander(at);
+        renderer.ship.lift = trip.lift(at);
         let start = Instant::now();
         renderer.render(gpu, &trip.view(at), &output);
         wait(gpu, None);
@@ -423,6 +425,7 @@ fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Rea
             std::thread::sleep(std::time::Duration::from_secs_f64(i as f64 * STEP).saturating_sub(begun.elapsed()));
             renderer.probe = named.then(Probe::default);
             renderer.lander.pose = trip.lander(at);
+            renderer.ship.lift = trip.lift(at);
             let start = Instant::now();
             renderer.render(gpu, &trip.view(at), &output);
             let handed_in = start.elapsed().as_secs_f64() * 1e3;
@@ -460,6 +463,7 @@ fn endure(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, minutes: f64) -
         // The camera goes back and forth, the wind and the sun only forward.
         let view = View { time: FROM + clock, ..trip.view(at) };
         renderer.lander.pose = trip.lander(at);
+        renderer.ship.lift = trip.lift(at);
         let sent = renderer.render(gpu, &view, &output);
         if let Some(b) = before.replace(sent) {
             wait(gpu, Some(b));

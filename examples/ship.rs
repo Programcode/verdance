@@ -1,5 +1,6 @@
 //! Looks at the ship from given places, on the ship's own axes in metres.
-//! cargo run --profile fast --example ship -- DIR 960x540 NAME=X,Y,Z:X,Y,Z ...
+//! cargo run --profile fast --example ship -- DIR 960x540 NAME=X,Y,Z:X,Y,Z[:FIELD[:SECONDS[:LIFT]]] ...
+//! SECONDS moves what moves by itself. LIFT is how far the lift is on its way, in seconds.
 
 use std::sync::Arc;
 
@@ -25,13 +26,14 @@ fn main() {
     let mut renderer = Renderer::new(&gpu, planet.clone(), size, FORMAT);
     let readback = Readback::new(&gpu, size);
     std::fs::create_dir_all(&args[0]).unwrap();
-    let sun_dir = Sun::new(&planet).at(120.0).as_vec3();
     for shot in &args[2..] {
         let (name, at) = shot.split_once('=').expect("NAME=PLACE:TARGET");
         let parts: Vec<&str> = at.split(':').collect();
         let (eye, rotation) = look(&renderer.ship.berth, place(parts[0]), place(parts[1]));
         let fov_y = parts.get(2).map_or(0.96, |f| f.parse().unwrap());
-        let view = View { eye, rotation, fov_y, sun_dir, time: 120.0 };
+        let time = parts.get(3).map_or(120.0, |t| t.parse().unwrap());
+        renderer.ship.lift = parts.get(4).map_or(0.0, |l| l.parse().unwrap());
+        let view = View { eye, rotation, fov_y, sun_dir: Sun::new(&planet).at(time).as_vec3(), time };
         settle(&gpu, &mut renderer, &view);
         readback.draw(&gpu, &mut renderer, &view, 2).save(format!("{}/{name}.png", args[0])).unwrap();
         println!("{name}");

@@ -37,6 +37,10 @@ pub trait Script: Send + Sync {
     fn view(&self, time: f64) -> View;
     /// Where the lander stands, when it is not the one the camera rides in.
     fn lander(&self, time: f64) -> Option<(DVec3, DQuat)>;
+    /// How far the ship's lift is on its way up, in seconds.
+    fn lift(&self, _time: f64) -> f64 {
+        0.0
+    }
     fn chapter(&self, time: f64) -> &'static str;
     /// Metres above the ground straight below.
     fn clearance(&self, eye: DVec3) -> f64;

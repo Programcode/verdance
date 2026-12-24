@@ -74,6 +74,10 @@ To the player it is one more body, last in `Bodies::list`. Its "centre" lies one
 
 Lamps and the planet's light inside are worked out once, per corner of the shape (`lamps.rs`), beside the start and without holding it up. So a hundred lamps cost as much to draw as none. Sunlight is live, through the shadow maps, which gather round the ship near it. The strongest lamps also go in the list of small lights, for the lander and props.
 
+What moves aboard (`src/ship/moving.rs`) follows from the time alone: a tender that crosses to another craft and back, the crane in the bay, lamps along the cables whose light runs to the bow, a lamp in the hall that is about to give up. Each part has a place in one small table of transforms that the shader reads. `draw_frost` blows a little frost off the engines, only near the ship.
+
+The lift (`src/ship/lift.rs`) moves when the player presses the button in it: from the hall up through the roof and along a main cable to a platform at the bow tower, 50 seconds without a cut. On the way the walker stays in the cabin as it stands at the hall, and only the eye goes along. `Player::lift` says how far it is, and the renderer gets that beside the lander's place.
+
 ## Running
 
 ```
@@ -83,7 +87,7 @@ cargo run --release -- tour --moon           the same for the trip to the moon a
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --moon, --ember                        the trip to the moon, or to the burning world, and back
-      --ship                                 the trip to the ship, flown by hand, in and up to its window
+      --ship                                 the trip to the ship, flown by hand, in, to its window and up its tower
       --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake
       --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
@@ -97,7 +101,7 @@ The trips to other bodies (`src/away_trip.rs`) are recorded once at start from a
 
 A capture waits for terrain and plants to finish loading unless `--live-streaming` is given, which keeps loading on the clock to expose stalls and popping. It writes `metrics.json` beside the frames, including any camera jump, and `sheet.png` with frames from the whole run.
 
-The ship trip (`src/ship_trip.rs`) is recorded the same way. Named shots: `shipfar`, `shipnear`, `bay`, `corridor`, `window`. `examples/ship.rs` looks at the ship from any place you give it.
+The ship trip (`src/ship_trip.rs`) is recorded the same way. Named shots: `shipfar`, `shipnear`, `bay`, `corridor`, `window`, `lift`, `cable`, `platform`. `examples/ship.rs` looks at the ship from any place you give it.
 
 `flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code. It keeps its positions relative to the nearest body (`src/body.rs`) and changes over halfway between them, far from anything that could show it. Speed follows the distance to the nearest ground. Near a body the view is held level. In space it floats free and settles level again on the way down.
 

@@ -33,8 +33,10 @@ pub struct Deck {
 pub struct Hull {
     pub berth: Berth,
     solids: Vec<Solid>,
-    /// Stops people but not the lander, which flies through: the open side of the bay.
-    rail: Solid,
+    /// Stop people but not the lander, which flies through the open side of the bay.
+    rails: Vec<Solid>,
+    /// Stop the lander but not people: no room to set down there.
+    nets: Vec<Solid>,
     decks: Vec<Deck>,
     /// A box round everything.
     all: Solid,
@@ -43,10 +45,10 @@ pub struct Hull {
 }
 
 impl Hull {
-    pub fn new(berth: Berth, solids: Vec<Solid>, rail: Solid, decks: Vec<Deck>, gate: DVec3) -> Self {
+    pub fn new(berth: Berth, solids: Vec<Solid>, [rails, nets]: [Vec<Solid>; 2], decks: Vec<Deck>, gate: DVec3) -> Self {
         let low = solids.iter().fold(DVec3::INFINITY, |a, s| a.min(s.low));
         let high = solids.iter().fold(DVec3::NEG_INFINITY, |a, s| a.max(s.high));
-        Self { berth, solids, rail, decks, all: Solid { low, high }, gate }
+        Self { berth, solids, rails, nets, decks, all: Solid { low, high }, gate }
     }
 
     /// Metres from a position in planet space to the nearest wall.
@@ -57,6 +59,11 @@ impl Hull {
             return whole;
         }
         self.solids.iter().map(|s| s.distance(p)).fold(f64::MAX, f64::min)
+    }
+
+    /// How far the lift has gone after `time` seconds, in planet space.
+    pub fn lift_offset(&self, time: f64) -> DVec3 {
+        self.berth.rotation * super::lift::offset(time)
     }
 
     /// Straight up from the decks, in planet space.
@@ -110,7 +117,7 @@ impl Hull {
         }
         let mut p = start;
         for _ in 0..3 {
-            for s in &self.solids {
+            for s in self.solids.iter().chain(&self.nets) {
                 p = s.push(p, radius);
             }
         }
@@ -122,7 +129,7 @@ impl Hull {
         let start = self.berth.inside(feet);
         let mut p = start;
         for _ in 0..3 {
-            for s in self.solids.iter().chain([&self.rail]).filter(|s| s.high.y > start.y + STEP && s.low.y < start.y + 1.85) {
+            for s in self.solids.iter().chain(&self.rails).filter(|s| s.high.y > start.y + STEP && s.low.y < start.y + 1.85) {
                 let flat = Solid { low: s.low.with_y(-1.0), high: s.high.with_y(1.0) };
                 p = flat.push(p.with_y(0.0), radius);
             }
