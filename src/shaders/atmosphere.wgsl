@@ -129,7 +129,7 @@ fn night_from_afar(up: vec3f, normal: vec3f) -> vec3f {
     if far <= 0.0 { return vec3f(0.0); }
     let to_moon = normalize(frame.moon.xyz - frame.planet_center);
     let night = 1.0 - smoothstep(-0.12, 0.10, dot(up, frame.sun_dir));
-    return frame.sun_illuminance * vec3f(0.013, 0.018, 0.028) * far * night * (0.30 + 0.70 * smoothstep(-0.25, 1.0, dot(normal, to_moon)));
+    return frame.sun_illuminance * vec3f(0.013, 0.018, 0.028) * far * night * (0.14 + 1.25 * pow(max(dot(normal, to_moon), 0.0), 1.4));
 }
 
 // What the planet's day side sends out into space, `h` km up along `up`. Real planetshine

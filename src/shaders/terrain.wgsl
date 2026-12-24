@@ -335,24 +335,25 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
     var peak = Peaks(vec2f(0.0), 0.0);
     var snow = 0.0;
-    let away = afar(up, footprint);
+    let away = afar(in.pos, in.landmark, up, footprint);
     let fold = vec2f(dot(away.lean, lie.eu), dot(away.lean, lie.ev));
     if cover.y > 0.004 {
         // Tiles seen from space are too coarse to hold any ridges.
         let carved = high_range * (1.0 - smoothstep(450.0, 1300.0, soft));
         if carved < 1.0 {
-            peak = peaks(whole, footprint);
-            peak.lean *= 1.0 - carved;
-            peak.crest *= 1.0 - carved;
+            // Beyond the landmark's country they run off the great ridges, and leave the land between those smooth.
+            peak = peaks(whole + fold * 9000.0 * away.ice, footprint);
+            let rough = (1.0 - carved) * mix(1.0, smoothstep(-0.30, 0.25, away.ridge), away.ice);
+            peak.lean *= rough;
+            peak.crest *= rough;
         }
         let high = smoothstep(1500.0, 3500.0, in.height_morph.x);
         peak.lean *= high;
         let sunny = dot(s.n.xy * carved - peak.lean, s.sun.xy);
-        let near_lies = cover.y + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
-        let lies = mix(near_lies, cold_from_afar(cover.y, away, up, hollow), away.share);
+        let lies = mix(cover.y, cold_country(cover.y, away, up), away.ice) + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
         // Seen from far off a face looks less steep than it is.
         let eased = 0.09 * carved * smoothstep(4.0, 60.0, footprint) - uneven * 0.10 * carved;
-        snow = smoothstep(0.22, 0.46 + 0.14 * away.share, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
+        snow = smoothstep(0.22, 0.46 + 0.14 * away.ice, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
     }
 
     if frozen > 0.0 {
@@ -561,8 +562,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     g.n = normalize(mix(g.n, vec3f(0.0, 0.0, 1.0), river));
     g.rough = mix(g.rough, 0.22, river);
 
-    if away.share > 0.0 {
-        g = seen_from_afar(g, away, slope, fold, in.height_morph.x, moisture, snow, cover.z, s.sun.z, footprint);
+    if max(away.bold, away.ice) > 0.0 {
+        g = seen_from_afar(g, away, slope, fold, in.height_morph.x, moisture, snow, cover.z, crown, s.sun.z, dist);
     }
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
     // Looking into the sun, a rare grain of snow at your feet catches it.
