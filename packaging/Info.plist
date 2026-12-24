@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>verdance</string>
+  <key>CFBundleIconFile</key><string>Verdance</string>
   <key>CFBundleIdentifier</key><string>dev.verdance.app</string>
   <key>CFBundleName</key><string>Verdance</string>
   <key>CFBundlePackageType</key><string>APPL</string>
