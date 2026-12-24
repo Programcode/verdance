@@ -12,6 +12,7 @@ use crate::flight::{EMBER, MOON, SHIP};
 use crate::gpu::Gpu;
 use crate::planet::Planet;
 use crate::quality::{Governor, Quality};
+use crate::range_views::{self, RangeViews};
 use crate::renderer::{Probe, Renderer};
 use crate::away_trip;
 use crate::trip::{self, Script, Sun, Trip};
@@ -161,7 +162,7 @@ pub fn run(args: &[String]) {
     let stretch = |n: &str| STRETCHES.iter().find(|s| s.0 == n).map(|s| s.1);
     // An older version timed for comparison lacks the newest shots, and does the rest.
     names.retain(|n| {
-        let known = stretch(n).or(trip::shot_time(n)).is_some() || away_trip::body_of(n).is_some();
+        let known = stretch(n).or(trip::shot_time(n)).is_some() || away_trip::body_of(n).is_some() || range_views::SHOTS.contains(&n.as_str());
         if !known {
             eprintln!("skipping {n}, there is no such shot");
         }
@@ -186,7 +187,13 @@ pub fn run(args: &[String]) {
         .filter(|body| names.iter().any(|n| away_trip::body_of(n) == Some(*body)))
         .map(|body| (body, away_trip::script(Sun::bodies(planet.clone()), body)))
         .collect();
-    let trip_of = |n: &str| -> &dyn Script { away.iter().find(|(body, _)| away_trip::body_of(n) == Some(*body)).map_or(&home, |(_, trip)| &**trip) };
+    let range = names.iter().any(|n| range_views::SHOTS.contains(&n.as_str())).then(|| RangeViews::new(planet.clone()));
+    let trip_of = |n: &str| -> &dyn Script {
+        if let Some(range) = range.as_ref().filter(|r| r.shot_time(n).is_some()) {
+            return range;
+        }
+        away.iter().find(|(body, _)| away_trip::body_of(n) == Some(*body)).map_or(&home, |(_, trip)| &**trip)
+    };
     let wanted: Vec<(String, f64, bool)> = (names.into_iter())
         .map(|n| {
             let at = stretch(&n).or_else(|| trip_of(&n).shot_time(&n)).expect("checked above");
