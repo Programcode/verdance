@@ -285,18 +285,20 @@ struct Hero {
     yaw: f32,
 }
 
-/// Metres towards the landmark and to the right of the landing spot, which canopy shape, scale.
+/// Metres towards the landmark and to the right of the landing spot, which canopy shape, scale,
+/// and how far it is turned, in radians. The scripted walk is planned round their places and sizes.
 /// Two dark trunks close by hold the summit between them, and the rows behind step back
 /// towards the river so the eye has something to travel along.
-const HEROES: [(f64, f64, usize, f32); 8] = [
-    (25.0, -15.5, 1, 1.12),
-    (40.0, 20.5, 4, 1.08),
-    (47.0, -27.0, 4, 1.0),
-    (57.0, 40.5, 0, 1.1),
-    (21.0, 47.0, 2, 1.05),
-    (-6.0, -31.0, 0, 1.08),
-    (-30.0, 16.0, 4, 1.1),
-    (76.0, 52.0, 2, 1.0),
+const HEROES: [(f64, f64, usize, f32, f32); 8] = [
+    (25.0, -15.5, 1, 1.12, 0.0),
+    (40.0, 20.5, 4, 1.08, 2.4),
+    // Placed and turned so that its leaves clear both the moon and the tip of the summit.
+    (47.0, -28.0, 4, 1.02, 3.625),
+    (57.0, 40.5, 0, 1.1, 7.2),
+    (21.0, 47.0, 2, 1.05, 9.6),
+    (-6.0, -31.0, 0, 1.08, 12.0),
+    (-30.0, 16.0, 4, 1.1, 14.4),
+    (76.0, 52.0, 2, 1.0, 16.8),
 ];
 /// Places with a view of the landmark to keep open: metres towards it and to the right of the
 /// landing spot, and half the width of the gap.
@@ -394,12 +396,12 @@ impl Placement {
         let to_landmark = (to - landing * to.dot(landing)).normalize_or_zero();
         let right = to_landmark.cross(landing);
         let shapes = by_kind.iter().find(|(k, _)| *k == Kind::Canopy).map_or(&[][..], |(_, l)| l);
-        let heroes = (HEROES.iter().enumerate())
+        let heroes = (HEROES.iter())
             .filter(|_| !shapes.is_empty())
-            .map(|(i, &(ahead, aside, shape, scale))| {
+            .map(|&(ahead, aside, shape, scale, yaw)| {
                 let dir = (landing + (to_landmark * ahead + right * aside) / PLANET_RADIUS).normalize();
                 let (face, u, v) = cube_uv(dir, LAYERS[CANOPY].lattice);
-                Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw: i as f32 * 2.4 }
+                Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw }
             })
             .collect();
         let props = (PROPS.iter())
