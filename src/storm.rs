@@ -385,7 +385,7 @@ mod tests {
     /// The storm must not reach anything the landing trip shows.
     #[test]
     fn stays_beyond_the_landmarks_horizon() {
-        let planet = crate::planet::Planet::new(1);
+        let planet = crate::flight::test_planet();
         let away = middle().angle_between(planet.site().landmark);
         assert!(away - REACH / PLANET_RADIUS > 0.5, "{away}");
     }

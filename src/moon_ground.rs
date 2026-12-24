@@ -781,7 +781,7 @@ mod tests {
     #[test]
     fn the_young_crater_is_deep_and_its_crest_can_be_walked() {
         // The very place the trip lands.
-        let m = crate::trip::Sun::bodies(std::sync::Arc::new(crate::planet::Planet::new(1))).moon;
+        let m = &crate::flight::test_bodies().moon;
         let spot = m.landing();
         let onward = (-m.center()).normalize().reject_from(spot).normalize();
         let right = onward.cross(spot);
