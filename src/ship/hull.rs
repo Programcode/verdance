@@ -1,0 +1,178 @@
+//! What is solid on the ship: boxes to bump into and decks to stand on. All places are on the ship's own axes.
+//!
+//! To the player the ship is one more body. Down is the ship's own floor, so its "centre" lies one planet radius under
+//! the deck. That far off, up is the same everywhere aboard and a flat deck is flat to a millimetre.
+
+use glam::{DVec3, dvec3};
+
+use super::Berth;
+use crate::body::Ground;
+use crate::planet::{PLANET_RADIUS, Surface};
+
+/// Within this distance the ship is what counts as near, metres.
+const REACH: f64 = 15_000.0;
+/// Height of a missing deck. Far down, but not so far that sums lose the millimetres.
+const NOTHING: f64 = -5_000.0;
+/// A floor this much above the feet is still a step up and not a wall.
+const STEP: f64 = 0.5;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Solid {
+    pub low: DVec3,
+    pub high: DVec3,
+}
+
+/// A level floor, from `low` to `high` as x and z.
+#[derive(Clone, Copy, Debug)]
+pub struct Deck {
+    pub low: [f64; 2],
+    pub high: [f64; 2],
+    pub height: f64,
+}
+
+pub struct Hull {
+    pub berth: Berth,
+    solids: Vec<Solid>,
+    decks: Vec<Deck>,
+    /// A box round everything.
+    all: Solid,
+    /// In front of the open bay, looking in.
+    pub gate: DVec3,
+}
+
+impl Hull {
+    pub fn new(berth: Berth, solids: Vec<Solid>, decks: Vec<Deck>, gate: DVec3) -> Self {
+        let low = solids.iter().fold(DVec3::INFINITY, |a, s| a.min(s.low));
+        let high = solids.iter().fold(DVec3::NEG_INFINITY, |a, s| a.max(s.high));
+        Self { berth, solids, decks, all: Solid { low, high }, gate }
+    }
+
+    /// Metres from a position in planet space to the nearest wall.
+    pub fn distance(&self, position: DVec3) -> f64 {
+        let p = self.berth.inside(position);
+        let whole = self.all.distance(p);
+        if whole > 2_000.0 {
+            return whole;
+        }
+        self.solids.iter().map(|s| s.distance(p)).fold(f64::MAX, f64::min)
+    }
+
+    /// Straight up from the decks, in planet space.
+    pub fn roof(&self) -> DVec3 {
+        self.berth.rotation * DVec3::Y
+    }
+
+    /// Metres above height 0 of the deck under a position in planet space.
+    pub fn floor_under(&self, position: DVec3) -> f64 {
+        let p = self.berth.inside(position);
+        self.deck(p.x, p.z, p.y + STEP).map_or(NOTHING, |y| y + self.sag(p.x, p.z))
+    }
+
+    fn deck(&self, x: f64, z: f64, below: f64) -> Option<f64> {
+        let under = |d: &&Deck| d.height <= below && x >= d.low[0] && x <= d.high[0] && z >= d.low[1] && z <= d.high[1];
+        self.decks.iter().filter(under).map(|d| d.height).reduce(f64::max)
+    }
+
+    /// How far a flat deck rises above a ball that touches it at the origin.
+    fn sag(&self, x: f64, z: f64) -> f64 {
+        (x * x + z * z) / (2.0 * PLANET_RADIUS)
+    }
+
+    /// Move a ball out of whatever it is in. Two rounds are enough for a corner.
+    pub fn keep_out(&self, position: DVec3, radius: f64) -> DVec3 {
+        let start = self.berth.inside(position);
+        if self.all.distance(start) > radius {
+            return position;
+        }
+        let mut p = start;
+        for _ in 0..3 {
+            for s in &self.solids {
+                p = s.push(p, radius);
+            }
+        }
+        if p == start { position } else { self.berth.outside(p) }
+    }
+
+    /// The same for someone standing at `feet`: an upright post that ignores what they can step on.
+    pub fn keep_out_walker(&self, feet: DVec3, radius: f64) -> DVec3 {
+        let start = self.berth.inside(feet);
+        let mut p = start;
+        for _ in 0..3 {
+            for s in self.solids.iter().filter(|s| s.high.y > start.y + STEP && s.low.y < start.y + 1.85) {
+                let flat = Solid { low: s.low.with_y(-1.0), high: s.high.with_y(1.0) };
+                p = flat.push(p.with_y(0.0), radius);
+            }
+        }
+        let p = p.with_y(start.y);
+        if p == start { feet } else { self.berth.outside(p) }
+    }
+}
+
+impl Solid {
+    fn distance(&self, p: DVec3) -> f64 {
+        p.distance(p.clamp(self.low, self.high))
+    }
+
+    fn push(&self, p: DVec3, radius: f64) -> DVec3 {
+        let near = p.clamp(self.low, self.high);
+        let away = p - near;
+        let gap = away.length();
+        if gap >= radius {
+            return p;
+        }
+        if gap > 1e-9 {
+            return near + away * (radius / gap);
+        }
+        // Inside: out by the nearest side.
+        let ways = [
+            (p.x - self.low.x, DVec3::NEG_X), (self.high.x - p.x, DVec3::X), (p.y - self.low.y, DVec3::NEG_Y),
+            (self.high.y - p.y, DVec3::Y), (p.z - self.low.z, DVec3::NEG_Z), (self.high.z - p.z, DVec3::Z),
+        ];
+        let (depth, way) = ways.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        p + way * (depth + radius)
+    }
+
+    /// Whether it lies between two places.
+    pub fn between(&self, a: DVec3, b: DVec3) -> bool {
+        let d = b - a;
+        let inverse = dvec3(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
+        let (t0, t1) = ((self.low - a) * inverse, (self.high - a) * inverse);
+        let enter = t0.min(t1).max_element().max(0.0);
+        let leave = t0.max(t1).min_element().min(1.0);
+        enter < leave
+    }
+}
+
+impl Ground for Hull {
+    fn center(&self) -> DVec3 {
+        self.berth.position - self.roof() * PLANET_RADIUS
+    }
+    fn radius(&self) -> f64 {
+        PLANET_RADIUS
+    }
+    fn height(&self, dir: DVec3, _: f64) -> f64 {
+        let own = self.berth.rotation.inverse() * dir;
+        let (x, z) = (own.x / own.y * PLANET_RADIUS, own.z / own.y * PLANET_RADIUS);
+        self.deck(x, z, f64::MAX).map_or(NOTHING, |y| y + self.sag(x, z))
+    }
+    fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface {
+        Surface { height: self.height(dir, min_wavelength), water: f64::MIN, ..Default::default() }
+    }
+    fn has_air(&self) -> bool {
+        false
+    }
+    fn landing(&self) -> DVec3 {
+        self.roof()
+    }
+    fn lowest(&self) -> f64 {
+        -NOTHING
+    }
+    /// Only close by does the ship count at all.
+    fn away(&self, position: DVec3) -> f64 {
+        let far = self.distance(position);
+        if far < REACH { far } else { f64::MAX }
+    }
+    fn hull(&self) -> Option<&Hull> {
+        Some(self)
+    }
+}

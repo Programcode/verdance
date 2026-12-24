@@ -6,7 +6,8 @@ struct Meter {
     step: f32,
     snap: f32,
     bias: f32,
-    pad: f32,
+    // 1 to hold steady for sunlight, as far out in space.
+    sunlit: f32,
 }
 
 @group(1) @binding(0) var<uniform> meter: Meter;
@@ -48,7 +49,8 @@ fn cs() {
     var lit = 0.0;
     for (var i = first_lit; i < BINS; i++) { lit += bins[i]; }
     let empty = smoothstep(60000.0, 100000.0, frame.eye_height) * (1.0 - smoothstep(0.15, 0.35, lit / max(total, 1e-3)));
-    let ignored = max(empty, smoothstep(1.0e6, 4.0e6, frame.eye_height));
+    let space = max(smoothstep(1.0e6, 4.0e6, frame.eye_height), meter.sunlit);
+    let ignored = max(empty, space);
     if ignored > 0.0 {
         for (var i = 0; i < first_lit; i++) { bins[i] *= 1.0 - ignored; }
         total = mix(total, lit, ignored);
@@ -78,7 +80,7 @@ fn cs() {
     var goal = clamp(-1.6 - 0.84 * level + meter.bias, -5.0, mix(6.0, 7.2, night));
     // Sunlight is the same everywhere in space. Hold steady, so grey dust stays grey and
     // the planet stays the brightest thing in the picture.
-    goal = mix(goal, min(goal, -1.35), smoothstep(1.0e6, 4.0e6, frame.eye_height));
+    goal = mix(goal, min(goal, -1.35), space);
     var now = exposure[1];
     let rate = select(1.1, 2.2, goal < now);
     now = mix(now, goal, 1.0 - exp(-meter.step * rate));
@@ -90,7 +92,7 @@ fn cs() {
     // Takes some of the veil away, so every picture has true darks. Only some: when a shaded
     // crown fills the view, the darkest part is leaves and not haze.
     // Far from any air there is no veil, only faint light worth keeping.
-    let veil = min(exp2(dark) * 0.06, 0.04 / exposure[0]) * (1.0 - smoothstep(1.0e6, 4.0e6, frame.eye_height));
+    let veil = min(exp2(dark) * 0.06, 0.04 / exposure[0]) * (1.0 - space);
     exposure[2] = select(mix(exposure[2], veil, 1.0 - exp(-meter.step * 1.5)), veil, meter.snap > 0.5);
     exposure[3] = level;
 }
