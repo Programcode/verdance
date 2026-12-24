@@ -75,7 +75,7 @@ fn cs() {
     }
     let level = select(0.0, sum / weight, weight > 0.0);
     // Dim places stay a little dim and bright places a little bright.
-    var goal = clamp(-1.45 - 0.84 * level + meter.bias, -5.0, mix(6.0, 7.2, night));
+    var goal = clamp(-1.6 - 0.84 * level + meter.bias, -5.0, mix(6.0, 7.2, night));
     // Sunlight is the same everywhere in space. Hold steady, so grey dust stays grey and
     // the planet stays the brightest thing in the picture.
     goal = mix(goal, min(goal, -1.35), smoothstep(1.0e6, 4.0e6, frame.eye_height));
