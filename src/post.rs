@@ -27,6 +27,8 @@ pub struct Post {
     pub cut: bool,
     /// Brighter or darker, in stops.
     pub exposure_bias: f32,
+    /// 1 beside something that only the sun and the planet light: hold the exposure for sunlight.
+    pub sunlit: f32,
     resolve_uniform: wgpu::Buffer,
     meter_uniform: wgpu::Buffer,
     exposure: wgpu::Buffer,
@@ -188,6 +190,7 @@ impl Post {
             still: 0,
             cut: true,
             exposure_bias: 0.0,
+            sunlit: 0.0,
             resolve_uniform,
             meter_uniform,
             exposure,
@@ -244,7 +247,7 @@ impl Post {
         };
         gpu.queue.write_buffer(&self.resolve_uniform, 0, bytemuck::bytes_of(&resolve));
         let snap = (cut || self.still > 0) as u32 as f32;
-        let meter = [step, snap, self.exposure_bias, 0.0f32];
+        let meter = [step, snap, self.exposure_bias, self.sunlit];
         gpu.queue.write_buffer(&self.meter_uniform, 0, bytemuck::cast_slice(&meter));
         self.cut = false;
 

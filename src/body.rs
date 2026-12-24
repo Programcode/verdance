@@ -1,4 +1,4 @@
-//! The bodies you can fly to. There are two: the planet and its moon.
+//! The bodies you can fly to: the planet, its moon and the ship.
 //!
 //! Positions are planet space in metres, with the planet's centre at the origin. Anything that asks how high it is or which
 //! way is up asks the nearest body.
@@ -10,6 +10,7 @@ use glam::DVec3;
 use crate::moon::Moon;
 use crate::moon_ground::MoonGround;
 use crate::planet::{PLANET_RADIUS, Planet, Surface};
+use crate::ship::hull::Hull;
 
 /// Solid ground around a centre. Directions are unit vectors from that centre, along the axes of planet space.
 pub trait Ground: Send + Sync {
@@ -46,6 +47,14 @@ pub trait Ground: Send + Sync {
     /// Metres above height 0. Subtract `height` for the distance to the ground.
     fn altitude(&self, position: DVec3) -> f64 {
         position.distance(self.center()) - self.radius()
+    }
+    /// How near a position is, for telling which body matters there.
+    fn away(&self, position: DVec3) -> f64 {
+        self.altitude(position)
+    }
+    /// Something built rather than grown: walls all round, and a floor only where there is one.
+    fn hull(&self) -> Option<&Hull> {
+        None
     }
     /// The point on the ground in a direction.
     fn point(&self, dir: DVec3, min_wavelength: f64) -> DVec3 {
@@ -91,21 +100,25 @@ impl Ground for Planet {
 pub struct Bodies {
     pub planet: Arc<Planet>,
     pub moon: Arc<MoonGround>,
+    pub ship: Arc<Hull>,
 }
 
 impl Bodies {
     /// `sun` is the direction to the sun around the time of the visit.
     pub fn new(planet: Arc<Planet>, sun: DVec3) -> Self {
         let moon = Arc::new(MoonGround::new(Moon::new(&planet), sun));
-        Self { planet, moon }
+        let ship = Arc::new(crate::ship::hull(&planet));
+        Self { planet, moon, ship }
     }
 
-    pub fn list(&self) -> [Arc<dyn Ground>; 2] {
-        [self.planet.clone(), self.moon.clone()]
+    /// The ship comes last, because the ground that is drawn goes by the places of the others.
+    pub fn list(&self) -> [Arc<dyn Ground>; 3] {
+        [self.planet.clone(), self.moon.clone(), self.ship.clone()]
     }
 
     /// The body whose surface is closest.
     pub fn nearest(&self, position: DVec3) -> &dyn Ground {
-        if self.moon.altitude(position) < self.planet.altitude(position) { &*self.moon } else { &*self.planet }
+        let [a, b, c]: [&dyn Ground; 3] = [&*self.planet, &*self.moon, &*self.ship];
+        [b, c].into_iter().fold(a, |near, other| if other.away(position) < near.away(position) { other } else { near })
     }
 }

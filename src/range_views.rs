@@ -33,7 +33,7 @@ impl RangeViews {
         let at = |ahead: f64, aside: f64| (pass + (look * ahead + right * aside) / PLANET_RADIUS).normalize();
         let high = |ahead: f64, aside: f64, metres: f64| at(ahead, aside) * (PLANET_RADIUS + metres);
         // Where the saddle begins to fall away.
-        let brink = (0..60).map(|k| at(k as f64 * 5.0, 0.0)).find(|d| planet.height(*d, 8.0) < planet.height(pass, 8.0) - 9.0).unwrap_or(pass);
+        let brink = (0..60).map(|k| at(k as f64 * 5.0, 0.0)).find(|d| planet.height(*d, 8.0) < planet.height(pass, 8.0) - 2.5).unwrap_or(pass);
         // Coming from the horn's side.
         let from_home = tangent(planet.site().valley, pass) * 0.86 + tangent(planet.site().valley, pass).cross(pass) * 0.5;
         let back = |metres: f64, up: f64| walk_over(pass, from_home.normalize(), metres) * (PLANET_RADIUS + up);
@@ -60,7 +60,7 @@ impl RangeViews {
             let s = planet.surface(*d, 0.0);
             s.height > s.water + 0.3
         });
-        eyes.push((above(shore.unwrap_or(lake), 1.7), above(walk_over(lake, way, 1_200.0), 0.0)));
+        eyes.push((above(shore.unwrap_or(lake), 1.7), walk_over(lake, way, 900.0) * (PLANET_RADIUS + level(lake) + 130.0)));
         Self { planet, pass, sun, eyes }
     }
 }

@@ -128,13 +128,16 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
         var t = max(start, 4.0);
         var i = 0.0;
         var skipping = false;
+        // Clear air before this distance has been skipped once already.
+        var hit = 0.0;
         var deep = 0.0;
         var fresh = true;
-        t += jitter * min(t * (pow(max(to / t, 1.0), 1.0 / count) - 1.0), (to - t) / count);
+        t += jitter * min(max(t * (pow(max(to / t, 1.0), 1.0 / count) - 1.0), 14.0), (to - t) / count);
         loop {
             if i >= count || t >= to || left < 0.03 { break; }
             // Even steps from far away, growing steps when the eye is near or inside.
-            let remaining = count - i;
+            // The random start counts as part of a step, or all pixels would close in on the same distances.
+            let remaining = max(count - i - jitter, 0.05);
             let even = (to - t) / remaining;
             let growing = max(t * (pow(max(to / t, 1.0), 1.0 / remaining) - 1.0), 14.0);
             let dt = min(even, growing);
@@ -145,15 +148,17 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
             let w = weather_at(p);
             let cover = envelope(w, h);
             if cover <= 0.0 {
-                t += dt * 1.6;
-                skipping = true;
+                skipping = t >= hit;
+                t += dt * select(1.0, 1.6, skipping);
                 continue;
             }
             if skipping {
-                // Step back to where the cloud could have begun.
+                // Go back to the last clear place and on in whole steps from a random part of one. Then the
+                // cloud's edge is met evenly. Anything less even shows as level lines on it.
                 skipping = false;
                 fresh = true;
-                t -= dt * 0.8 * jitter;
+                hit = t;
+                t -= dt * (1.6 - jitter);
                 continue;
             }
             let blur = max(t * field.pick.w, 0.2);

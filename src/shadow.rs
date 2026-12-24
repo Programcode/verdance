@@ -117,6 +117,8 @@ pub struct Shadow {
     pub glows: Vec<Glow>,
     /// Middle and radius of every prop, set before `update`. A map is drawn again after one has moved.
     pub props: Vec<(DVec3, f64)>,
+    /// The eye is inside or beside something built, set before `update`.
+    pub indoors: bool,
     resolution: u32,
     taps: u32,
     turn: usize,
@@ -252,7 +254,7 @@ impl Shadow {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&point) },
             ], &clouds.entries()[..]].concat(),
         });
-        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), props: Vec::new(), resolution, taps, turn: 0, sun: DVec3::ZERO, up: DVec3::ZERO, redraw_all: false }
+        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), props: Vec::new(), indoors: false, resolution, taps, turn: 0, sun: DVec3::ZERO, up: DVec3::ZERO, redraw_all: false }
     }
 
     /// Place the maps for this frame. Returns the ones that need drawing: the finest
@@ -313,7 +315,7 @@ impl Shadow {
                     center: axes * local,
                     axes,
                     radius,
-                    ahead: (radius * 3.0).max(400.0),
+                    ahead: (radius * 3.0).max(if self.indoors { 1_600.0 } else { 400.0 }),
                     behind: radius * 1.6,
                 };
                 level.props = props_in(&self.props, &level.at, texel);
@@ -372,7 +374,7 @@ impl Shadow {
                     (2.0 * level.at.radius / self.resolution as f64) as f32,
                     (level.at.ahead + level.at.behind) as f32,
                     slot as f32,
-                    0.0,
+                    (self.indoors && step + 1 == count) as u32 as f32,
                 ),
             };
         }

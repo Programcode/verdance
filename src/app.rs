@@ -23,6 +23,7 @@ use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
 use crate::renderer::Renderer;
 use crate::moon_trip::MoonTrip;
+use crate::ship_trip::ShipTrip;
 use crate::trip::{Script, Sun, Trip};
 use crate::view::View;
 
@@ -54,6 +55,7 @@ struct World {
 pub enum Watch {
     Planet,
     Moon,
+    Ship,
 }
 
 impl World {
@@ -77,6 +79,7 @@ impl World {
             match w {
                 Watch::Planet => Box::new(Trip::through(planet, &renderer.forest.placement)),
                 Watch::Moon => Box::new(MoonTrip::new(bodies.clone())),
+                Watch::Ship => Box::new(ShipTrip::new(bodies.clone())),
             }
         });
         Self {

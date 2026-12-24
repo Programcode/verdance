@@ -252,7 +252,7 @@ impl MoonPilot {
 }
 
 /// Yaw and pitch that would turn the player's view to a direction, radians.
-fn face(p: &Player, to: DVec3) -> DVec2 {
+pub fn face(p: &Player, to: DVec3) -> DVec2 {
     let top = p.top();
     let (a, b) = (tangent(p.look(), top), tangent(to, top));
     let pitch = |v: DVec3| v.dot(top).clamp(-1.0, 1.0).asin();

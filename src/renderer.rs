@@ -18,6 +18,7 @@ use crate::post::Post;
 use crate::props::Props;
 use crate::quality::Quality;
 use crate::shadow::Shadow;
+use crate::ship::{Berth, Ship};
 use crate::sky::{Haze, Sky, Tables};
 use crate::terrain::Terrain;
 use crate::trip::Sun;
@@ -81,6 +82,7 @@ pub struct Renderer {
     pub targets: Targets,
     pub terrain: Terrain,
     pub lander: Lander,
+    pub ship: Ship,
     /// Objects of the program that uses this crate.
     pub props: Props,
     pub shadow: Shadow,
@@ -144,7 +146,7 @@ impl Renderer {
         let shadow = Shadow::new(gpu, &quality, &shade);
         let (g, t, s) = (&globals, &targets, &shadow);
         // Most of the wait is for the graphics driver to translate shaders, one thread each.
-        let (clouds, terrain, lander, props, forest, sky, life, light, post) = std::thread::scope(|threads| {
+        let (clouds, terrain, lander, ship, props, forest, sky, life, light, post) = std::thread::scope(|threads| {
             let clouds = threads.spawn(|| timed("clouds", || Clouds::new(gpu, g, t, shade, planet.site())));
             let terrain = threads.spawn(|| timed("terrain", || {
                 let (mut terrain, water) = both(|| Terrain::new(gpu, g, s, planet.clone()), || Water::begin(gpu, g, s));
@@ -153,6 +155,9 @@ impl Renderer {
                 (terrain, water)
             }));
             let lander = threads.spawn(|| timed("lander", || Lander::new(gpu, g, s)));
+            let sun = Sun::new(&planet).at(0.0);
+            let berth = Berth::new(&planet, sun);
+            let ship = threads.spawn(move || timed("ship", || Ship::new(gpu, g, s, berth, sun)));
             let props = threads.spawn(|| timed("props", || Props::new(gpu, g, s)));
             let forest = threads.spawn(|| timed("forest", || Forest::new(gpu, g, s, planet.clone())));
             let sky = threads.spawn(|| timed("sky", || Sky::new(gpu, g, t, s)));
@@ -162,11 +167,12 @@ impl Renderer {
             macro_rules! join {
                 ($($part:ident),*) => { ($($part.join().expect("a part of the scene could not be made")),*) };
             }
-            join!(clouds, terrain, lander, props, forest, sky, life, light, post)
+            join!(clouds, terrain, lander, ship, props, forest, sky, life, light, post)
         });
         let (terrain, water) = terrain;
         let mut new = Self {
             lander,
+            ship,
             props,
             bare: false,
             forest,
@@ -264,7 +270,8 @@ impl Renderer {
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
         let ground = self.terrain.update(gpu, view, self.targets.size);
         let plants = self.bare || self.forest.stream(gpu, view);
-        ground && plants
+        let ship = self.ship.load(gpu, view.eye);
+        ground && plants && ship
     }
 
     pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) -> wgpu::SubmissionIndex {
@@ -276,13 +283,18 @@ impl Renderer {
             self.forest.stream(gpu, view);
         }
         Probe::cpu(&mut probe, "stream plants");
+        self.ship.load(gpu, view.eye);
         self.update_globals(gpu, view);
-        let (ground, up) = self.terrain.clearance(view.eye);
+        let (ground, up) = self.ship.clearance(view.eye).unwrap_or_else(|| self.terrain.clearance(view.eye));
         self.shadow.glows = self.forest.glows(view.eye);
+        self.shadow.glows.extend(self.ship.glows(view.eye));
+        self.shadow.indoors = self.ship.indoors(view.eye);
         self.props.place(&mut self.shadow);
         let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0), up);
+        self.post.sunlit = self.ship.near(view.eye);
         self.light.update(gpu, &self.globals, &self.planet);
         self.lander.update(gpu, view);
+        self.ship.update(gpu, &self.globals);
         self.props.update(gpu, &self.globals, &cascades);
         self.life.update(gpu, &self.globals, &self.planet);
         Probe::cpu(&mut probe, "update");
@@ -303,6 +315,7 @@ impl Renderer {
             let mut pass = self.shadow.begin(g, &mut encoder, cascade, true);
             self.terrain.draw_shadow(&mut pass, cascade);
             self.lander.draw_shadow(&mut pass, cascade);
+            self.ship.draw_shadow(&mut pass, cascade);
             self.props.draw_shadow(&mut pass, cascade);
             if probe.is_some() {
                 drop(pass);
@@ -335,6 +348,7 @@ impl Renderer {
             }
             self.terrain.draw(g, &self.shadow, &mut pass);
             self.lander.draw(&self.shadow, g, &mut pass);
+            self.ship.draw(&self.shadow, g, &mut pass);
             self.props.draw(&self.shadow, g, &mut pass);
             self.life.draw(g, &self.shadow, &mut pass);
         }
@@ -365,6 +379,7 @@ impl Renderer {
         self.forest.touch(&mut pass);
         self.life.touch(&mut pass);
         self.lander.touch(&mut pass);
+        self.ship.touch(&mut pass);
         self.props.touch(&mut pass);
         self.terrain.touch(&mut pass);
         self.water.touch(&self.terrain, &mut pass);
