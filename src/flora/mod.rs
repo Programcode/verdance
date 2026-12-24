@@ -123,6 +123,8 @@ pub enum Kind {
     Giant,
     /// Origin on the water surface: floating pads (variants 0, 1) and reeds for the shallows (2, 3).
     Water,
+    /// A beard of moss for the trees that live in a cloud. Origin at the branch, hanging down along -y.
+    Beard,
     /// A rare crimson tree hung with lanterns. One of these can carry a whole picture.
     Beacon,
 }

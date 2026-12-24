@@ -27,6 +27,7 @@ pub mod props;
 pub mod quality;
 pub mod range_views;
 pub mod renderer;
+mod session;
 pub mod shadow;
 pub mod ship;
 pub mod ship_trip;

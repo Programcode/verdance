@@ -5,8 +5,8 @@ fn cell_noise(c: vec2f, period: f32) -> vec2f {
     return vec2f(hash12(q + 3.7), hash12(q.yx * 1.31 + 71.3));
 }
 
-// Plates afloat: how far to the nearest edge, 0 on it, and a number for each plate. Repeats every 4096 m.
-fn plates(p: vec2f, size: f32) -> vec2f {
+// Plates afloat: how far to the nearest edge, 0 on it, and a number for each plate. Repeats after `period` plates.
+fn plates(p: vec2f, size: f32, period: f32) -> vec2f {
     let q = p / size;
     let c = floor(q);
     let f = q - c;
@@ -15,7 +15,7 @@ fn plates(p: vec2f, size: f32) -> vec2f {
     var id = 0.0;
     for (var i = 0; i < 9; i++) {
         let o = vec2f(f32(i % 3) - 1.0, f32(i / 3) - 1.0);
-        let r = cell_noise(c + o, 4096.0 / size);
+        let r = cell_noise(c + o, period);
         let away = o + 0.15 + 0.7 * r - f;
         let d = dot(away, away);
         if d < first {
@@ -31,35 +31,43 @@ fn plates(p: vec2f, size: f32) -> vec2f {
 
 // Heat of open fire. Most of it is dark skin that cools in plates, drifts, tears and sinks. The fire shows in the seams,
 // widest where the skin breaks against rock: `inside` is metres to the shore. Sizes too small to see give way to
-// their average.
-fn fire_heat(p: vec2f, whole: vec2f, footprint: f32, inside: f32) -> f32 {
+// their average. `fine` is the footprint across the line of sight mixed in, for the rafts seen far off at a slant.
+fn fire_heat(p: vec2f, whole: vec2f, footprint: f32, fine: f32, inside: f32) -> f32 {
     let t = frame.time;
     let drift = p + vec2f(0.35, 0.22) * t;
     let broken = exp(-inside / 55.0) + 0.45 * exp(-inside / 420.0);
-    let sizes = array(512.0, 64.0, 8.0);
-    let widths = array(0.016, 0.022, 0.024);
-    let peaks = array(0.62, 0.50, 0.40);
+    // The largest are for looking down on, and gone before the smallest show.
+    let sizes = array(3300.0, 512.0, 64.0, 8.0);
+    let widths = array(0.010, 0.016, 0.022, 0.024);
+    let peaks = array(0.66, 0.62, 0.50, 0.40);
     // Stretches where the skin has just torn lie beside others that have been closed for a while.
     let torn = smoothstep(0.30, 0.62, country(whole + 300.0, footprint)) + broken;
     var heat = 0.0;
     var hidden = 0.0;
-    for (var i = 0; i < 3; i++) {
+    var raft = 1.0;
+    let above = smoothstep(3.0, 12.0, footprint);
+    for (var i = 0; i < 4; i++) {
         let size = sizes[i];
-        let show = 1.0 - smoothstep(size * 0.10, size * 0.45, footprint);
-        hidden += (1.0 - show) * 0.055;
+        let blur = select(footprint, fine, i == 0);
+        var show = 1.0 - smoothstep(size * 0.10, size * 0.45, blur);
+        if i == 0 { show *= above; } else { hidden += (1.0 - show) * 0.045; }
         if show <= 0.0 { continue; }
         // Bent edges, as skin tears.
         let k = 6.2831853 / size;
-        let bent = drift + size * vec2f(0.07 * sin(drift.y * k * 2.0 + t * 0.05), 0.07 * cos(drift.x * k * 2.0 - t * 0.04));
-        let plate = plates(bent, size);
-        let wide = widths[i] * (0.6 + 1.1 * min(torn, 1.6) + 0.4 * sin(plate.y * 31.0 + t * 0.1)) + 0.5 * footprint / size;
+        // The large ones are placed on the whole world, because they would show as a pattern where places repeat.
+        let spot = select(drift, whole + vec2f(0.35, 0.22) * t, i < 2);
+        let bent = spot + size * vec2f(0.07 * sin(spot.y * k * 2.0 + t * 0.05), 0.07 * cos(spot.x * k * 2.0 - t * 0.04));
+        let plate = plates(bent, size, select(4096.0 / size, 65536.0, i < 2));
+        let wide = widths[i] * (0.6 + 1.1 * min(torn, 1.6) + 0.4 * sin(plate.y * 31.0 + t * 0.1)) + 0.5 * blur / size;
         let seam = 1.0 - smoothstep(0.0, max(wide, 0.004), plate.x);
         // A little warmth soaks out beside each seam.
         let soak = exp(-plate.x * 17.0) * 0.36;
         heat = max(heat, show * peaks[i] * (0.55 + 0.45 * min(torn, 1.0)) * max(seam * min(widths[i] / max(wide, 1e-4) + 0.55, 1.0), soak));
         heat = max(heat, show * 0.11 * plate.y * plate.y);
+        // Seen from above some rafts have cooled black, and others have only just closed.
+        if i == 0 { raft = mix(1.0, 0.4 + 1.05 * plate.y, show); }
     }
-    return max(heat, hidden + 0.12 * country(whole, footprint)) + 0.07 * broken * (0.5 + country(whole + 900.0, footprint));
+    return max(heat, (hidden + 0.12 * country(whole, footprint)) * raft) + 0.07 * broken * (0.5 + country(whole + 900.0, footprint));
 }
 
 @fragment
@@ -79,11 +87,13 @@ fn fs(in: Out) -> @location(0) vec4f {
     let land = country(whole + 5000.0, footprint);
     let bank = pow(max(extra.w * 2.0 - 1.0, 0.0), 2.0) * 1000.0;
 
+    // Rifts cool where they pinch: their skin thickens, and less light reaches their banks.
+    let hot = extra.x;
     let melt = cover.z;
     var fire = vec3f(0.0);
     if melt > 0.002 {
         let inside = pow(max(1.0 - extra.w * 2.0, 0.0), 2.0) * 1000.0;
-        fire = heat_color(fire_heat(s.p.xy, whole, footprint, inside) + 0.42 * far) * (1.0 + 2.0 * far);
+        fire = heat_color(fire_heat(s.p.xy, whole, footprint, sqrt(length(s.dx.xy) * length(s.dy.xy)), inside) * mix(0.5, 1.0, hot) + 0.42 * far * hot) * (1.0 + 2.0 * far);
         // Once it is only a point it shines like one, brighter than any star.
         fire *= 1.0 + 24.0 * smoothstep(5.0, 45.0, length(frame.ember.xyz) / frame.ember.w);
         if melt > 0.995 {
@@ -128,10 +138,10 @@ fn fs(in: Out) -> @location(0) vec4f {
     g.n = normalize(mix(g.n, s.n, far));
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
     // Beside the fire the crust is still hot inside, and shows it in its cracks.
-    let warm = (exp(-bank / 11.0) + 0.95 * exp(-bank / 130.0)) * (1.0 - far);
+    let warm = (exp(-bank / 11.0) + 0.95 * exp(-bank / 130.0)) * (1.0 - far) * mix(0.6, 1.0, hot);
     let gap = max(smoothstep(0.42, 0.10, rock) * exp(-bank / 9.0), smoothstep(0.08, 0.42, hollow) * near);
     let inside = heat_color(min(warm, 1.0) * mix(0.74, 0.50, rock) * gap);
     let open = saturate(g.open * (1.0 - 0.4 * max(hollow, 0.0)));
-    let lit = ember_light(in.pos, v, lie.ground, n, albedo, open, g.sunny, bank, 0.8 * (1.0 - ashen) * (1.0 - far), inside);
+    let lit = ember_light(in.pos, v, lie.ground, n, albedo, open, g.sunny, bank / hot, 0.8 * (1.0 - ashen) * (1.0 - far), inside);
     return mix(lit, vec4f(fire, 0.0), melt);
 }

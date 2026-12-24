@@ -300,7 +300,11 @@ fn fs(in: Out) -> @location(0) vec4f {
     // A second, finer pattern breaks up the first.
     let step_wide = blotches(s, 4.0);
     let small = step_wide * 0.6 + patchy * 0.4;
-    let shore = max(1.0 - smoothstep(0.2, 1.6, -depth + uneven * 1.2), 1.0 - smoothstep(1.0, 9.0, edge + uneven * 9.0));
+    let corners = vec4f((vec4u(in.ids.x) >> vec4u(16u, 20u, 24u, 28u)) & vec4u(15u)) / 15.0;
+    let high_range = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y);
+    // Turf grows right up to a mountain brook, whose floods are small.
+    let brook = step(0.5, high_range) * step(cover.y, 0.06);
+    let shore = max(1.0 - smoothstep(0.2, 1.6, -depth / (1.0 - 0.8 * brook) + uneven * 1.2), 1.0 - smoothstep(1.0, 9.0, edge / (1.0 - 0.85 * brook) + uneven * 9.0));
     let bank = shore * smoothstep(0.30, 0.55, small + shore * 0.35);
     let seep = 1.0 - smoothstep(2.0, 16.0, edge + uneven * 12.0);
     let wet = saturate(max(max(1.0 - smoothstep(0.0, 0.7, -depth + uneven * 0.4), seep), (moisture - 0.45) * 2.4 * (1.15 - small) + hollow * 0.5));
@@ -310,26 +314,28 @@ fn fs(in: Out) -> @location(0) vec4f {
     let damp = smoothstep(0.35, 0.65, moisture);
     let shed = max(forest * 1.3, damp * 0.75);
     // Between living plants the earth is never swept clean: dead leaves and a film of green lie there.
-    let alive = (1.0 - cover.z) * (1.0 - shore) * smoothstep(0.15, 0.40, moisture) * (1.0 - smoothstep(60.0, 140.0, dist));
+    let alive = (1.0 - cover.z) * (1.0 - shore) * smoothstep(0.15, 0.40, moisture) * (1.0 - smoothstep(60.0, 140.0, dist) * step(high_range, 0.5));
+    // Open slopes in the high ranges are green or straw at any distance, where no forest covers them.
+    let turf = step(0.5, high_range) * (1.0 - forest) * (1.0 - cover.x) * smoothstep(0.10, 0.30, moisture);
     let litter = saturate(shed * 1.5 - 0.55 + 0.75 * alive + (small - 0.5) * 2.4 - shore);
     // Roots push through under the trees, in tangles with clear ground between.
     let tangle = saturate(max(forest, damp * 0.6) * smoothstep(0.40, 0.60, blotches(s, 32.0) * 0.6 + patchy * 0.4) * 1.3) * (1.0 - smoothstep(60.0, 140.0, dist));
     // Moss takes the high spots and leaves the rest bare. Ragged at the edge: a last pattern a hand
     // wide decides each tuft.
     let tuft = blotches(s, 1.0) - 0.5;
-    // No mud freezes smooth: up here snow and stones reach down to the water.
+    // Brooks and lakes up here have no silt: turf, snow and stones reach down to the water.
     var bar = Bank();
-    if cover.y < 0.12 { bar = river_bank(s, in.rise, edge, patchy - 0.5, step_wide - 0.5, tuft, dist, footprint); }
-    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive - shore * 0.8 - hollow) * 0.9;
+    if high_range < 0.5 { bar = river_bank(s, in.rise, edge, patchy - 0.5, step_wide - 0.5, tuft, dist, footprint); }
+    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive + 0.8 * turf - shore * 0.8 - hollow) * mix(0.9, 1.0, turf);
     let pebbles = bank * (1.0 - cover.z) * step(depth, 60.0) * (1.0 - bar.here);
-    let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17, 0.36, steep)) + uneven * 0.35 * step(0.02, cover.x + steep));
+    // In the high ranges the planet knows best where rock comes through.
+    let sod = 0.15 * step(0.5, high_range);
+    let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17 + sod, 0.36 + sod, steep)) + uneven * 0.35 * step(0.02, cover.x + steep));
     let ledge = bare * saturate(smoothstep(0.55, 0.9, s.n.z) * moisture * 1.5 + hollow * 0.4 + uneven + tuft * 0.5 - 0.35) * (1.0 - cover.y);
     // Distant forest is the tops of its trees.
     let painted = smoothstep(CANOPY_NEAR, CANOPY_FAR, dist);
     let crown = saturate((forest * 1.25 - 0.2) * 2.2 - 0.4) * painted;
     // Snow lies where it is cold enough, longer in gullies and on shaded sides, never on steep faces.
-    let corners = vec4f((vec4u(in.ids.x) >> vec4u(16u, 20u, 24u, 28u)) & vec4u(15u)) / 15.0;
-    let high_range = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y);
     // 1 on frozen ground in the high ranges, where nothing grows. All of these save work that would not show.
     let frozen = select(0.0, smoothstep(0.06, 0.14, cover.y), high_range > 0.5);
     if frozen > 0.99 && depth > 7.0 && tile_level(in.ids) > RIVER_LEVEL {
@@ -338,21 +344,25 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
     var peak = Peaks(vec2f(0.0), 0.0);
     var snow = 0.0;
+    let away = afar(in.pos, in.landmark, up, footprint);
+    let fold = vec2f(dot(away.lean, lie.eu), dot(away.lean, lie.ev));
     if cover.y > 0.004 {
         // Tiles seen from space are too coarse to hold any ridges.
         let carved = high_range * (1.0 - smoothstep(450.0, 1300.0, soft));
         if carved < 1.0 {
-            peak = peaks(whole, footprint);
-            peak.lean *= 1.0 - carved;
-            peak.crest *= 1.0 - carved;
+            // Beyond the landmark's country they run off the great ridges, and leave the land between those smooth.
+            peak = peaks(whole + fold * 9000.0 * away.ice, footprint);
+            let rough = (1.0 - carved) * mix(1.0, smoothstep(-0.30, 0.25, away.ridge), away.ice);
+            peak.lean *= rough;
+            peak.crest *= rough;
         }
         let high = smoothstep(1500.0, 3500.0, in.height_morph.x);
         peak.lean *= high;
         let sunny = dot(s.n.xy * carved - peak.lean, s.sun.xy);
-        let lies = cover.y + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
+        let lies = mix(cover.y, cold_country(cover.y, away, up), away.ice) + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
         // Seen from far off a face looks less steep than it is.
         let eased = 0.09 * carved * smoothstep(4.0, 60.0, footprint) - uneven * 0.10 * carved;
-        snow = smoothstep(0.22, 0.46, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
+        snow = smoothstep(0.22, 0.46 + 0.14 * away.ice, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
     }
 
     if frozen > 0.0 {
@@ -376,7 +386,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // From the ground up. Kept in vectors: an array indexed in a loop lives in slow memory.
     // The river swept its silt clean of what lies on a forest floor.
     let swept = 1.0 - bar.here * smoothstep(0.02, 0.15, cover.z);
-    let low_amounts = vec4f(1.0, vec3f(litter * swept, tangle * swept, green) * (1.0 - frozen));
+    let low_amounts = vec4f(1.0, vec3f(litter * swept, tangle * swept * (1.0 - turf), green) * (1.0 - frozen));
     let middle_amounts = vec4f(pebbles, cover.z, bare, bare * grown);
     // Close to a river the last three are what lies on its bank. From afar they are treetops and snow.
     let on_bank = bar.here > 0.0 && painted <= 0.0;
@@ -385,11 +395,13 @@ fn fs(in: Out) -> @location(0) vec4f {
     let fringe = 0.9 * bar.here * smoothstep(0.08, 0.35, cover.z) * (1.0 - smoothstep(0.65, 0.97, cover.z)) * smoothstep(-0.25, 0.10, tuft + small - 0.5);
     let high_amounts = select(vec4f(ledge * (1.0 - frozen), crown, crown * 0.5, snow), strongest(vec4f(max(ledge, fringe), lying)), on_bank);
     // From the top down, find the first layer that still shows.
+    // Up here a layer that hardly shows is not worth its price.
+    let faint = high_range >= 0.5;
     var first = 11;
     var seen = 1.0;
     for (; first > 0; first--) {
         seen *= 1.0 - pick_amount(first, low_amounts, middle_amounts, high_amounts);
-        if seen < select(select(0.01, 0.05, frozen > 0.5), 0.06, on_bank) {
+        if seen < select(select(0.01, 0.06, faint), 0.06, on_bank) {
             break;
         }
     }
@@ -399,7 +411,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     var g: Matter;
     for (var i = first; i < 12; i++) {
         let amount = pick_amount(i, low_amounts, middle_amounts, high_amounts);
-        if amount <= 0.004 && i > first {
+        if amount <= select(0.004, 0.05, faint) && i > first {
             continue;
         }
         var layer = Layer(SOIL, 2.0, amount, false, plain);
@@ -434,6 +446,10 @@ fn fs(in: Out) -> @location(0) vec4f {
             b.n = b.n.yxz;
         }
         b.color *= layer.tint;
+        if layer.material == ROCK {
+            // Granite, greyer than the horn.
+            b.color *= mix(vec3f(1.0), vec3f(0.84, 0.94, 1.06), step(0.5, high_range));
+        }
         if i <= 3 {
             // Dry country bleaches to straw and dust.
             b.color = mix(b.color, vec3f(0.25, 0.245, 0.07) * (0.55 + 0.9 * b.height), dry * 0.85) * (0.75 + 0.5 * broad);
@@ -474,7 +490,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
 
     let wall = bare * smoothstep(0.12, 0.45, steep) * (1.0 - snow);
-    if wall > 0.01 {
+    if wall > select(0.01, 0.05, faint) {
         // The cliff is laid down in beds. Hard ones stand out as ledges, soft ones are cut back.
         // They tilt and sag from one end of a wall to the other.
         let bed = s.p.z + (wide_noise(whole, 6100.0) - 0.5) * 420.0 + (wide_noise(whole, 1300.0) - 0.5) * 60.0 + (wide_noise(whole, 170.0) - 0.5) * 16.0 + (broad - 0.5) * 12.0;
@@ -602,6 +618,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     g.n = normalize(mix(g.n, vec3f(0.0, 0.0, 1.0), river));
     g.rough = mix(g.rough, 0.22, river);
 
+    if max(away.bold, away.ice) > 0.0 {
+        g = seen_from_afar(g, away, slope, fold, in.height_morph.x, moisture, snow, cover.z, crown, s.sun.z, dist);
+    }
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
     // Looking into the sun, a rare grain of snow at your feet catches it.
     var sparkle = 0.0;
@@ -621,7 +640,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // No leaves hang over frozen ground. Only the lander shades it, close by.
     var open_sky = 1.0;
     if frozen < 1.0 || dist < 25.0 { open_sky = sky_open(in.pos); }
-    var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * open_sky + glow_light(in.pos, n)) * open;
+    var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * open_sky + glow_light(in.pos, n) + night_from_afar(up, n)) * open;
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);
         around += sky_radiance(reflect(-v, up)) * shine * river;

@@ -6,11 +6,11 @@ use std::sync::LazyLock;
 use std::sync::mpsc::{Receiver, channel};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DMat3, DQuat, DVec3, Mat3, Vec3, dvec3};
+use glam::{DAffine3, DMat3, DQuat, DVec3, Mat3, Vec3, dvec3};
 
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
 use crate::planet::{PLANET_RADIUS, Planet};
-use crate::renderer::Globals;
+use crate::renderer::{Globals, Targets, color_pass};
 use crate::shadow::{self, Cascade, Glow, Shadow};
 use crate::terrain::side_planes;
 
@@ -18,8 +18,11 @@ pub mod build;
 pub mod design;
 pub mod hull;
 mod lamps;
+pub mod lift;
+mod moving;
 
 use build::{Build, Size};
+use moving::Mover;
 
 /// Metres above the sea.
 const HEIGHT: f64 = 620_000.0;
@@ -79,7 +82,7 @@ struct Vertex {
     normal: [i8; 4],
     /// Colour and roughness.
     paint: [u8; 4],
-    /// Metal, glow, skin, nothing.
+    /// Metal, glow, skin, and the way it moves with the way its light beats.
     finish: [u8; 4],
     /// Light from lamps and from the planet that reaches this spot. See `LIGHT`.
     light: [u16; 4],
@@ -91,6 +94,12 @@ struct Uniform {
     /// Rows of the rotation, with the eye-relative position in w.
     rows: [[f32; 4]; 3],
     panes: [[f32; 4]; 2],
+    /// The lamp that is giving up: where it is, and its light now.
+    failing: [f32; 4],
+    /// Rounds of the wave of lamps and of the beacons, 0 to 1. Then the strength of the failing lamp.
+    beats: [f32; 4],
+    /// Rows that put every moving part in its place.
+    movers: [[[f32; 4]; 3]; moving::COUNT],
 }
 
 type Packed = (Vec<Vertex>, Vec<u32>, Vec<Part>);
@@ -98,6 +107,7 @@ type Packed = (Vec<Vertex>, Vec<u32>, Vec<Part>);
 /// Triangles that are drawn or left out together.
 struct Part {
     size: Size,
+    mover: Mover,
     middle: Vec3,
     radius: f32,
     indices: std::ops::Range<u32>,
@@ -115,6 +125,12 @@ pub struct Ship {
     pipeline: wgpu::RenderPipeline,
     caster: wgpu::RenderPipeline,
     spark: wgpu::RenderPipeline,
+    frost: wgpu::RenderPipeline,
+    frost_layout: wgpu::BindGroupLayout,
+    /// How far the lift is on its way up, in seconds. See `lift`.
+    pub lift: f64,
+    /// Where the moving parts are in this frame.
+    places: [DAffine3; moving::COUNT],
     /// Metres from the eye to the ship's origin.
     away: f64,
 }
@@ -124,17 +140,21 @@ static BUILT: LazyLock<Build> = LazyLock::new(design::build);
 
 /// Beyond this nothing of the ship is drawn, not even its light.
 const FARTHEST: f64 = 3.0e6;
+/// The same for the frost at the engines. How many flakes of it there are at most.
+const FROST_RANGE: f64 = 9_000.0;
+const FROST: u32 = 5 * 22;
 
 impl Ship {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, berth: Berth, sun: DVec3) -> Self {
         // Nobody sees the ship in the first minute, so the start does not wait for it.
         let (send, making) = channel();
         let sun = (berth.rotation.inverse() * sun).as_vec3();
+        let planet = (berth.rotation.inverse() * -berth.position.normalize()).as_vec3();
         std::thread::spawn(move || {
             let build = &*BUILT;
             // Two threads of its own leave the rest to the ground and the plants of the first view.
             let threads = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("no threads for the ship's lamps");
-            let light = threads.install(|| lamps::bake(build, sun));
+            let light = threads.install(|| lamps::bake(build, sun, planet));
             send.send(pack(build, &light)).ok();
         });
         let device = &gpu.device;
@@ -185,6 +205,7 @@ impl Ship {
             })
         };
         let lit = gpu.shader_parts("ship", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("../shaders/ship.wgsl")]);
+        let cold = gpu.shader_parts("ship frost", &[include_str!("../shaders/ship_frost.wgsl")]);
         let flat = gpu.shader_parts("ship shadow", &[shadow::CASTER_WGSL, include_str!("../shaders/ship_shadow.wgsl")]);
         let nearest = wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
@@ -228,15 +249,44 @@ impl Ship {
             multiview_mask: None,
             cache: None,
         });
+        let frost_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ship frost"),
+            entries: &[texture_entry(0, wgpu::TextureSampleType::Depth)],
+        });
+        let frost_groups = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ship frost"),
+            bind_group_layouts: &[Some(&globals.layout), Some(&frost_layout), Some(&layout)],
+            ..Default::default()
+        });
+        let frost = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ship frost"),
+            layout: Some(&frost_groups),
+            vertex: wgpu::VertexState { module: &cold, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &cold,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(OVER_BACKGROUND), write_mask: wgpu::ColorWrites::COLOR })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             spark,
+            frost,
+            frost_layout,
+            lift: 0.0,
+            places: moving::places(0.0, 0.0),
             berth,
             parts: Vec::new(),
             seen: Vec::new(),
             making: Some(making),
             made: None,
             pipeline: pipeline("ship", &shadow.layout, &lit, &all, nearest, Some(target)),
-            caster: pipeline("ship shadow", &shadow.caster_layout, &flat, &all[..1], shadow::caster_depth(), None),
+            caster: pipeline("ship shadow", &shadow.caster_layout, &flat, &[all[0], all[3]], shadow::caster_depth(), None),
             uniform,
             bind_group,
             away: f64::MAX,
@@ -259,10 +309,12 @@ impl Ship {
     /// Lamps that light the lander and props near them, for the shadows' list of small lights.
     pub fn glows(&self, eye: DVec3) -> impl Iterator<Item = Glow> + '_ {
         let near = self.berth.position.distance(eye) < 400.0;
-        BUILT.lamps.iter().filter(move |l| near && l.shines_on_all).map(|l| Glow {
-            pos: self.berth.outside(l.pos.as_dvec3()),
-            color: l.color,
-            reach: 40.0,
+        // The lift takes its lamp along. Those on the platform are far from all others.
+        BUILT.lamps.iter().filter(|l| l.shines_on_all).filter_map(move |l| {
+            let own = l.pos.as_dvec3();
+            let cabin = (own - lift::HOME.as_dvec3()).abs().cmplt(dvec3(1.5, 3.0, 1.5)).all();
+            let pos = self.berth.outside(if cabin { own + lift::offset(self.lift) } else { own });
+            (near || pos.distance(eye) < 60.0).then_some(Glow { pos, color: l.color, reach: 40.0 })
         })
     }
 
@@ -293,10 +345,23 @@ impl Ship {
         let turn = Mat3::from_quat(self.berth.rotation.as_quat());
         let o = offset.as_vec3();
         let rows = [0, 1, 2].map(|i| [turn.x_axis[i], turn.y_axis[i], turn.z_axis[i], o[i]]);
-        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&Uniform { rows, panes: design::PANES }));
+        let time = globals.view.time;
+        self.places = moving::places(time, self.lift);
+        let strength = moving::failing(time);
+        let uniform = Uniform {
+            rows,
+            panes: design::PANES,
+            failing: design::FAILING.extend(design::FAILING_LIGHT * strength).to_array(),
+            beats: [moving::beat(time, 9.0), moving::beat(time, 3.4), strength, 0.0],
+            movers: self.places.map(|m| {
+                let (m, o) = (m.matrix3.as_mat3(), m.translation.as_vec3());
+                [0, 1, 2].map(|i| [m.x_axis[i], m.y_axis[i], m.z_axis[i], o[i]])
+            }),
+        };
+        gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         let planes = side_planes(&globals.frame.view_proj);
         let shown = self.parts.iter().filter(|p| {
-            let near = offset + self.berth.rotation * p.middle.as_dvec3();
+            let near = offset + self.berth.rotation * self.places[p.mover as usize].transform_point3(p.middle.as_dvec3());
             near.length() - p.radius as f64 <= range(p.size)
                 && planes.iter().all(|s| s.dot(near.as_vec3().extend(1.0)) > -p.radius)
         });
@@ -329,7 +394,7 @@ impl Ship {
         let mut ranges = Vec::new();
         for p in &self.parts {
             let wide = [f64::MAX, 8.0, 0.4, 0.4][p.size as usize];
-            if cascade.texel < wide && cascade.touches(self.berth.outside(p.middle.as_dvec3()), p.radius as f64) {
+            if cascade.texel < wide && cascade.touches(self.berth.outside(self.places[p.mover as usize].transform_point3(p.middle.as_dvec3())), p.radius as f64) {
                 add(&mut ranges, p);
             }
         }
@@ -337,6 +402,24 @@ impl Ship {
             pass.set_pipeline(&self.caster);
             self.triangles(pass, &ranges);
         }
+    }
+
+    /// Frost that blows off near the engines now and then, over the finished picture.
+    pub fn draw_frost(&self, gpu: &Gpu, globals: &Globals, targets: &Targets, encoder: &mut wgpu::CommandEncoder) {
+        if self.away > FROST_RANGE {
+            return;
+        }
+        let depth = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ship frost"),
+            layout: &self.frost_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&targets.depth) }],
+        });
+        let mut pass = color_pass(encoder, "ship frost", &targets.hdr, wgpu::LoadOp::Load);
+        pass.set_pipeline(&self.frost);
+        pass.set_bind_group(0, &globals.bind_group, &[]);
+        pass.set_bind_group(1, &depth, &[]);
+        pass.set_bind_group(2, &self.bind_group, &[]);
+        pass.draw(0..6, 0..FROST);
     }
 
     /// Use everything without drawing it. See `Renderer::keep_at_hand`.
@@ -388,11 +471,11 @@ fn range(size: Size) -> f64 {
 /// Sort triangles into parts of the same size that lie together.
 fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
     let cell = |size| if size == Size::Inside { 24.0 } else { 160.0 };
-    let mut keyed: Vec<(Size, [i32; 3], [u32; 3])> = (build.triangles.iter())
+    let mut keyed: Vec<((Size, Mover), [i32; 3], [u32; 3])> = (build.triangles.iter())
         .map(|(t, size)| {
             let middle = t.iter().map(|i| build.corners[*i as usize].pos).sum::<Vec3>() / 3.0;
             let at = (middle / cell(*size)).floor();
-            (*size, [at.z as i32, at.y as i32, at.x as i32], *t)
+            ((*size, build.corners[t[0] as usize].mover), [at.z as i32, at.y as i32, at.x as i32], *t)
         })
         .collect();
     keyed.sort_by_key(|(size, at, _)| (*size, *at));
@@ -406,7 +489,8 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
         let high = points().fold(Vec3::NEG_INFINITY, Vec3::max);
         let middle = (low + high) * 0.5;
         let radius = points().map(|p| p.distance(middle)).fold(0.0, f32::max);
-        parts.push(Part { size: group[0].0, middle, radius, indices: start..indices.len() as u32 });
+        let (size, mover) = group[0].0;
+        parts.push(Part { size, mover, middle, radius, indices: start..indices.len() as u32 });
     }
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let vertices = (build.corners.iter().zip(light))
@@ -416,7 +500,7 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
                 pos: c.pos.to_array(),
                 normal: [n.x as i8, n.y as i8, n.z as i8, 0],
                 paint: [c.paint.color[0].sqrt(), c.paint.color[1].sqrt(), c.paint.color[2].sqrt(), c.paint.rough].map(byte),
-                finish: [byte(c.paint.metal), (c.paint.glow * 8.0).min(255.0) as u8, c.paint.skin as u8, 0],
+                finish: [byte(c.paint.metal), (c.paint.glow * 8.0).min(255.0) as u8, c.paint.skin as u8, c.mover as u8 | (c.paint.beat as u8) << 4],
                 light: light.map(|v| ((v / lamps::BRIGHTEST).clamp(0.0, 1.0).sqrt() * 65_535.0) as u16),
             }
         })
@@ -424,11 +508,18 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
     (vertices, indices, parts)
 }
 
+/// Where the tender is after `time` seconds, on the ship's own axes.
+#[cfg(test)]
+pub fn tender_place(time: f64) -> DVec3 {
+    moving::places(time, 0.0)[Mover::Tender as usize].transform_point3(moving::DOCK)
+}
+
 /// The ship as something to bump into and stand on, in its place over the coast.
 pub fn hull(planet: &Planet) -> hull::Hull {
     let berth = Berth::new(planet, crate::trip::Sun::new(planet).at(0.0));
     let solids = BUILT.solids.iter().copied().chain([design::glass()]).collect();
-    hull::Hull::new(berth, solids, design::rail(), BUILT.decks.clone(), DVec3::from(design::GATE))
+    let rails = BUILT.rails.iter().copied().chain([design::rail()]).collect();
+    hull::Hull::new(berth, solids, [rails, BUILT.nets.clone()], BUILT.decks.clone(), DVec3::from(design::GATE))
 }
 
 /// Somewhere to look at the ship from, for pictures: `place` and `target` are on the ship's own axes.

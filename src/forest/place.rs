@@ -87,7 +87,7 @@ pub fn kind_range(kind: Kind) -> f64 {
     let layer = match kind {
         Kind::Canopy => CANOPY,
         Kind::Midstorey | Kind::TreeFern => MID,
-        Kind::Vine => HANGING,
+        Kind::Vine | Kind::Beard => HANGING,
         Kind::Moss | Kind::Carpet | Kind::Fungus | Kind::Water => HERB,
         Kind::Giant => return 520.0,
         Kind::Beacon => return 900.0,
@@ -135,6 +135,8 @@ struct Giant {
     up: Vec3,
     /// 1 at the edge of a river, 0 away from it.
     shore: f32,
+    /// How heavily moss hangs on it, 0 to 1.
+    mossy: f32,
 }
 
 const FACES: [(DVec3, DVec3, DVec3); 6] = [
@@ -470,6 +472,48 @@ const GRASS_RULES: &[Rule] = &[
     Rule { kind: Kind::Moss, chance: 0.25, share: 0.5, patch: 5.0, light: (0.0, 0.7), scale: (0.4, 0.9), lean: 1.0 },
 ];
 
+/// The same layers where the climb into the high ranges has begun. How each kind takes to a height is in `suits`.
+const HIGH_MID: &[Rule] = &[
+    Rule { kind: Kind::TreeFern, chance: 0.6, share: 0.6, patch: 60.0, light: (0.0, 1.0), scale: (0.5, 1.15), lean: 0.2 },
+    Rule { kind: Kind::Midstorey, chance: 1.0, share: 1.0, patch: 90.0, light: (0.0, 1.0), scale: (0.55, 1.1), lean: 0.3 },
+];
+const HIGH_SHRUB: &[Rule] = &[
+    Rule { kind: Kind::Boulder, chance: 0.05, share: 0.6, patch: 60.0, light: (0.0, 1.0), scale: (0.4, 2.4), lean: 0.8 },
+    Rule { kind: Kind::Shrub, chance: 0.6, share: 0.6, patch: 30.0, light: (0.0, 1.0), scale: (0.45, 1.0), lean: 0.3 },
+    Rule { kind: Kind::Broadleaf, chance: 0.5, share: 0.5, patch: 17.0, light: (0.0, 1.0), scale: (0.6, 1.4), lean: 0.3 },
+    Rule { kind: Kind::Fern, chance: 0.8, share: 0.8, patch: 14.0, light: (0.0, 1.0), scale: (0.8, 1.7), lean: 0.4 },
+];
+const HIGH_HERB: &[Rule] = &[
+    Rule { kind: Kind::Moss, chance: 0.75, share: 0.75, patch: 13.0, light: (0.0, 1.0), scale: (0.6, 2.2), lean: 1.0 },
+    Rule { kind: Kind::Grass, chance: 0.42, share: 0.75, patch: 16.0, light: (0.1, 1.0), scale: (0.9, 1.7), lean: 0.3 },
+    Rule { kind: Kind::Fern, chance: 0.6, share: 0.7, patch: 9.0, light: (0.0, 1.0), scale: (0.4, 1.0), lean: 0.5 },
+];
+const HIGH_GRASS: &[Rule] = &[
+    Rule { kind: Kind::Carpet, chance: 0.9, share: 0.9, patch: 7.0, light: (0.0, 1.0), scale: (0.6, 1.9), lean: 1.0 },
+    Rule { kind: Kind::Grass, chance: 0.9, share: 0.85, patch: 11.0, light: (0.1, 1.0), scale: (0.45, 1.25), lean: 0.5 },
+    Rule { kind: Kind::Moss, chance: 0.5, share: 0.6, patch: 5.0, light: (0.0, 1.0), scale: (0.4, 1.2), lean: 1.0 },
+];
+/// Grey-green moss that lives on fog.
+const BEARD: Vec3 = Vec3::new(1.10, 1.26, 1.16);
+/// Cells whose middle has climbed this far go by those.
+const HIGH: f32 = 0.10;
+
+/// How well a kind of plant does at a height in the high ranges.
+fn suits(kind: Kind, climb: f32) -> f32 {
+    let band = |a: f32, b: f32, c: f32, d: f32| smooth(a, b, climb) * smooth(d, c, climb);
+    match kind {
+        Kind::Broadleaf => 1.0 - smooth(0.18, 0.40, climb),
+        Kind::TreeFern => 1.0 - smooth(0.38, 0.50, climb),
+        Kind::Fern => (1.0 - 0.9 * smooth(0.46, 0.64, climb)) * smooth(0.90, 0.78, climb),
+        Kind::Shrub => (0.35 + 0.65 * band(0.36, 0.50, 0.60, 0.78)) * smooth(0.90, 0.78, climb),
+        Kind::Grass => band(0.44, 0.60, 0.80, 0.93),
+        Kind::Moss => 0.25 + 0.75 * band(0.10, 0.25, 0.94, 1.0).max(smooth(0.74, 0.84, climb) * smooth(1.0, 0.95, climb)),
+        Kind::Carpet => 1.0 - smooth(0.82, 0.96, climb),
+        Kind::Boulder => 0.4 + 1.6 * smooth(0.60, 0.90, climb),
+        _ => 1.0,
+    }
+}
+
 impl Placement {
     pub fn new(planet: &Planet, plants: Vec<Plant>) -> Self {
         let mut by_kind: Vec<(Kind, Vec<usize>)> = Vec::new();
@@ -607,6 +651,7 @@ impl Placement {
                 slope,
                 up: (h.dir.as_vec3() + h.lean).normalize(),
                 shore: h.shore,
+                mossy: 0.0,
             });
         }
         // Stay off the square's edges, so two giants never share a trunk.
@@ -679,6 +724,19 @@ impl Placement {
             tip = 0.34 * own.unit() * shore;
             lean += downhill(dir, normal) * tip;
         }
+        let (mut shape, mut p) = (shape, p);
+        let mut mossy = 0.0;
+        if s.climb > 0.0 {
+            // Higher up trees grow shorter, then low, broken and bent by the wind. Clouds hang them with moss.
+            scale *= (1.0 - 0.45 * smooth(0.05, 0.40, s.climb)) * (1.0 - 0.62 * smooth(0.40, 0.56, s.climb));
+            let bent = smooth(0.30, 0.55, s.climb);
+            if own.unit() < bent {
+                shape = shapes[[5, 6, 1, 5][(own.unit() * 3.99) as usize] % shapes.len()];
+                p = &self.plants[shape];
+            }
+            lean += Vec3::new(own.range(-1.0, 1.0), own.range(-1.0, 1.0), own.range(-1.0, 1.0)) * 0.28 * bent;
+            mossy = smooth(0.06, 0.24, s.climb) * smooth(0.35, 0.75, s.moisture);
+        }
         // Sink the base by what the slope drops across the trunk.
         let sink = (p.trunk_radius * scale * (slope + 1.5 * tip)).min(2.5) as f64 + 0.15;
         Some(Giant {
@@ -691,6 +749,7 @@ impl Placement {
             slope,
             up: (dir.as_vec3() + lean).normalize(),
             shore,
+            mossy,
         })
     }
 
@@ -703,7 +762,7 @@ impl Placement {
     /// Growth that spills down a bank to the water and hangs over it.
     fn verge(&self, planet: &Planet, layer: usize, dir: DVec3, s: &Surface, origin: DVec3, rng: &mut Rng) -> Option<Instance> {
         let deep = s.water - s.height;
-        if deep > 0.3 || s.cold > 0.0 || self.shore(dir, s.bank, if layer == MID { 14.0 } else { 9.0 }) == 0.0 {
+        if deep > 0.3 || s.cold > 0.0 || s.climb > 0.4 || self.shore(dir, s.bank, if layer == MID { 14.0 } else { 9.0 }) == 0.0 {
             return None;
         }
         let thick = smooth(0.25, 0.5, patches(dir, 13.0, 72));
@@ -817,7 +876,12 @@ impl Placement {
             }
             _ => {
                 let giants = self.giants_over(planet, id.face, l.lattice, lo, hi, 22.0);
+                let climb = planet.surface(mid, 0.0).climb;
                 let rules = match layer {
+                    MID if climb > HIGH => HIGH_MID,
+                    SHRUB if climb > HIGH => HIGH_SHRUB,
+                    HERB if climb > HIGH => HIGH_HERB,
+                    GRASS if climb > HIGH => HIGH_GRASS,
                     MID => MID_RULES,
                     SHRUB => SHRUB_RULES,
                     HERB => HERB_RULES,
@@ -831,7 +895,11 @@ impl Placement {
                         for y in by..by + block {
                             for x in bx..bx + block {
                                 let at = (lo.0 + x, lo.1 + y);
-                                plants.extend(self.sprout(planet, layer, rules, id.face, at, &giants, origin, wet));
+                                let grown = self.sprout(planet, layer, rules, climb > 0.5, id.face, at, &giants, origin, wet);
+                                if layer == MID && climb > 0.05 && climb < 0.62 {
+                                    self.beards(grown.as_ref(), climb, &mut plants);
+                                }
+                                plants.extend(grown);
                             }
                         }
                     }
@@ -915,11 +983,15 @@ impl Placement {
             let deep = rng.unit();
             tint = Vec3::new(1.95, 1.15 - 0.75 * deep, 0.45 - 0.2 * deep);
         }
+        if g.mossy > 0.0 {
+            // Grey-green and dim, as things are that live in a cloud.
+            tint = tint.min(Vec3::splat(1.6)).lerp(Vec3::new(0.80, 0.92, 0.84) * light.max(0.6), 0.65 * g.mossy);
+        }
         instance((g.base - origin).as_vec3(), g.up, g.yaw, g.scale, g.shape, open, tint, 1.0, &mut rng)
     }
 
     fn hang(&self, g: &Giant, origin: DVec3, out: &mut Vec<Instance>) {
-        let shapes = self.shapes(Kind::Vine);
+        let shapes = self.shapes(if g.mossy > 0.05 { Kind::Beard } else { Kind::Vine });
         let p = &self.plants[g.shape];
         if shapes.is_empty() || p.attach.is_empty() || g.slope > 1.2 {
             return;
@@ -928,7 +1000,7 @@ impl Placement {
         // Some giants are heavy with vines, most carry a few.
         let laden = rng.unit();
         let edge = g.shore > 0.5;
-        let count = if edge { p.attach.len() * 2 } else { (p.attach.len() as f32 * (0.12 + 0.75 * laden * laden)) as usize };
+        let count = if g.mossy > 0.05 { (p.attach.len() as f32 * (1.0 + 2.6 * g.mossy)) as usize } else if edge { p.attach.len() * 2 } else { (p.attach.len() as f32 * (0.12 + 0.75 * laden * laden)) as usize };
         let up = g.dir.as_vec3();
         let turn = plant_rotation(g.up, g.yaw);
         let (east, north) = up.any_orthonormal_pair();
@@ -937,7 +1009,11 @@ impl Placement {
             let mut shape = shapes[(rng.bits() % shapes.len() as u64) as usize];
             let mut at = turn * at;
             let mut longest = rng.range(0.5, 1.3);
-            if edge {
+            if g.mossy > 0.05 {
+                // Beards of moss from every branch.
+                longest = rng.range(0.8, 2.6);
+                at += (east * rng.range(-1.0, 1.0) + north * rng.range(-1.0, 1.0)) * 1.5;
+            } else if edge {
                 // Curtains over the water, heavy with leaves, that can be made out from the other bank.
                 shape = shapes[(1 + 2 * (rng.bits() & 1) as usize) % shapes.len()];
                 longest = rng.range(1.1, 2.6);
@@ -952,8 +1028,33 @@ impl Placement {
             }
             let yaw = rng.range(0.0, std::f32::consts::TAU);
             // Bare stems are thinner than a pixel long before leafy ones are.
-            let reach = if edge || shape == shapes[1 % shapes.len()] || shape == shapes[3 % shapes.len()] { 1.0 } else { 0.55 };
-            out.push(instance((pos - origin).as_vec3(), up, yaw, scale, shape, 0.55, Vec3::splat(rng.range(0.8, 1.2)), reach, &mut rng));
+            let reach = if edge || g.mossy > 0.05 || shape == shapes[1 % shapes.len()] || shape == shapes[3 % shapes.len()] { 1.0 } else { 0.55 };
+            let tint = Vec3::ONE.lerp(BEARD, (g.mossy * 4.0).min(1.0)) * rng.range(0.8, 1.2);
+            out.push(instance((pos - origin).as_vec3(), up, yaw, scale, shape, 0.55, tint, reach, &mut rng));
+        }
+    }
+
+    /// Moss that hangs from the smaller trees where clouds drift through them.
+    fn beards(&self, tree: Option<&Instance>, climb: f32, out: &mut Vec<Instance>) {
+        let Some(tree) = tree else { return };
+        let p = &self.plants[(tree.shape_sky_random & 0xfff) as usize];
+        let shapes = self.shapes(Kind::Beard);
+        if p.kind != Kind::Midstorey || shapes.is_empty() {
+            return;
+        }
+        let mut rng = Rng(mix64(tree.yaw_scale as u64 | (tree.shape_sky_random as u64) << 32));
+        let scale = (tree.yaw_scale >> 16) as f32 / 4096.0;
+        let up = unpack_up(tree.up);
+        let (east, north) = up.any_orthonormal_pair();
+        let count = (15.0 * smooth(0.05, 0.22, climb) * smooth(0.60, 0.42, climb) * rng.range(0.4, 1.3)) as usize;
+        for _ in 0..count {
+            let (a, r) = (rng.range(0.0, std::f32::consts::TAU), p.crown_radius * scale * rng.range(0.15, 0.7));
+            let high = p.height * scale * rng.range(0.44, 0.72);
+            let at = Vec3::from(tree.pos) + up * high + (east * a.cos() + north * a.sin()) * r;
+            let shape = shapes[(rng.bits() % shapes.len() as u64) as usize];
+            let long = rng.range(0.6, 1.9).min(0.7 * high / self.plants[shape].height);
+            let tint = BEARD * rng.range(0.85, 1.12);
+            out.push(instance(at, up, a, long, shape, 0.6, tint, 0.55, &mut rng));
         }
     }
 
@@ -973,6 +1074,10 @@ impl Placement {
         }
         let depth = s.water - s.height;
         let reeds = depth < 0.5;
+        // A mountain brook is too quick for pads, and has room for reeds only here and there.
+        if s.climb > 0.4 && (depth > 0.25 || thick < 0.62) {
+            return None;
+        }
         // Pads keep to the shallows by the bank, where the current is slow.
         if !(0.02..1.6).contains(&depth) || s.cold > 0.0 || rng.unit() > if reeds { 0.85 } else { 0.42 } {
             return None;
@@ -999,13 +1104,13 @@ impl Placement {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sprout(&self, planet: &Planet, layer: usize, rules: &[Rule], face: u8, at: (u32, u32), giants: &[Giant], origin: DVec3, wet: bool) -> Option<Instance> {
+    fn sprout(&self, planet: &Planet, layer: usize, rules: &[Rule], tufted: bool, face: u8, at: (u32, u32), giants: &[Giant], origin: DVec3, wet: bool) -> Option<Instance> {
         let level = LAYERS[layer].lattice;
         let mut rng = Rng::at(100 + layer as u64, face, level, at.0, at.1);
         let mut spot = DVec2::new(at.0 as f64 + rng.unit() as f64, at.1 as f64 + rng.unit() as f64);
         let clump = (layer == GRASS).then(|| clump(face, level, spot));
         if let Some(c) = &clump {
-            spot += (c.mid - spot) * c.pull;
+            spot += (c.mid - spot) * if tufted { 0.55 + 0.4 * c.pull } else { c.pull };
         }
         let dir = cube_dir(face, level, spot.x, spot.y);
         let (clear, grown, view) = match layer {
@@ -1095,6 +1200,9 @@ impl Placement {
             } else {
                 1.0
             };
+            // By the ground alone: up here grass and cushions do not wait for the shade of trees.
+            let fits = if s.climb > HIGH && matches!(r.kind, Kind::Shrub | Kind::Fern | Kind::Broadleaf) { bare * (1.0 - s.rock * 0.8) * (0.4 + 0.6 * s.moisture) } else { fits };
+            let fits = if s.climb > 0.0 { fits * suits(r.kind, s.climb) } else { fits };
             let w = weights[i] * fits * thin;
             if left >= w {
                 left -= w;
@@ -1117,6 +1225,8 @@ impl Placement {
                 size = (0.6 * c.tall + 0.4 * rng.unit()) * edge * (1.0 - 0.7 * s.sand);
             }
             let scale = r.scale.0 + (r.scale.1 - r.scale.0) * size * wild.max(0.35);
+            // Everything woody crouches near the tree line.
+            let scale = if s.climb > 0.0 && matches!(r.kind, Kind::Midstorey | Kind::TreeFern | Kind::Shrub) { scale * (1.0 - 0.58 * smooth(0.28, 0.56, s.climb)) } else { scale };
             let foot = (p.trunk_radius * scale).max(0.05);
             if slope > p.max_slope || (!stone && trunk < foot + 0.1) || (r.kind == Kind::Log && trunk < 2.5) {
                 return None;
@@ -1133,6 +1243,9 @@ impl Placement {
                 let dry = if r.kind == Kind::Grass { dry } else { dry * 0.3 };
                 tint *= Vec3::ONE.lerp(Vec3::new(1.22, 0.96, 1.6), dry) * (1.05 - 0.5 * smooth(0.35, 1.0, c.dark));
             }
+            if s.climb > 0.0 {
+                tint = high_tint(r.kind, &s, dir, tint, &mut rng);
+            }
             let yaw = rng.range(0.0, std::f32::consts::TAU);
             let mut reach = (LAYERS[layer].range / kind_range(r.kind)) as f32;
             if r.kind == Kind::Giant {
@@ -1142,6 +1255,27 @@ impl Placement {
             return Some(instance((pos - origin).as_vec3(), up, yaw, scale, shape, sky, tint, reach, &mut rng));
         }
         None
+    }
+}
+
+/// The colours of the high belts: grey-green in the clouds, straw on the open slopes, pale cushions, a few of them in flower.
+fn high_tint(kind: Kind, s: &Surface, dir: DVec3, tint: Vec3, rng: &mut Rng) -> Vec3 {
+    let to = |goal: Vec3, how: f32| tint.lerp(goal * tint.y, how.clamp(0.0, 1.0));
+    match kind {
+        Kind::Grass => {
+            let gold = smooth(0.46, 0.62, s.climb) * smooth(0.62, 0.30, s.moisture + 0.4 * (patches(dir, 60.0, 33) - 0.5));
+            to(Vec3::new(1.80, 1.22, 0.70), 0.25 * smooth(0.46, 0.62, s.climb) + 0.75 * gold)
+        }
+        Kind::Moss | Kind::Carpet => {
+            let flower = smooth(0.62, 0.74, patches(dir, 23.0, 34)) * smooth(0.52, 0.66, s.climb);
+            if rng.unit() < 0.5 * flower {
+                let pale = rng.unit();
+                return Vec3::new(1.95, 0.9 + 0.8 * pale, if patches(dir, 90.0, 35) > 0.5 { 1.7 } else { 0.35 + 0.6 * pale });
+            }
+            to(Vec3::new(1.12, 1.10, 1.25), smooth(0.70, 0.90, s.climb))
+        }
+        Kind::Boulder => to(Vec3::new(1.35, 1.12, 0.85), smooth(0.60, 0.85, s.climb)),
+        _ => to(Vec3::new(0.92, 0.94, 0.80), 0.7 * smooth(0.10, 0.45, s.climb)),
     }
 }
 

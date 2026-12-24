@@ -49,6 +49,9 @@ pub struct Surface {
     pub salt: f32,
     /// Metres of sea here as waves feel it, smoother than `water - height`.
     pub shoal: f32,
+    /// How far up the belts of the high ranges this is: 0 in the forest at their foot and everywhere else, then through
+    /// mossy forest, low twisted trees, tussocks and cushions to 1 on bare rock.
+    pub climb: f32,
 }
 
 /// The authored place the trip leads to. All unit directions.
@@ -85,6 +88,7 @@ pub struct Planet {
     haven: high::Haven,
     /// The beach in the bay and the stack off it.
     beach: (DVec3, DVec3),
+    brook: high::Brook,
 }
 
 /// Local axes at a direction: east, north, up.
@@ -118,6 +122,9 @@ struct Ground {
     crag: f32,
     /// Metres inland of the sea's edge by the bay.
     inland: Option<f64>,
+    /// There, from -1 on an open crest to 1 in a gully or the foot of a valley, and from 0 on the dry side to 1 on the wet one.
+    shelter: f32,
+    wet: f32,
 }
 
 impl Planet {
@@ -173,7 +180,14 @@ impl Planet {
         let haven = high::haven(&tarns, &range, seed);
         let beach = cove::places(seed, |p| local.to_dir(p.x, p.y));
         let beach = (local.to_dir(beach.0.x, beach.0.y), local.to_dir(beach.1.x, beach.1.y));
-        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry, range, tarns, pass, haven, beach }
+        let brook = high::Brook::new(&range, seed);
+        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry, range, tarns, pass, haven, beach, brook }
+    }
+
+    /// A meadow by a brook where the trees end, high in the snowy range.
+    pub fn meadow(&self) -> DVec3 {
+        let at = peaks::RANGE_MIDDLE + self.brook.meadow;
+        self.local.to_dir(at.x, at.y)
     }
 
     /// The second place made for landing: the shore of a mountain lake, and the wall across the water as its landmark.
@@ -367,6 +381,7 @@ impl Planet {
         let mut lake = f64::MIN;
         // Level of the closest lake, and how far out from its middle this is.
         let mut beside = (0.0, f64::MAX);
+        let (mut shelter, mut wet) = (0.0, 0.0);
         if carved > 0.0 {
             // Gullies stay off the shores of the lakes, so that these keep their water.
             let mut calm = smoothstep(40.0, 170.0, far.distance(self.pass.at));
@@ -384,6 +399,12 @@ impl Planet {
                 }
             }
             let (h, lean) = high::gullies(far, DVec2::new(gx as f64, gy as f64), 1.0 - in_range, min_wavelength, self.seed);
+            // Clouds come in on the wind and rain out as they climb. Crests are blown dry, hollows keep warm and damp.
+            let mean = self.country.height.sample(x, y, 1).0 as f64;
+            let (_, a, b) = self.country.height.sample(x, y, 2);
+            let climbing = (DVec2::new(a as f64, b as f64) + 0.4 * DVec2::new(gx as f64, gy as f64)).dot(high::wind());
+            wet = smoothstep(-0.20, 0.24, climbing) as f32;
+            shelter = (((mean - height) / 150.0).clamp(-1.0, 1.0) * 0.6 + (-h * calm / 22.0).clamp(-1.0, 1.0) * 0.6).clamp(-1.0, 1.0) as f32;
             // Waves have cut the walls of the bay. A little of this gives them flutes.
             let own = calm * carved * bay.as_ref().map_or(1.0, |b| noise::lerp(1.0, 0.05, b.own));
             height += h * own;
@@ -408,6 +429,22 @@ impl Planet {
             // Whatever the bumps did, the shore stands higher than the water all the way round.
             let lip = beside.0 + 1.8 * smoothstep(1.0, 1.15, beside.1);
             height += (lip - height).max(0.0) * smoothstep(0.99, 1.04, beside.1) * smoothstep(1.7, 1.4, beside.1);
+        }
+        if carved > 0.0
+            && let Some((away, level, flat)) = self.brook.near(far)
+            && flat > 0.0
+        {
+            // A shallow bed, a step of turf, then a floor that rises gently to the slopes.
+            let turf = 0.32 * smoothstep(-0.2, 1.2, away) + 0.03 * away.max(0.0) + 0.35 * at(p, 19.0, self.seed + 172) * smoothstep(2.0, 12.0, away);
+            let bed = -0.55 * smoothstep(0.3, -1.6, away);
+            let seen = (8.0 / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
+            height = noise::lerp(height, level + if away > 0.0 { turf } else { bed * seen }, flat);
+            slope *= 1.0 - flat as f32;
+            // Cold air gathers on level ground, so no trees stand there.
+            shelter += (-1.2 - shelter) * flat as f32;
+            if flat > 0.9 {
+                (river, bank) = (level, away as f32);
+            }
         }
         let mut stone = 0.0;
         if settled > 0.0 && min_wavelength < 12.0 {
@@ -464,7 +501,7 @@ impl Planet {
             }
             rim = r as f32;
         }
-        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake, carved: carved as f32, beach, crag, inland: bay.as_ref().filter(|b| b.own > 0.99).map(|b| b.inland) }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake, carved: carved as f32, beach, shelter, wet, crag, inland: bay.as_ref().filter(|b| b.own > 0.99).map(|b| b.inland) }
     }
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
@@ -609,6 +646,39 @@ impl Planet {
         ((short * pale) as f32, (short * near) as f32)
     }
 
+    /// What grows on the way up the high ranges, one belt fraying into the next.
+    fn belts(&self, p: DVec3, g: &Ground, warmth: f32, min_wavelength: f64, own: f32, s: &mut Surface) {
+        // Fingers of each belt reach up the gullies and down the crests. The sun dries one side and leaves the other to the clouds.
+        let seen = |w: f64| (w / min_wavelength.max(1.0) - 1.0).clamp(0.0, 1.0);
+        let fray = |w: f64, k: u32| if seen(w) > 0.0 { (at(p, w, self.seed + k) * seen(w)) as f32 } else { 0.0 };
+        let ragged = 1.5 * fray(640.0, 165) + 1.0 * fray(170.0, 166) + 0.6 * fray(45.0, 167);
+        let mild = warmth + 3.4 * g.shelter.max(0.0) + 2.0 * g.shelter.min(0.0) + 2.6 * (g.wet - 0.5) + ragged;
+        let climb = ((13.0 - mild) / 18.0).clamp(0.0, 1.0);
+        let tall = smooth(0.46, 0.34, climb);
+        let low = smooth(0.62, 0.54, climb) - tall;
+        let grass = smooth(0.86, 0.74, climb) - tall - low;
+        let cushions = 1.0 - tall - low - grass;
+        // Roots hold where soil gathers: not on the steepest faces, and longest in the gullies.
+        let hold = smooth(1.45, 0.98, g.slope - 0.22 * g.shelter + 0.10 * fray(90.0, 168));
+        let dry_side = 1.0 - g.wet;
+        let bare = 1.0 - s.snow;
+        let open = (s.water <= s.height) as u32 as f32 * smooth(1.0, 6.0, g.bank);
+        // On the sunny side the forest thins out into grass.
+        let glade = smooth(-0.1, 0.5, fray(330.0, 169) + 0.5 * fray(110.0, 170) + 0.9 * dry_side - 0.62);
+        let woods = (tall * (1.0 - 0.75 * glade) + 0.85 * low * (1.0 - 0.9 * glade)) * hold * open * bare * (1.0 - s.sand);
+        let damp = tall * (0.62 + 0.30 * g.wet) + low * (0.44 + 0.28 * g.wet) + grass * (0.40 + 0.20 * g.wet) + cushions * (0.42 + 0.16 * g.wet);
+        let damp = damp - 0.20 * glade * (tall + low) + 0.12 * g.shelter + 0.10 * fray(120.0, 171);
+        let stony = (1.0 - hold).max(cushions * (0.22 + 0.75 * smooth(0.88, 1.0, climb))).max(0.8 * g.stone).max(0.2 * grass * smooth(0.0, -0.8, g.shelter));
+        s.climb = climb * own;
+        s.forest += (woods.clamp(0.0, 1.0) - s.forest) * own;
+        s.rock += (stony.clamp(0.0, 1.0) - s.rock) * own;
+        if s.water <= s.height {
+            s.moisture += ((damp + 0.25 * smooth(30.0, 3.0, g.bank)).clamp(0.0, 1.0) - s.moisture) * own;
+        }
+        // Turf grows to the water's edge.
+        s.sand *= 1.0 - own * smooth(-0.8, 0.2, g.bank);
+    }
+
     /// Height plus what the ground is made of.
     pub fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface {
         let g = self.ground(dir, min_wavelength);
@@ -668,7 +738,12 @@ impl Planet {
         let hold = smooth(1.35, 0.75, g.slope) * (1.0 - 0.85 * rock);
         let dry = smooth(1.5, 7.0, g.bank) * smooth(0.6, 2.0, h as f32) * (depth == 0.0) as u32 as f32;
         let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (1.0 - spray) * (0.92 + 0.25 * patch).min(1.0);
-        Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river, salt: g.beach.max(spray), shoal }
+        let mut s = Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river, climb: 0.0, salt: g.beach.max(spray), shoal };
+        let own = g.carved * smooth(500.0, 1_100.0, h as f32);
+        if own > 0.0 {
+            self.belts(p, &g, warmth - 2.0 * patch, min_wavelength, own, &mut s);
+        }
+        s
     }
 }
 

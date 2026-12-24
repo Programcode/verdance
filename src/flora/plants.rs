@@ -242,6 +242,7 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
             giants::water_plant,
             4,
         ),
+        (Species { density: 0.0, ..base("moss beard", Kind::Beard) }, giants::beard, 3),
     ]
 }
 

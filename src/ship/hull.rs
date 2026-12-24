@@ -5,14 +5,14 @@
 
 use glam::{DVec3, dvec3};
 
-use super::Berth;
+use super::{Berth, moving};
 use crate::body::Ground;
 use crate::planet::{PLANET_RADIUS, Surface};
 
 /// Within this distance the ship is what counts as near, metres.
 const REACH: f64 = 15_000.0;
-/// Height of a missing deck. Far down, but not so far that sums lose the millimetres.
-const NOTHING: f64 = -5_000.0;
+/// Height of a missing deck. So far down that the ship no longer counts there, or the lander would set down on it.
+const NOTHING: f64 = -50_000.0;
 /// A floor this much above the feet is still a step up and not a wall.
 const STEP: f64 = 0.5;
 
@@ -33,8 +33,10 @@ pub struct Deck {
 pub struct Hull {
     pub berth: Berth,
     solids: Vec<Solid>,
-    /// Stops people but not the lander, which flies through: the open side of the bay.
-    rail: Solid,
+    /// Stop people but not the lander, which flies through the open side of the bay.
+    rails: Vec<Solid>,
+    /// Stop the lander but not people: no room to set down there.
+    nets: Vec<Solid>,
     decks: Vec<Deck>,
     /// A box round everything.
     all: Solid,
@@ -43,10 +45,10 @@ pub struct Hull {
 }
 
 impl Hull {
-    pub fn new(berth: Berth, solids: Vec<Solid>, rail: Solid, decks: Vec<Deck>, gate: DVec3) -> Self {
+    pub fn new(berth: Berth, solids: Vec<Solid>, [rails, nets]: [Vec<Solid>; 2], decks: Vec<Deck>, gate: DVec3) -> Self {
         let low = solids.iter().fold(DVec3::INFINITY, |a, s| a.min(s.low));
         let high = solids.iter().fold(DVec3::NEG_INFINITY, |a, s| a.max(s.high));
-        Self { berth, solids, rail, decks, all: Solid { low, high }, gate }
+        Self { berth, solids, rails, nets, decks, all: Solid { low, high }, gate }
     }
 
     /// Metres from a position in planet space to the nearest wall.
@@ -57,6 +59,16 @@ impl Hull {
             return whole;
         }
         self.solids.iter().map(|s| s.distance(p)).fold(f64::MAX, f64::min)
+    }
+
+    /// How far the lift has gone after `time` seconds, in planet space.
+    pub fn lift_offset(&self, time: f64) -> DVec3 {
+        self.berth.rotation * super::lift::offset(time)
+    }
+
+    /// Metres to the tender where it is after `time` seconds.
+    pub fn tender_gap(&self, position: DVec3, time: f64) -> f64 {
+        moving::tender_gap(self.berth.inside(position), time)
     }
 
     /// Straight up from the decks, in planet space.
@@ -103,14 +115,16 @@ impl Hull {
     }
 
     /// Move a ball out of whatever it is in. Two rounds are enough for a corner.
-    pub fn keep_out(&self, position: DVec3, radius: f64) -> DVec3 {
+    /// `time` tells where the tender is.
+    pub fn keep_out(&self, position: DVec3, radius: f64, time: f64) -> DVec3 {
         let start = self.berth.inside(position);
-        if self.all.distance(start) > radius {
-            return position;
+        // It swings out further than anything that is fixed.
+        let mut p = moving::keep_off_tender(start, radius, time);
+        if self.all.distance(p) > radius {
+            return if p == start { position } else { self.berth.outside(p) };
         }
-        let mut p = start;
         for _ in 0..3 {
-            for s in &self.solids {
+            for s in self.solids.iter().chain(&self.nets) {
                 p = s.push(p, radius);
             }
         }
@@ -122,7 +136,7 @@ impl Hull {
         let start = self.berth.inside(feet);
         let mut p = start;
         for _ in 0..3 {
-            for s in self.solids.iter().chain([&self.rail]).filter(|s| s.high.y > start.y + STEP && s.low.y < start.y + 1.85) {
+            for s in self.solids.iter().chain(&self.rails).filter(|s| s.high.y > start.y + STEP && s.low.y < start.y + 1.85) {
                 let flat = Solid { low: s.low.with_y(-1.0), high: s.high.with_y(1.0) };
                 p = flat.push(p.with_y(0.0), radius);
             }
@@ -140,11 +154,11 @@ impl Solid {
         t0.min(t1).max_element().max(0.0) < t0.max(t1).min_element().min(1.0)
     }
 
-    fn distance(&self, p: DVec3) -> f64 {
+    pub(super) fn distance(&self, p: DVec3) -> f64 {
         p.distance(p.clamp(self.low, self.high))
     }
 
-    fn push(&self, p: DVec3, radius: f64) -> DVec3 {
+    pub(super) fn push(&self, p: DVec3, radius: f64) -> DVec3 {
         let near = p.clamp(self.low, self.high);
         let away = p - near;
         let gap = away.length();

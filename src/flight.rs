@@ -6,9 +6,10 @@
 use crate::body::{Bodies, Ground as Body};
 use crate::forest::Trunk;
 use crate::input::Controls;
+use crate::ship::lift;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
-use glam::{DQuat, DVec2, DVec3, dvec2};
+use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
 
 /// Where a trip starts, metres above the sea.
 pub const ORBIT_HEIGHT: f64 = 400_000.0;
@@ -16,8 +17,8 @@ pub const ORBIT_HEIGHT: f64 = 400_000.0;
 const COCKPIT: f64 = 2.6;
 /// Skid spread from the middle of the lander.
 const SKIDS: f64 = 1.9;
-/// Steepest ground the lander rests on, as rise over run.
-const LANDABLE: f64 = 0.42;
+/// Steepest ground the lander rests on, as rise over run. It leans with it.
+const LANDABLE: f64 = 0.6;
 /// Steepest ground anyone walks up, as rise over run.
 const STEEP: f64 = 1.5;
 /// The same where everyone is light.
@@ -206,6 +207,20 @@ impl<'a> Ground<'a> {
     }
 }
 
+/// Someone wants down where the lander can't stand, so it carries them to where it can.
+#[derive(Clone, Copy, Debug)]
+struct Ferry {
+    why: Hint,
+    to: DVec3,
+    /// A course ended here, so nobody needs to hold the button.
+    alone: bool,
+    /// The nearest it has been, metres, and seconds since it last got nearer.
+    left: f64,
+    stuck: f64,
+    /// How many spots turned out to be out of reach.
+    tried: usize,
+}
+
 /// Eye placement for one frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Eye {
@@ -235,10 +250,11 @@ pub enum Hint {
     LiftOff,
     TooSteep,
     Water,
+    TakeLift,
 }
 
 impl Hint {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -340,8 +356,19 @@ pub struct Player {
     /// Whether this landing has already been walked.
     walked: bool,
     blocked: Option<Hint>,
+    /// On the way from ground that can't be stood on to the nearest that can.
+    ferry: Option<Ferry>,
+    /// When looking for such ground last found none.
+    in_vain: f64,
     /// How quickly the view levels out after changing to another body.
     roll: f64,
+    /// How far the ship's lift is on its way up, in seconds, and which way it goes. While it moves, the walker stays in
+    /// the cabin as it stands at the hall, and only the eye goes along.
+    lift: f64,
+    lift_way: f64,
+    /// How far the cabin has carried the eye, in planet space.
+    carried: DVec3,
+    in_lift: bool,
     /// How strongly a walker in the air is pulled down. 1 is normal, less glides, 0 floats.
     pub pull: f64,
 }
@@ -383,7 +410,13 @@ impl Player {
             clock: 0.0,
             walked: false,
             blocked: None,
+            ferry: None,
+            in_vain: f64::MIN,
             roll: 2.0,
+            lift: 0.0,
+            lift_way: 0.0,
+            carried: DVec3::ZERO,
+            in_lift: false,
             pull: 1.0,
         }
     }
@@ -408,6 +441,19 @@ impl Player {
         p.lander.position = position;
         p.look = look;
         p
+    }
+
+    /// Let the clock run on without the player, for tests.
+    #[cfg(test)]
+    pub fn pass_time(&mut self, seconds: f64) {
+        self.clock += seconds;
+    }
+
+    /// Put the lander somewhere in planet space, for tests.
+    #[cfg(test)]
+    pub fn place_lander(&mut self, position: DVec3) {
+        self.lander.position = position - self.center;
+        self.lander.velocity = DVec3::ZERO;
     }
 
     /// Put the player on foot at a place, for tests and shortcuts.
@@ -568,9 +614,22 @@ impl Player {
             Mode::Walk(mut walker) => {
                 let before = walker.feet.normalize();
                 walker.step(ground, c, self.look, jump, self.pull, dt);
+                let called = pressed && self.lift_waits(&walker, &bodies.ship);
+                if called {
+                    self.spent = true;
+                    if self.lift > 0.0 {
+                        walker.shift(-bodies.ship.lift_offset(self.lift));
+                    }
+                    self.lift_way = if self.lift > 0.0 { -1.0 } else { 1.0 };
+                }
+                if self.lift_way != 0.0 {
+                    self.ride(&mut walker, &bodies.ship, dt);
+                }
+                self.carried = if self.riding() { bodies.ship.lift_offset(self.lift) } else { DVec3::ZERO };
+                self.in_lift = self.lift_waits(&walker, &bodies.ship);
                 self.look = carry(self.look, before, walker.feet.normalize());
                 self.turn(c.look, walker.feet.normalize());
-                self.mode = if pressed && self.near_door(&walker) {
+                self.mode = if pressed && !called && self.lift_way == 0.0 && self.near_door(&walker) {
                     self.spent = true;
                     Mode::Climb { walker, out: false, time: 0.0 }
                 } else {
@@ -590,12 +649,19 @@ impl Player {
         let above = (self.lander.position.length() - ground.floor(self.lander.position, detail)).max(0.0);
         // The ship slows everyone who comes near it.
         let hull = ground.body.hull();
-        let beside = bodies.ship.distance(self.center + self.lander.position + up * HULL_MIDDLE) - HULL_RADIUS;
+        let middle = self.center + self.lander.position + up * HULL_MIDDLE;
+        let mut beside = bodies.ship.distance(middle);
+        if hull.is_some() {
+            beside = beside.min(bodies.ship.tender_gap(middle, self.clock));
+        }
+        let beside = beside - HULL_RADIUS;
         let beside = beside.max(0.0) * 0.65;
         let clear = above.min(beside * (1.0 + beside / 20_000.0));
         if c.cancel {
             self.course = None;
         }
+        let steers = c.travel != DVec2::ZERO || c.climb > 0.1 || c.cancel || self.course.is_some();
+        self.ferry = self.ferry.filter(|f| !steers && (f.alone || c.climb < -0.1));
 
         let look_before = self.look;
         self.steady(ground, up, dt);
@@ -616,13 +682,26 @@ impl Player {
             }
         };
 
+        if let Some(mut f) = self.ferry {
+            let left = ground.arc(up, f.to);
+            f.stuck += dt;
+            if left < f.left - 0.5 {
+                (f.left, f.stuck) = (left, 0.0);
+            }
+            self.blocked = Some(f.why);
+            self.ferry = if f.stuck > 2.5 { self.find_ferry(ground, up, f.why, f.alone, f.tried + 1) } else { Some(f) };
+            // Low over the ground, and down at the end.
+            let height = if left > 5.0 { 2.0 + left * 0.01 } else { 0.0 };
+            wanted = tangent(f.to, up) * (left * 0.35).clamp(1.2, 35.0 + left * 0.015) + up * ((height - above) * 1.5).clamp(-40.0, 6.0);
+        }
+
         // Sinking slows with height, so the last metres are always gentle.
         let sink = -wanted.dot(up);
         let gentle = 0.36 * above + 0.45;
         if sink > gentle {
             wanted += up * (sink - gentle);
         }
-        if above < 30.0 && c.climb < 0.1 && self.course.is_none() {
+        if above < 30.0 && c.climb < 0.1 && self.course.is_none() && self.ferry.is_none() {
             let side = wanted - up * wanted.dot(up);
             wanted -= side * (1.0 - smooth(above / 30.0)) * 0.5;
         }
@@ -638,7 +717,7 @@ impl Player {
         let mut moved = self.lander.position + v * dt;
         if let Some(hull) = hull {
             let middle = self.center + moved + up * HULL_MIDDLE;
-            let push = hull.keep_out(middle, HULL_RADIUS) - middle;
+            let push = hull.keep_out(middle, HULL_RADIUS, self.clock) - middle;
             // Off the wall, and no further into it.
             moved += push;
             v -= push.normalize_or_zero() * v.dot(push.normalize_or_zero()).min(0.0);
@@ -650,6 +729,9 @@ impl Player {
             self.lander.velocity = v;
             if push.length() > 0.01 && above < 100.0 && c.climb < -0.1 {
                 self.blocked = Some(Hint::TooSteep);
+                if self.ferry.is_none() {
+                    self.ferry = self.find_ferry(ground, up, Hint::TooSteep, false, 0);
+                }
             }
         }
         let mut new_up = moved.normalize();
@@ -715,26 +797,52 @@ impl Player {
         let slope = (1.0 - normal.dot(up).powi(2)).max(0.0).sqrt() / normal.dot(up);
         self.blocked = if ground.depth(up) > 0.3 {
             Some(Hint::Water)
-        } else if slope > if self.course.is_some() { LANDABLE * 1.5 } else { LANDABLE } {
-            // A course picked the flattest spot around, so there it is less fussy.
+        } else if slope > LANDABLE {
             Some(Hint::TooSteep)
         } else {
             None
         };
-        if self.blocked.is_some() {
+        if let Some(why) = self.blocked {
             // Nothing more to come of a course that ends here.
-            self.course = None;
+            let alone = self.course.take().is_some();
+            if self.ferry.is_none() && (alone || c.climb < -0.1) {
+                self.ferry = self.find_ferry(ground, up, why, alone, 0);
+            }
+            return;
         }
-        if self.blocked.is_some() || c.climb > 0.1 {
+        if c.climb > 0.1 {
             return;
         }
         let impact = self.lander.velocity.dot(up).min(0.0);
         self.lander.velocity = DVec3::ZERO;
         self.lander.sag = dvec2(0.0, impact);
         self.course = None;
+        self.ferry = None;
         self.glance = DVec2::ZERO;
         self.walked = false;
         self.mode = Mode::Parked;
+    }
+
+    /// The nearest dry ground that is flat enough and clear of rock, within thirty kilometres, leaving out the first few.
+    fn find_ferry(&mut self, ground: &Ground, up: DVec3, why: Hint, alone: bool, tried: usize) -> Option<Ferry> {
+        if self.clock - self.in_vain < 3.0 {
+            return None;
+        }
+        let (a, b) = (up.any_orthonormal_vector(), up.cross(up.any_orthonormal_vector()));
+        let good = |dir: &DVec3| {
+            let level = |reach| ground_normal(ground, *dir, reach).dot(*dir) > 0.93;
+            let stands = *dir * (ground.radius() + ground.height(*dir));
+            ground.depth(*dir) < 0.3 && level(SKIDS) && level(4.0) && ground.keep_off(stands).distance(stands) < 0.01
+        };
+        let spots = (0..312).map(|i| {
+            let turn = i as f64 * 2.399_963;
+            ground.over(up, a * turn.cos() + b * turn.sin(), 3.0 * 1.03f64.powi(i))
+        });
+        let to = spots.filter(good).nth(tried * 3);
+        if to.is_none() {
+            self.in_vain = self.clock;
+        }
+        to.map(|to| Ferry { why, to, alone, left: f64::MAX, stuck: 0.0, tried })
     }
 
     /// Legs compress, the hull leans to the ground, then everything is still.
@@ -1053,6 +1161,39 @@ impl Player {
             .unwrap_or_else(|| step(2.6, 1.6))
     }
 
+    /// Whether the walker stands in the ship's lift while it waits.
+    fn lift_waits(&self, walker: &Walker, ship: &crate::ship::hull::Hull) -> bool {
+        let feet = ship.berth.inside(self.center + walker.feet);
+        self.body == SHIP && self.lift_way == 0.0 && !walker.thrown && lift::holds(feet, self.lift > 0.0)
+    }
+
+    /// Move the lift on, with the walker in it.
+    fn ride(&mut self, walker: &mut Walker, ship: &crate::ship::hull::Hull, dt: f64) {
+        self.lift = (self.lift + self.lift_way * dt).clamp(0.0, lift::seconds());
+        let home = lift::HOME.as_dvec3();
+        let own = ship.berth.inside(self.center + walker.feet) - home;
+        let since = if self.lift_way > 0.0 { self.lift } else { lift::seconds() - self.lift };
+        let kept = lift::keep_in(dvec2(own.x, own.z), BODY, since);
+        walker.feet += ship.berth.rotation * dvec3(kept.x - own.x, 0.0, kept.y - own.z);
+        let there = if self.lift_way > 0.0 { lift::seconds() } else { 0.0 };
+        if self.lift == there {
+            self.lift_way = 0.0;
+            if there > 0.0 {
+                walker.shift(ship.lift_offset(there));
+            }
+        }
+    }
+
+    /// How far the ship's lift is on its way up, in seconds.
+    pub fn lift(&self) -> f64 {
+        self.lift
+    }
+
+    /// Whether it is on its way, with the player.
+    pub fn riding(&self) -> bool {
+        self.lift_way != 0.0
+    }
+
     fn near_door(&self, walker: &Walker) -> bool {
         self.lander.position.distance(walker.feet) < 5.5
     }
@@ -1064,7 +1205,10 @@ impl Player {
     pub fn eye(&self) -> Eye {
         let (position, roll) = match &self.mode {
             Mode::Fly | Mode::Parked => (self.cockpit(), self.bank),
-            Mode::Walk(w) => w.eye(self.look, self.clock),
+            Mode::Walk(w) => {
+                let (eye, roll) = w.eye(self.look, self.clock);
+                (eye + self.carried, roll)
+            }
             Mode::Climb { walker, out, time } => {
                 let t = time / CLIMB_SECONDS;
                 let t = smoother(if *out { t } else { 1.0 - t });
@@ -1132,6 +1276,10 @@ impl Player {
         matches!(self.mode, Mode::Walk(_))
     }
 
+    pub fn aloft(&self) -> bool {
+        matches!(self.mode, Mode::Fly)
+    }
+
     pub fn parked(&self) -> bool {
         matches!(self.mode, Mode::Parked)
     }
@@ -1175,6 +1323,7 @@ impl Player {
             Hint::GetIn => matches!(self.mode, Mode::Climb { out: false, .. }),
             Hint::LiftOff => matches!(self.mode, Mode::Fly),
             Hint::TooSteep | Hint::Water => false,
+            Hint::TakeLift => self.riding(),
         }
     }
 
@@ -1186,6 +1335,7 @@ impl Player {
             }),
             Mode::Parked => Some(if self.walked { Hint::LiftOff } else { Hint::StepOut }),
             Mode::Walk(w) if self.near_door(w) => Some(Hint::GetIn),
+            Mode::Walk(_) if self.in_lift && !self.riding() => Some(Hint::TakeLift),
             _ => None,
         }
     }
@@ -1214,6 +1364,16 @@ impl Walker {
         }
     }
 
+    /// Put everything about where they stand somewhere else.
+    fn shift(&mut self, by: DVec3) {
+        let before = self.feet.length();
+        self.feet += by;
+        let rise = self.feet.length() - before;
+        for r in [&mut self.ride, &mut self.from, &mut self.to] {
+            *r += rise;
+        }
+    }
+
     fn step(&mut self, ground: &Ground, c: &Controls, look: DVec3, jump: bool, pull: f64, dt: f64) {
         let up = self.feet.normalize();
         let ahead = tangent(look, up);
@@ -1225,8 +1385,14 @@ impl Walker {
         // Whoever got into deep water may walk out.
         self.sunk = ground.depth(up) > WADE;
         let going = self.velocity.length();
+        // Aboard, a deck ends at a wall. Behind that is no depth to be careful of, or to take a step down into.
+        let here = ground.height(up);
+        let ahead_of = |dir: DVec3| {
+            let height = ground.height(dir);
+            if ground.body.hull().is_some() && height < here - 100.0 { here } else { height }
+        };
         let grade = |along: DVec3| {
-            let at = |d: f64| ground.height(ground.over(up, along, d));
+            let at = |d: f64| ahead_of(ground.over(up, along, d));
             (at(0.7) - at(-0.3)) / 1.0
         };
         if self.thrown {
@@ -1356,7 +1522,7 @@ impl Walker {
                 }
                 self.from = solid;
                 let next = ground.over(dir, self.velocity.normalize(), stride * (1.0 - self.phase));
-                self.to = ground.radius() + ground.height(next);
+                self.to = ground.radius() + ahead_of(next);
             }
             // Hips travel in straight lines between footfalls, so small bumps
             // are stepped over and big ones are climbed.
@@ -1836,6 +2002,59 @@ mod tests {
             assert!(seconds > 0.0 && off < 12.0 && p.blocked.is_none(), "{off} m from the spot, {:?}", p.blocked);
             assert!(lowest > 8.0, "brushed something: {lowest} m");
             assert!(p.lander.heading.dot(tangent(stack, beach)) > 0.95);
+        }
+    }
+
+    /// Wherever someone holds "down", they can soon step out, or are carried on to where they can.
+    #[test]
+    fn always_comes_to_rest() {
+        const SPOTS: usize = 48;
+        let bodies = test_bodies();
+        let site = bodies.planet.site();
+        // The river bank, the horn from foot to summit, the mountains, and the two other worlds.
+        for (name, body, middle, range) in [
+            ("river bank", PLANET, site.landing, 2_000.0),
+            ("horn", PLANET, site.landmark, 1_500.0),
+            ("mountains", PLANET, bodies.planet.haven().1, 12_000.0),
+            ("moon", MOON, bodies.moon.landing(), 20_000.0),
+            ("burning world", EMBER, bodies.ember.landing(), 8_000.0),
+        ] {
+            let east = middle.any_orthonormal_vector();
+            // Seconds until down, metres carried, the longest time in one place, and the slope stood on.
+            let down = |i: usize| {
+                let list = bodies.list();
+                let (world, g) = (World::of(bodies), &Ground::of(&*list[body]));
+                let turn = i as f64 * 2.399_963;
+                let dir = g.over(middle, east * turn.cos() + middle.cross(east) * turn.sin(), range * ((i as f64 + 0.5) / SPOTS as f64).sqrt());
+                let start = g.radius() + g.top(dir, 0.0) + 12.0;
+                let mut p = Player::flying(bodies, g.body.center() + dir * start, dir.any_orthonormal_vector());
+                p.step(&world, &Controls::default(), DT);
+                (p.level, p.roof, p.lander.up) = (true, dir, dir);
+                let (mut since, mut mark, mut stuck, mut time) = (0.0, p.lander.position, 0.0f64, 0.0);
+                while !p.parked() {
+                    p.step(&world, &Controls { climb: -1.0, ..Default::default() }, DT);
+                    time += DT;
+                    since += DT;
+                    if p.lander.position.distance(mark) > 1.0 {
+                        (since, mark) = (0.0, p.lander.position);
+                    }
+                    stuck = stuck.max(since);
+                    assert!(stuck < 4.0 && time < 180.0, "{name}: hangs over spot {i} after {time:.0} s, {:?}", p.blocked);
+                }
+                let up = p.lander.position.normalize();
+                p.step(&world, &Controls { act: true, ..Default::default() }, DT);
+                for _ in 0..60 {
+                    p.step(&world, &Controls::default(), DT);
+                }
+                assert!(p.walking(), "{name}: can't get out at spot {i}");
+                [time, g.arc(dir, up), stuck, ground_normal(g, up, SKIDS).dot(up).acos().tan()]
+            };
+            let worst = std::thread::scope(|s| {
+                let work: Vec<_> = (0..8).map(|k| s.spawn(move || (k..SPOTS).step_by(8).map(down).collect::<Vec<_>>())).collect();
+                let all: Vec<_> = work.into_iter().flat_map(|w| w.join().unwrap()).collect();
+                all.into_iter().reduce(|a, b| std::array::from_fn(|i| a[i].max(b[i]))).unwrap()
+            });
+            println!("{name}: down in {:.0} s at most, carried {:.0} m, still for {:.1} s, on a slope of {:.2}", worst[0], worst[1], worst[2], worst[3]);
         }
     }
 

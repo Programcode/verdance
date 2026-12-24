@@ -33,7 +33,9 @@ The snowy range is the second place made for landing (`src/planet/peaks.rs`). It
 
 `body::Bodies` lists everything there is to land on, and `Ground` is what each one can say about itself: height, surface, gravity, where to land and what to face there. Tiles, flight and collision go through that list. Its order is also the order of the ground pipelines in `src/terrain.rs`. The planet comes first, then the moon (`src/moon_ground.rs`), then a small burning world 75,000 km out (`src/ember.rs`).
 
-The moon is painted by the sky from far away and only becomes tiles from nine radii. The burning world is tiles from any distance: its six coarsest are always loaded and are drawn when they are in view, so the point of light in the jungle's sky is the world itself. It has no air. What hangs over it is smoke with a pass of its own (`src/smoke.rs`), which does not run anywhere else. Its light comes from the lake of fire (`ember_glow` in `atmosphere.wgsl`), and the sun is down where you land. The teeth of its crown lean: `overhang` bends them for drawing and `leaning` is the way back, so the rock you see is the rock that stops you.
+Life climbs that range in belts: forest hung with moss, low bent trees, tussocks, cushions, bare rock. `Surface::climb` says how far up them a spot is, from its height, how far it lies sheltered in a gully, which side of the ridge the clouds come from, and noise. The ground's colours and the choice of plants both follow it, and it is 0 everywhere else. `Planet::meadow` is a level place by a brook where the trees end.
+
+The moon is painted by the sky from far away and only becomes tiles from nine radii. The burning world is tiles from any distance: its six coarsest are always loaded and are drawn when they are in view, so the point of light in the jungle's sky is the world itself. It has no air. What hangs over it is smoke with a pass of its own (`src/smoke.rs`), which does not run anywhere else. Its light comes from the lake of fire (`ember_glow` in `atmosphere.wgsl`), and the sun is down where you land. The teeth of its crown lean: `overhang` bends them for drawing and `leaning` is the way back, so the rock you see is the rock that stops you. Its crust is cut into plates (`joints`), and the six rifts that run out from the lake follow plain waves (`rift_at`), which `smoke.wgsl` repeats to lay its banks over them.
 
 ## Precision
 
@@ -74,6 +76,10 @@ To the player it is one more body, last in `Bodies::list`. Its "centre" lies one
 
 Lamps and the planet's light inside are worked out once, per corner of the shape (`lamps.rs`), beside the start and without holding it up. So a hundred lamps cost as much to draw as none. Sunlight is live, through the shadow maps, which gather round the ship near it. The strongest lamps also go in the list of small lights, for the lander and props.
 
+What moves aboard (`src/ship/moving.rs`) follows from the time alone: a tender that crosses to another craft and back, the crane in the bay, lamps along the cables whose light runs to the bow, a lamp in the hall that is about to give up. Each part has a place in one small table of transforms that the shader reads. `draw_frost` blows a little frost off the engines, only near the ship.
+
+The lift (`src/ship/lift.rs`) moves when the player presses the button in it: from the hall up through the roof and along a main cable to a platform at the bow tower, 50 seconds without a cut. On the way the walker stays in the cabin as it stands at the hall, and only the eye goes along. `Player::lift` says how far it is, and the renderer gets that beside the lander's place.
+
 ## Running
 
 ```
@@ -83,8 +89,8 @@ cargo run --release -- tour --moon           the same for the trip to the moon a
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --moon, --ember                        the trip to the moon, or to the burning world, and back
-      --ship                                 the trip to the ship, flown by hand, in and up to its window
-      --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake
+      --ship                                 the trip to the ship, flown by hand, in, to its window and up its tower
+      --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake, over and in the belts of life below
       --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
       --played                               a stand-in player presses the real controls, hints included
@@ -97,7 +103,7 @@ The trips to other bodies (`src/away_trip.rs`) are recorded once at start from a
 
 A capture waits for terrain and plants to finish loading unless `--live-streaming` is given, which keeps loading on the clock to expose stalls and popping. It writes `metrics.json` beside the frames, including any camera jump, and `sheet.png` with frames from the whole run.
 
-The ship trip (`src/ship_trip.rs`) is recorded the same way. Named shots: `shipfar`, `shipnear`, `bay`, `corridor`, `window`. `examples/ship.rs` looks at the ship from any place you give it.
+The ship trip (`src/ship_trip.rs`) is recorded the same way. Named shots: `shipfar`, `shipnear`, `bay`, `corridor`, `window`, `lift`, `cable`, `platform`. `examples/ship.rs` looks at the ship from any place you give it.
 
 `flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code. It keeps its positions relative to the nearest body (`src/body.rs`) and changes over halfway between them, far from anything that could show it. Speed follows the distance to the nearest ground. Near a body the view is held level. In space it floats free and settles level again on the way down.
 
@@ -107,7 +113,7 @@ On foot, a program can move the player from outside: `player.throw(velocity)` se
 
 ```
 cargo run --release -- bench                 frame times at every named shot and three moving stretches, pass by pass
-      --through 40-145                       fly a stretch twice in real time and list the long frames
+      --through 0-214 --out FILE              fly a stretch twice as the game does, list the long frames, write every frame
       --cold SHOT                            take the longest frames of a shot apart. With --through, names the passes
       --steady MINUTES                       walk to and fro with the resolution drop working
 gh workflow run package -f job=bench         the same on a hosted Mac. `base` also times another commit there

@@ -119,6 +119,10 @@ pub struct Probe {
     pub gpu: Vec<(String, f64)>,
     pub cpu: Vec<(String, f64)>,
     since: Option<Instant>,
+    /// Leave the graphics card alone and only time the processor.
+    pub whole: bool,
+    /// Radius of each shadow map drawn, metres.
+    pub maps: Vec<f64>,
 }
 
 impl Probe {
@@ -134,7 +138,7 @@ impl Probe {
     /// Send off what has been recorded so far and wait until the card has drawn it.
     fn gpu(probe: &mut Option<Probe>, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, name: &str) {
         Self::cpu(probe, "encode");
-        let Some(p) = probe else { return };
+        let Some(p) = probe.as_mut().filter(|p| !p.whole) else { return };
         let part = std::mem::replace(encoder, gpu.device.create_command_encoder(&Default::default())).finish();
         let start = Instant::now();
         gpu.queue.submit([part]);
@@ -313,6 +317,10 @@ impl Renderer {
         Probe::cpu(&mut probe, "update");
         let (g, t) = (&self.globals, &self.targets);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let apart = probe.as_ref().is_some_and(|p| !p.whole);
+        if let Some(p) = &mut probe {
+            p.maps = cascades.iter().map(|c| c.radius).collect();
+        }
         // An empty hand-in, to know what the waiting itself costs.
         Probe::gpu(&mut probe, gpu, &mut encoder, "nothing");
         self.keep_at_hand(&mut encoder);
@@ -330,7 +338,7 @@ impl Renderer {
             self.lander.draw_shadow(&mut pass, cascade);
             self.ship.draw_shadow(&mut pass, cascade);
             self.props.draw_shadow(&mut pass, cascade);
-            if probe.is_some() {
+            if apart {
                 drop(pass);
                 Probe::gpu(&mut probe, gpu, &mut encoder, &format!("ground shadow {:.0} m", cascade.radius));
                 for part in 0..3 {
@@ -346,7 +354,7 @@ impl Renderer {
         }
         {
             let mut pass = opaque_pass(&mut encoder, t, true);
-            if probe.is_some() {
+            if apart {
                 // Nearer and further plants are told apart, at the price of an extra pass.
                 self.forest.draw_part(g, &self.shadow, &mut pass, 0..2);
                 drop(pass);
@@ -376,11 +384,14 @@ impl Renderer {
         Probe::gpu(&mut probe, gpu, &mut encoder, "clouds");
         self.light.draw(g, t, &self.shadow, &mut encoder);
         self.smoke.draw(g, t, ground, &mut encoder);
+        self.ship.draw_frost(gpu, g, t, &mut encoder);
         self.life.draw_drift(g, t, &self.shadow, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "mist");
         self.post.draw(gpu, g, &mut encoder, output, |e, part| Probe::gpu(&mut probe, gpu, e, part));
+        let sent = gpu.queue.submit([encoder.finish()]);
+        Probe::cpu(&mut probe, "hand in");
         self.probe = probe;
-        gpu.queue.submit([encoder.finish()]).expect("something was handed in")
+        sent.expect("something was handed in")
     }
 
     /// Use whatever may go undrawn for a while, down to a single corner that covers no pixel.

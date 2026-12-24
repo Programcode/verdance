@@ -199,3 +199,33 @@ fn the_shore_of_the_mountain_lake_is_made_for_landing() {
     println!("lake at {:.0} m, wall {:.0} m over it, {:.0} degrees up", water.water, p.height(wall, 0.0) - here.height, up.atan().to_degrees());
     assert!(up > 0.25, "no wall over the lake");
 }
+
+#[test]
+fn the_high_meadow_is_open_level_and_beside_a_brook() {
+    let p = planet();
+    let spot = p.meadow();
+    let here = p.surface(spot, 0.0);
+    let (east, north, _) = east_north_up(spot);
+    let mut wet = 0;
+    for i in 0..400 {
+        let (a, r) = (i as f64 * 2.399_963, 2.0 * (i as f64).sqrt());
+        let d = (spot * PLANET_RADIUS + (east * a.cos() + north * a.sin()) * r).normalize();
+        let s = p.surface(d, 0.0);
+        wet += (s.water > s.height) as u32;
+        if r < 7.0 {
+            assert!((s.height - here.height).abs() < 0.8 && s.water < s.height, "{} m off level", s.height - here.height);
+        }
+        assert!(s.snow < 0.1 && s.forest < 0.2, "trees or snow in the meadow: {s:?}");
+    }
+    // Between two bends of the brook the ground must not jump from one level to the other.
+    for k in 0..24 {
+        let way = east * (k as f64 * 0.2618).cos() + north * (k as f64 * 0.2618).sin();
+        let height = |i: i32| p.height((spot * PLANET_RADIUS + way * (i as f64 * 0.5)).normalize(), 0.0);
+        for i in 0..180 {
+            assert!((height(i + 1) - height(i)).abs() < 0.8, "a step {} m from the meadow", i as f64 * 0.5);
+        }
+    }
+    println!("meadow at {:.0} m, climb {:.2}, {wet} of 400 spots in the brook", here.height, here.climb);
+    assert!((0.55..0.85).contains(&here.climb), "not at the tree line: {}", here.climb);
+    assert!(wet > 10, "no brook beside the meadow");
+}

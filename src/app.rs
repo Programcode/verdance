@@ -21,7 +21,8 @@ use crate::input::Input;
 use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
-use crate::renderer::Renderer;
+use crate::session::{Place, Session};
+use crate::renderer::{Probe, Renderer};
 use crate::away_trip;
 use crate::trip::{Script, Sun, Trip};
 use crate::view::View;
@@ -36,6 +37,10 @@ struct Screen {
     opening: Opening,
     last: Instant,
     governor: Governor,
+    session: Session,
+    /// Where the last frame was drawn and how long our work on it took, if it was shown. How long it lasted is known
+    /// once the next begins.
+    shown: Option<(Place, f64)>,
 }
 
 /// Everything that takes a while to make. Built on its own thread.
@@ -91,7 +96,24 @@ impl World {
     }
 }
 
+/// Where the player is, for the notes of the session.
+fn place(player: &Player, bodies: &Bodies) -> Place {
+    let body = ["planet", "moon", "burning world", "ship"][player.body()];
+    let state = if player.parked() {
+        "landed"
+    } else if !player.aloft() {
+        if player.body() == flight::SHIP { "on board" } else { "on foot" }
+    } else if bodies.list()[player.body()].altitude(player.eye().position) > 100_000.0 {
+        "in space"
+    } else {
+        "in the air"
+    };
+    (body, state)
+}
+
 struct App {
+    /// Began when the program did.
+    began: Instant,
     /// Plays the scripted trip and times every frame instead of taking controls.
     tour: Option<Tour>,
     input: Input,
@@ -105,15 +127,18 @@ struct App {
     /// The planet is done and the scene is being built.
     shaped: Arc<AtomicBool>,
     world: Option<World>,
-    /// The first view has everything it needs.
+    /// The opening has been seen, and the first view has everything it needs.
+    opened: bool,
     settled: bool,
 }
 
 pub fn run(watch: Option<Watch>) {
+    let began = Instant::now();
     let events = EventLoop::new().expect("no display to open a window on");
     events.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        tour: watch.map(|watch| Tour { watch, frames: Vec::new() }),
+        began,
+        tour: watch.map(|watch| Tour { watch, frames: Vec::new(), drawn: None }),
         input: Input::new(),
         captured: false,
         waited: 0.0,
@@ -122,6 +147,7 @@ pub fn run(watch: Option<Watch>) {
         loading: None,
         shaped: Arc::default(),
         world: None,
+        opened: false,
         settled: false,
     };
     events.run_app(&mut app).unwrap();
@@ -157,6 +183,9 @@ impl App {
         s.last = Instant::now();
         self.waited += whole;
         let size = (s.config.width, s.config.height);
+        if let (Some((place, work)), Some(world)) = (s.shown.take(), &self.world) {
+            s.session.frame(place, whole * 1e3, work, size, world.renderer.targets.size);
+        }
 
         if let Some(loading) = &self.loading {
             match loading.try_recv() {
@@ -165,6 +194,7 @@ impl App {
                     world.renderer.resize(&s.gpu, size);
                     self.world = Some(world);
                     self.loading = None;
+                    s.session.reached("scene");
                     self.waited = 0.0;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -186,6 +216,9 @@ impl App {
                 opening.draw(&s.gpu, output, size, time, 1.0);
                 hud.draw(&s.gpu, output);
             });
+            if !std::mem::replace(&mut self.opened, true) {
+                s.session.reached("picture");
+            }
             return;
         };
 
@@ -197,10 +230,17 @@ impl App {
         }
         let view = if let (Some(tour), Some(trip)) = (&mut self.tour, &world.script) {
             // The first moments are start-up, not flying.
+            if let Some(last) = tour.drawn.take() {
+                tour.frames.push(Timed { whole: whole * 1e3, ..last });
+            }
             if self.time > 2.0 {
-                tour.frames.push((trip.chapter(self.time), whole * 1e3));
+                tour.drawn = Some(Timed { part: trip.chapter(self.time), at: self.time, ..Default::default() });
+                let mut probe = Probe::default();
+                probe.whole = true;
+                world.renderer.probe = Some(probe);
             }
             world.renderer.lander.pose = trip.lander(self.time);
+            world.renderer.ship.lift = trip.lift(self.time);
             trip.view(self.time)
         } else {
             let controls = self.input.poll(dt);
@@ -214,6 +254,7 @@ impl App {
                 world.player.step(&around, &controls, dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());
+            world.renderer.ship.lift = world.player.lift();
             let eye = world.player.eye();
             View {
                 eye: eye.position,
@@ -229,7 +270,9 @@ impl App {
         let start = Instant::now();
         while !self.settled && start.elapsed() < Duration::from_millis(12) {
             self.settled = world.renderer.stream(&s.gpu, &view) || self.waited > patience;
-            if !self.settled {
+            if self.settled {
+                s.session.reached("controls");
+            } else {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -241,7 +284,15 @@ impl App {
         }
         let cover = 1.0 - (self.time / FADE_SECONDS).min(1.0);
         let (hud, opening, renderer, ready) = (&s.hud, &s.opening, &mut world.renderer, self.settled);
-        present(&s.surface, &s.gpu, &s.config, |output| {
+        let begun = Instant::now();
+        let mut free = 0.0;
+        let here = match (&self.tour, &world.script) {
+            (Some(_), Some(trip)) => ("tour", trip.chapter(self.time)),
+            _ => place(&world.player, world.bodies),
+        };
+        let before = s.last.elapsed().as_secs_f64() * 1e3;
+        let shown = present(&s.surface, &s.gpu, &s.config, |output| {
+            free = begun.elapsed().as_secs_f64() * 1e3;
             if ready {
                 renderer.render(&s.gpu, &view, output);
             }
@@ -250,51 +301,92 @@ impl App {
             }
             hud.draw(&s.gpu, output);
         });
+        // Waiting for the window to hand over a picture is not work.
+        let work = before + begun.elapsed().as_secs_f64() * 1e3 - free;
+        s.shown = (shown && ready).then_some((here, work));
+        if let Some(frame) = self.tour.as_mut().and_then(|t| t.drawn.as_mut())
+            && let Some(probe) = world.renderer.probe.take()
+        {
+            let done: Vec<_> = probe.cpu.iter().map(|(n, ms)| format!("{n} {ms:.1}")).collect();
+            let ground = &world.renderer.terrain.stats;
+            (frame.waited, frame.drawn) = (free, begun.elapsed().as_secs_f64() * 1e3);
+            frame.parts = format!("{:.2},{},{},{}", s.governor.scale, ground.upload_bytes, ground.tiles_late, done.join(" | "));
+        }
     }
 }
 
+/// Draw into the window's next picture. False when it has none, such as behind other windows.
 fn present(
     surface: &wgpu::Surface<'_>,
     gpu: &Gpu,
     config: &wgpu::SurfaceConfiguration,
     draw: impl FnOnce(&wgpu::TextureView),
-) {
+) -> bool {
     match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
             draw(&t.texture.create_view(&Default::default()));
             gpu.queue.present(t);
+            return true;
         }
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
             surface.configure(&gpu.device, config);
         }
         _ => {}
     }
+    false
 }
 
 struct Tour {
     watch: Watch,
-    /// Part of the trip, and how long that frame took in milliseconds.
-    frames: Vec<(&'static str, f64)>,
+    frames: Vec<Timed>,
+    /// The last one drawn. How long it took is known once the next begins.
+    drawn: Option<Timed>,
+}
+
+/// One frame of a tour, in milliseconds.
+#[derive(Clone, Default)]
+struct Timed {
+    /// Part of the trip, and seconds into it.
+    part: &'static str,
+    at: f64,
+    whole: f64,
+    /// Until the window had a picture free to draw in, and until the frame was handed in.
+    waited: f64,
+    drawn: f64,
+    /// What the processor did meanwhile, and what else went on.
+    parts: String,
 }
 
 impl Tour {
     fn report(&self) {
         println!("{:>12} {:>7} {:>9} {:>9} {:>9}", "part", "frames", "typical", "slow 1%", "worst");
         let mut parts = vec!["all"];
-        for (part, _) in &self.frames {
-            if !parts.contains(part) {
-                parts.push(part);
+        for f in &self.frames {
+            if !parts.contains(&f.part) {
+                parts.push(f.part);
             }
         }
         for part in parts {
             let mut ms: Vec<f64> =
-                self.frames.iter().filter(|(p, _)| part == "all" || *p == part).map(|f| f.1).collect();
+                self.frames.iter().filter(|f| part == "all" || f.part == part).map(|f| f.whole).collect();
             if ms.is_empty() {
                 continue;
             }
             ms.sort_by(f64::total_cmp);
             let at = |share: f64| ms[((ms.len() - 1) as f64 * share) as usize];
             println!("{part:>12} {:>7} {:>6.1} ms {:>6.1} ms {:>6.1} ms", ms.len(), at(0.5), at(0.99), at(1.0));
+        }
+        let mut longest: Vec<_> = self.frames.iter().collect();
+        longest.sort_by(|a, b| b.whole.total_cmp(&a.whole));
+        println!("longest: ms, seconds into the trip, ms until the window was free, ms until handed in, scale, bytes of ground, tiles late, processor");
+        for f in longest.iter().take(12) {
+            println!("{:>8.1} at {:>6.2} s: {:.1}, {:.1}, {}", f.whole, f.at, f.waited, f.drawn, f.parts);
+        }
+        // Every frame, to lay several tours over each other.
+        if let Ok(file) = std::env::var("VERDANCE_FRAMES") {
+            let lines = self.frames.iter().map(|f| format!("{:.4},{:.2},{:.2},{:.2},{}\n", f.at, f.whole, f.waited, f.drawn, f.parts));
+            let all = "at,ms,free,drawn,scale,ground_bytes,late,parts\n".to_string() + &lines.collect::<String>();
+            std::fs::write(file, all).expect("could not write the frames");
         }
     }
 }
@@ -322,7 +414,10 @@ impl ApplicationHandler for App {
         let hud = Hud::new(&gpu, config.format);
         let opening = Opening::new(&gpu, config.format);
         let governor = Governor::new(&Quality::chosen(&gpu));
-        self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now(), governor });
+        let info = gpu.adapter.get_info();
+        let hertz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |r| r as f64 / 1e3);
+        let session = Session::new(self.began, &format!("{} ({:?})", info.name, info.backend), hertz);
+        self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now(), governor, session, shown: None });
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -359,6 +454,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => self.draw(),
             _ => {}
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(screen) = &mut self.screen {
+            screen.session.finish();
         }
     }
 

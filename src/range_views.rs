@@ -9,8 +9,10 @@ use crate::planet::{PLANET_RADIUS, Planet};
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
-pub const SHOTS: [&str; 10] =
-    ["range-far", "range-falling", "range-near", "range-landed", "range-lake", "coast-far", "coast-falling", "coast-air", "coast-landed", "coast-surf"];
+pub const SHOTS: [&str; 13] = [
+    "range-far", "range-falling", "range-near", "range-landed", "range-lake", "range-belts", "range-woods", "range-meadow",
+    "coast-far", "coast-falling", "coast-air", "coast-landed", "coast-surf",
+];
 
 /// Seconds on the trip's clock at which all of them are taken.
 const WHEN: f64 = 105.0;
@@ -48,6 +50,48 @@ impl RangeViews {
         let (landing, wall) = planet.haven();
         let ahead = tangent(wall, landing);
         eyes.push((above(walk_over(landing, ahead, 12.0), 1.7), walk_over(landing, ahead, 900.0) * (PLANET_RADIUS + planet.height(landing, 0.0) + 130.0)));
+        let sun = Sun::new(&planet).at(WHEN);
+        // Level spots in two of the belts, facing the highest skyline that the sun is not behind.
+        let middle = planet.range();
+        let (east, north, _) = crate::planet::east_north_up(middle);
+        let spot = |climb: f32| {
+            let score = |d: &DVec3| {
+                let s = planet.surface(*d, 0.0);
+                let lie = |a: DVec3| (planet.height(walk_over(*d, a, 25.0), 8.0) - planet.height(walk_over(*d, -a, 25.0), 8.0)).abs() / 50.0;
+                -8.0 * (s.climb - climb).abs() as f64 - 3.0 * lie(tangent(east, *d)).max(lie(tangent(north, *d))) - 2.0 * (s.water > s.height) as u32 as f64 + 1.5 * s.moisture as f64
+            };
+            let all = (0..6_000).map(|i| {
+                let (r, a) = (40_000.0 * (i as f64 / 6_000.0).sqrt(), i as f64 * 2.399_963);
+                walk_over(middle, east * a.cos() + north * a.sin(), r)
+            });
+            all.map(|d| (score(&d), d)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+        };
+        let skyline = |d: DVec3| {
+            let from = planet.height(d, 0.0);
+            let rise = |way: DVec3| (2..40).map(|k| (planet.height(walk_over(d, way, k as f64 * 150.0), 60.0) - from) / (k as f64 * 150.0)).fold(0.0, f64::max);
+            let ways = (0..24).map(|k| DQuat::from_axis_angle(d, k as f64 * std::f64::consts::TAU / 24.0) * tangent(pass, d));
+            ways.max_by(|a, b| (rise(*a) - 0.3 * a.dot(sun)).total_cmp(&(rise(*b) - 0.3 * b.dot(sun)))).unwrap()
+        };
+        let stand = |d: DVec3| {
+            let ahead = skyline(d);
+            (above(d, 1.7), walk_over(d, ahead, 1_500.0) * (PLANET_RADIUS + planet.height(d, 0.0) + 230.0))
+        };
+        // By the brook, along the water towards the higher mountains.
+        let meadow = planet.meadow();
+        let round = |k: u32| DQuat::from_axis_angle(meadow, k as f64 * std::f64::consts::TAU / 32.0) * tangent(pass, meadow);
+        let water = (0..32).map(round).min_by(|a, b| [*a, *b].map(|w| planet.surface(walk_over(meadow, w, 24.0), 0.0).bank).into_iter().reduce(|x, y| x - y).unwrap().total_cmp(&0.0)).unwrap();
+        let shore = walk_over(meadow, water, 17.5);
+        let along = water.cross(meadow);
+        let ahead = if skyline(meadow).dot(along) > 0.0 { along } else { -along };
+        // From the air down the valley, as far back as nothing stands in the way.
+        let over = planet.height(meadow, 0.0) + 520.0;
+        let open = |r: f64| (1..30).all(|k| planet.height(walk_over(meadow, -ahead, r * k as f64 / 30.0), 60.0) < over - 520.0 * (1.0 - k as f64 / 30.0).max(0.3));
+        let back = (4..12).map(|k| k as f64 * 300.0).take_while(|r| open(*r)).last().unwrap_or(900.0);
+        eyes.push((walk_over(meadow, -ahead, back) * (PLANET_RADIUS + over), walk_over(meadow, ahead, 900.0) * (PLANET_RADIUS + over - 330.0)));
+        // A few steps on from there, past the trunk of a tree.
+        let woods = spot(0.30);
+        eyes.push(stand(walk_over(woods, skyline(woods), 9.0)));
+        eyes.push((above(shore, 1.7), walk_over(shore, (ahead + 0.45 * water).normalize(), 1_500.0) * (PLANET_RADIUS + planet.height(shore, 0.0) + 170.0)));
         // Out over the sea and down to the beach, then to the edge of the water.
         let (beach, stack) = planet.beach();
         let (out, side) = (tangent(stack, beach), tangent(stack, beach).cross(beach));
@@ -59,7 +103,6 @@ impl RangeViews {
             (above(beach, 1.7), above(off(900.0, 260.0), 40.0)),
             (above(off(20.0, 0.0), 1.7), above(off(150.0, 260.0), -4.0)),
         ]);
-        let sun = Sun::new(&planet).at(WHEN);
         Self { planet, pass, sun, eyes }
     }
 }
@@ -93,6 +136,6 @@ impl Script for RangeViews {
         eye.angle_between(self.pass) * PLANET_RADIUS
     }
     fn on_foot(&self, time: f64) -> bool {
-        matches!(time as usize, 3 | 4 | 8 | 9)
+        matches!(time as usize, 3 | 4 | 6 | 7 | 11 | 12)
     }
 }

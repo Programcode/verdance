@@ -42,6 +42,9 @@ const CURL: f64 = 1_300.0;
 const CLOSED: f64 = 0.8;
 /// Rifts that run out from the lake when seen from space, a star with the eye in it: degrees round and metres long.
 const RIFTS: [(f64, f64); 6] = [(39.0, 210e3), (84.0, 130e3), (133.0, 330e3), (188.0, 170e3), (237.0, 290e3), (298.0, 240e3)];
+/// Metres across a plate of crust, large and small. Fire stands in the joints between them where they have come apart.
+const PLATE: f64 = 240_000.0;
+const SHARD: f64 = 21_000.0;
 /// Where fire runs over the rim of the crown and down to the lake: degrees round, like the teeth.
 const SPILL: f64 = 3.0;
 /// Around where you set down the ground is level for this many metres.
@@ -57,16 +60,32 @@ pub struct EmberGround {
     landing: DVec3,
     /// Height of the ground at the landing.
     pad: f64,
+    /// Sine and cosine of the way each of `RIFTS` runs, and its length.
+    rifts: [(f64, f64, f64); RIFTS.len()],
     /// Mountains with fire in them: middle, height, and how far their foot reaches.
     cones: Vec<(DVec3, f64, f64)>,
 }
 
+/// The nearest fire.
+#[derive(Clone, Copy)]
+struct Fire {
+    /// Metres to it, negative in it.
+    bank: f64,
+    /// Half its width.
+    wide: f64,
+    /// 0 where it has all but cooled to 1 where it is open.
+    hot: f64,
+}
+
 /// What is where, before any heights.
 struct Place {
-    /// Metres to the nearest fire, negative in it.
     bank: f64,
-    /// Half the width of that fire.
     wide: f64,
+    hot: f64,
+    /// Metres to the nearest joint between plates, rift or lake, open or not.
+    joint: f64,
+    /// 0 to 1, a number for each plate.
+    plate: f64,
     /// The same for the lake alone, ignoring what stands in it.
     lake: f64,
     /// The same for the throat of the crown and the stream that spills from it.
@@ -107,7 +126,8 @@ impl EmberGround {
                 cones.push((dir, 4_500.0 + 5_500.0 * r(0), 34_000.0 + 40_000.0 * r(1)));
             }
         }
-        let mut ground = Self { center, lake, onward, right, landing: lake, pad: f64::NAN, cones };
+        let rifts = RIFTS.map(|(turn, long)| (turn.to_radians().sin(), turn.to_radians().cos(), long));
+        let mut ground = Self { center, lake, onward, right, landing: lake, pad: f64::NAN, rifts, cones };
         ground.landing = ground.find_landing();
         ground.pad = ground.shape(ground.landing, 8.0).0;
         ground
@@ -138,34 +158,57 @@ impl EmberGround {
         let from = (dir - self.lake) * RADIUS;
         let away = from.length();
         let (x, z) = (from.dot(self.right), from.dot(self.onward));
-        // Cracks: lines along which wide noise changes sign.
-        let bend = DVec3::new(at(p, 90e3, 3), at(p, 90e3, 4), at(p, 90e3, 5)) * 26e3;
-        let line = |wave: f64, seed: u32| {
-            let (n, slope) = simplex((p + bend) / wave, seed);
-            n.abs() as f64 / (slope.length() as f64).max(0.35) * wave
+        let nearer = |a: Fire, middle: f64, half: f64, hot: f64| {
+            if middle - half < a.bank { Fire { bank: middle - half, wide: half, hot: hot.clamp(0.12, 1.0) } } else { a }
         };
-        // Where the nearest fire begins, and half its width.
-        let nearer = |a: (f64, f64), middle: f64, half: f64| if middle - half < a.0 { (middle - half, half) } else { a };
         // `open` runs from about -1 to 1. Below 0 a crack is closed, and leaves no mark on the ground.
         let half = |widest: f64, open: f64| open * if open > 0.0 { widest } else { 70e3 };
-        let mut fire = nearer((f64::MAX, 0.0), line(330e3, 10), half(1_170.0, 0.2 + at(p, 120e3, 12)));
-        fire = nearer(fire, line(120e3, 11), half(620.0, at(p, 160e3, 13)));
+        let bend = simplex(p / 120e3, 3).1.as_dvec3() * 7e3;
+        let (joint, plate) = joints((p + bend) / PLATE, 10);
+        // They keep away from the lake.
+        let joint = joint * PLATE + 60e3 * smoothstep(LAKE * 4.0, LAKE * 1.5, away);
+        let mut fire = Fire { bank: f64::MAX, wide: 0.0, hot: 0.0 };
+        if joint < 20e3 {
+            // Joints widen, pinch and close along their way.
+            let open = 0.30 + 0.9 * at(p, 130e3, 12) + 0.45 * at(p, 27e3, 13);
+            fire = nearer(fire, joint, half(1_150.0, open), 0.2 + 1.2 * open);
+        }
         let small = seen(9e3, min);
         if small > 0.0 {
-            fire = nearer(fire, line(17e3, 14), half(130.0, at(p, 30e3, 15)) - 40e3 * (1.0 - small));
+            // Finer ones run through the crust beside the great ones.
+            let open = at(p, 30e3, 15) - 0.38 + 0.75 * (-joint / 30e3).exp();
+            // Closed ones leave nothing to look for.
+            if open > -0.08 {
+                let bent = bend * 0.4 + self.right * (2_600.0 * at(p, 11e3, 16));
+                let (gap, _) = joints((p + bent) / SHARD, 14);
+                fire = nearer(fire, gap * SHARD, half(170.0, open) - 40e3 * (1.0 - small), 0.3 + open);
+            }
         }
         for (middle, tall, _) in &self.cones {
-            fire = nearer(fire, dir.distance(*middle) * RADIUS, tall * 0.24);
+            let far = dir.distance_squared(*middle) * RADIUS * RADIUS;
+            if far < 20e3 * 20e3 {
+                fire = nearer(fire, far.sqrt(), tall * 0.24, 0.9);
+            }
         }
-        let mut rift = (f64::MAX, 0.0);
+        let mut rift = Fire { bank: f64::MAX, wide: 0.0, hot: 0.0 };
         if away < 380e3 {
-            let wiggle = (8e3 * at(p, 64e3, 21) + 1_600.0 * at(p, 11e3, 22)) * smoothstep(0.0, 60e3, away);
-            for (turn, long) in RIFTS {
-                let (s, c) = turn.to_radians().sin_cos();
+            for (i, (s, c, long)) in self.rifts.into_iter().enumerate() {
                 let (across, out) = (x * c + z * s, x * s - z * c);
-                if out > 0.0 {
-                    rift = nearer(rift, (across + wiggle).abs(), if out < long { 760.0 * (1.0 - out / long) } else { 2.0 * (long - out) });
+                if out > 0.0 && across.abs() < 60e3 {
+                    let (aside, open) = rift_at(i as f64, out);
+                    let left = (1.0 - out / long).max(0.0);
+                    let wide = 760.0 * left * open - 2.0 * (out - long).max(0.0);
+                    rift = nearer(rift, (across + aside).abs(), wide, (0.2 + 0.7 * open) * left.powf(0.3));
                 }
+            }
+        }
+        let joint = joint.min(rift.bank + rift.wide).max(0.0);
+        // Banks fray, but not beside the lake.
+        let fray = seen(2_600.0, min) * smoothstep(500.0, 9_000.0, away - LAKE);
+        if fray > 0.0 && fire.bank.min(rift.bank).abs() < 3_000.0 {
+            let rough = fray * (230.0 * at(p, 2_600.0, 64) + 95.0 * at(p, 800.0, 65) * seen(800.0, min) + 30.0 * at(p, 240.0, 66) * seen(240.0, min));
+            for f in [&mut fire, &mut rift] {
+                f.bank += rough * smoothstep(3_000.0, 1_200.0, f.bank.abs()) * (f.wide / 600.0).clamp(0.08, 1.0);
             }
         }
         let (mut lake, mut spill) = (away - LAKE, f64::MAX);
@@ -177,8 +220,9 @@ impl EmberGround {
             lake -= edge * smoothstep(LAKE * 2.0, LAKE * 1.5, away);
             let island = ISLAND + 420.0 * at(p, 2_300.0, 16) + 120.0 * at(p, 600.0, 17) * seen(600.0, min) - away;
             // Only the rifts reach the lake, and none where you land.
-            fire.0 += 3_000.0 * smoothstep(9_000.0, 1_500.0, lake);
-            fire = [fire, (rift.0.max(-lake), rift.1), (lake.max(island), LAKE)].into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            fire.bank += 3_000.0 * smoothstep(9_000.0, 1_500.0, lake);
+            rift.bank = rift.bank.max(-lake);
+            fire = [fire, rift, Fire { bank: lake.max(island), wide: LAKE, hot: 1.0 }].into_iter().min_by(|a, b| a.bank.total_cmp(&b.bank)).unwrap();
             if away < ISLAND * 1.4 {
                 // The throat, and the stream that spills from it.
                 let throat = away - 1_050.0 - 160.0 * at(p, 900.0, 18);
@@ -186,13 +230,13 @@ impl EmberGround {
                 let (across, down) = (x * c + z * s, x * s - z * c);
                 let run = (across + 90.0 * at(p, 1_300.0, 19) * smoothstep(900.0, 1_700.0, down)).abs() - 55.0 - 45.0 * smoothstep(1_800.0, 3_600.0, down);
                 spill = throat.min(if down > 0.0 { run } else { f64::MAX });
-                fire = if spill < fire.0 { (spill, 100.0) } else { fire };
+                fire = if spill < fire.bank { Fire { bank: spill, wide: 100.0, hot: 1.0 } } else { fire };
             }
         }
         if away >= LAKE * 2.0 {
-            fire = [fire, rift, (lake, LAKE)].into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            fire = [fire, rift, Fire { bank: lake, wide: LAKE, hot: 1.0 }].into_iter().min_by(|a, b| a.bank.total_cmp(&b.bank)).unwrap();
         }
-        Place { bank: fire.0, wide: fire.1, lake, spill, away, x, z }
+        Place { bank: fire.bank, wide: fire.wide, hot: fire.hot, joint: joint.min(lake.max(0.0)), plate, lake, spill, away, x, z }
     }
 
     /// Metres above height 0, where the fire stands in cracks and lake, and what is there.
@@ -203,10 +247,14 @@ impl EmberGround {
         let dry = bank.max(0.0);
         // Crust piles up beside the fire: a lip, then a slope, then country.
         let mut h = 2.4 * smoothstep(0.0, 9.0, dry) + 15.0 * smoothstep(8.0, 260.0, dry) + 160.0 * smoothstep(100.0, 1_400.0, dry);
-        h += 1_300.0 * (1.0 - (-dry / 9_000.0).exp()) * (1.0 + 0.6 * fbm(p, 150e3, 2, 0.5, 30));
+        // Plates lie at different heights, and sag towards their joints.
+        let calm = smoothstep(LAKE * 2.0, LAKE * 3.5, here.away);
+        let tall = 1_300.0 * (1.0 + calm * (1.1 * here.plate - 0.5)) * (1.0 + 0.45 * at(p, 150e3, 30));
+        h += tall * (1.0 - (-here.joint.min(45e3) / 9_000.0).exp());
         for (middle, tall, wide) in &self.cones {
-            let d = dir.distance(*middle) * RADIUS;
-            if d < *wide {
+            let d = dir.distance_squared(*middle) * RADIUS * RADIUS;
+            if d < wide * wide {
+                let d = d.sqrt();
                 let u = d / wide * (1.0 + 0.10 * at(p, wide * 0.3, 31));
                 let throat = tall * 0.24;
                 h += tall * ((1.0 - u).max(0.0).powf(2.1) - 0.25 * smoothstep(throat * 2.2, throat * 0.8, d));
@@ -224,13 +272,16 @@ impl EmberGround {
         // stretches of country and leave others smooth.
         let country = smoothstep(-0.25, 0.6, at(p, 75e3, 33));
         for (i, wave) in [5.2e3, 1.9e3, 700.0, 260.0, 95.0, 34.0, 12.0, 4.3, 1.5].into_iter().enumerate() {
-            let there = seen(wave, min);
+            // Away from the lake the smallest are left to the look of the rock.
+            let there = seen(wave, min) * if wave < 10.0 { 1.0 - calm } else { 1.0 };
             if there == 0.0 {
                 break;
             }
             let n = at(p, wave, 40 + i as u32);
             let shape = if wave > 1e3 { n } else { 1.0 - 2.4 * n.abs() };
             let tall = if wave > 1e3 { 0.012 * country } else if wave > 100.0 { 0.055 } else { 0.026 };
+            // Smooth enough to land on nearly everywhere but by the lake.
+            let tall = tall * (1.0 - calm * (0.75 - 0.45 * country));
             h += there * wave * tall * shape * smoothstep(0.0, 0.9, dry / wave);
         }
         // Slabs of broken crust along the shore, tilted this way and that, with gaps between them.
@@ -290,6 +341,34 @@ impl EmberGround {
     }
 }
 
+/// How far aside the middle of a rift runs this far out, metres, and how wide it stands open there: 0 is closed, 1 usual.
+/// `smoke.wgsl` lays its banks along the same lines.
+fn rift_at(i: f64, out: f64) -> (f64, f64) {
+    let aside = 5_200.0 * (out / 19e3 + 2.1 * i).sin() + 2_100.0 * (out / 7.1e3 + 3.7 * i).sin() + 600.0 * (out / 2.3e3 + i).sin();
+    let open = 0.62 + 0.70 * (out / 11.3e3 + 1.3 * i).sin() + 0.40 * (out / 4.7e3 + 2.9 * i).sin();
+    (aside * smoothstep(0.0, 60e3, out), 1.0 + (open - 1.0) * smoothstep(12e3, 34e3, out))
+}
+
+/// Space cut into plates about 1 across: how far to the nearest joint between two, and a number for the plate.
+fn joints(p: DVec3, seed: u32) -> (f64, f64) {
+    let base = p.floor();
+    let corner = (base - p + 0.12).as_vec3();
+    // One axis at a time in plain arrays, which the compiler turns into four at once.
+    let cells: [[i32; 3]; 27] = std::array::from_fn(|i| [i as i32 % 3 - 1, i as i32 / 3 % 3 - 1, i as i32 / 9 - 1]);
+    let ids = cells.map(|c| hash(base.x as i32 + c[0], base.y as i32 + c[1], base.z as i32 + c[2], seed));
+    let axis = |k: usize| -> [f32; 27] { std::array::from_fn(|i| corner[k] + cells[i][k] as f32 + (ids[i] >> (k * 10) & 1023) as f32 * (0.76 / 1023.0)) };
+    let (x, y, z) = (axis(0), axis(1), axis(2));
+    let far: [f32; 27] = std::array::from_fn(|i| x[i] * x[i] + y[i] * y[i] + z[i] * z[i]);
+    let own = (1..27).fold(0, |own, i| if far[i] < far[own] { i } else { own });
+    // Half way between two points, squared to keep the root for the end.
+    let half: [f32; 27] = std::array::from_fn(|i| {
+        let (dx, dy, dz, gap) = (x[i] - x[own], y[i] - y[own], z[i] - z[own], far[i] - far[own]);
+        gap * gap / (dx * dx + dy * dy + dz * dz + if i == own { 1e-30 } else { 0.0 }) + if i == own { 1e9 } else { 0.0 }
+    });
+    let near = half.into_iter().fold(1e9, f32::min);
+    (near.sqrt() as f64 * 0.5, (ids[own] >> 7 & 255) as f64 / 255.0)
+}
+
 /// Tilted slabs with gaps between them. About -1..1, one slab to a unit.
 fn slab(p: DVec2, seed: u32) -> f64 {
     let base = p.floor();
@@ -337,14 +416,14 @@ impl Ground for EmberGround {
     fn height(&self, dir: DVec3, min_wavelength: f64) -> f64 {
         self.levelled(dir, min_wavelength).0
     }
-    /// The same fields as on the planet carry this world's materials: `sand` is fire, `rock` bare rock, `snow` sulphur and
+    /// The same fields as on the planet carry this world's materials: `sand` is fire, `moisture` how hot the nearest one is, `rock` bare rock, `snow` sulphur and
     /// `forest` ash. `bank` is metres to the nearest fire. Where there is fire it counts as too deep to stand in.
     fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface {
         let (height, here) = self.levelled(dir, min_wavelength);
         let p = dir * RADIUS;
         // Cracks thinner than the detail asked for are spread out and dimmed, so from space they stay whole lines.
         let soft = (min_wavelength * 0.3).max(0.15);
-        let sulphur = smoothstep(0.02, 0.5, fbm(p, 260e3, 4, 0.6, 60)) + 0.7 * smoothstep(0.35, 0.8, at(p, 5_200.0, 61));
+        let sulphur = smoothstep(0.02, 0.5, fbm(p, 260e3, 3, 0.6, 60)) + 0.7 * smoothstep(0.1, 0.7, at(p, 5_200.0, 61)) * (-here.bank.max(0.0) / 1_500.0).exp();
         let steep = simplex(p / 900.0, 62).0 as f64;
         Surface {
             height,
@@ -356,7 +435,8 @@ impl Ground for EmberGround {
             cold: 0.0,
             sand: (smoothstep(soft, -soft, here.bank) * (2.5 * here.wide / soft).clamp(0.0, 1.0)) as f32,
             forest: smoothstep(-0.35, 0.45, fbm(p, 1_900.0, 3, 0.55, 63)) as f32,
-            moisture: 0.0,
+            moisture: here.hot as f32,
+            climb: 0.0,
             salt: 0.0,
             shoal: 0.0,
         }
