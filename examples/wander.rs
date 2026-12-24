@@ -141,12 +141,14 @@ impl Scene {
             detour -= DT;
             stuck = if moved < 0.012 { stuck + DT } else { (stuck - DT).max(0.0) };
             if stuck > 0.6 {
-                // Something is in the way: go round it, the other side each time, a bit further each time.
+                // Something is in the way: go round it, keeping to one side. Out of a pocket the way leads back, and a
+                // side that leads nowhere is given up for the other.
                 stops += 1;
-                side = -side;
-                // Out of a pocket the way leads back.
-                turned = if detour > 0.0 { if turned > 2.5 { 1.25 } else { turned + 0.45 } } else { 1.25 };
-                (stuck, detour) = (0.0, 1.5 + stops as f64 * 0.5);
+                turned = if detour > 0.0 { turned + 0.45 } else { 1.25 };
+                if turned > 2.8 {
+                    (side, turned) = (-side, 1.25);
+                }
+                (stuck, detour) = (0.0, f64::min(1.5 + stops as f64 * 0.5, 6.0));
             }
             let gone = arc(start, before.normalize());
             if gone >= next && detour <= 0.0 {

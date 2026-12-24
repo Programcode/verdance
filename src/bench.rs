@@ -13,6 +13,7 @@ use crate::flight::{EMBER, MOON, SHIP};
 use crate::gpu::Gpu;
 use crate::planet::Planet;
 use crate::quality::{Governor, Quality};
+use crate::jungle_views::{self, JungleViews};
 use crate::range_views::{self, RangeViews};
 use crate::renderer::{Probe, Renderer};
 use crate::away_trip;
@@ -163,7 +164,7 @@ pub fn run(args: &[String]) {
     let stretch = |n: &str| STRETCHES.iter().find(|s| s.0 == n).map(|s| s.1);
     // An older version timed for comparison lacks the newest shots, and does the rest.
     names.retain(|n| {
-        let known = stretch(n).or(trip::shot_time(n)).is_some() || away_trip::body_of(n).is_some() || range_views::SHOTS.contains(&n.as_str());
+        let known = stretch(n).or(trip::shot_time(n)).is_some() || away_trip::body_of(n).is_some() || range_views::SHOTS.contains(&n.as_str()) || jungle_views::SHOTS.contains(&n.as_str());
         if !known {
             eprintln!("skipping {n}, there is no such shot");
         }
@@ -189,9 +190,13 @@ pub fn run(args: &[String]) {
         .map(|body| (body, away_trip::script(Sun::bodies(planet.clone()), body)))
         .collect();
     let range = names.iter().any(|n| range_views::SHOTS.contains(&n.as_str())).then(|| RangeViews::new(planet.clone()));
+    let jungle = names.iter().any(|n| jungle_views::SHOTS.contains(&n.as_str())).then(|| JungleViews::new(planet.clone(), &renderer.forest.placement));
     let trip_of = |n: &str| -> &dyn Script {
         if let Some(range) = range.as_ref().filter(|r| r.shot_time(n).is_some()) {
             return range;
+        }
+        if let Some(jungle) = jungle.as_ref().filter(|j| j.shot_time(n).is_some()) {
+            return jungle;
         }
         away.iter().find(|(body, _)| away_trip::body_of(n) == Some(*body)).map_or(&home, |(_, trip)| &**trip)
     };

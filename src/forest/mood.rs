@@ -225,7 +225,7 @@ impl Mood {
 
     /// Leaves that never see the sun are darker.
     pub fn dim(&self) -> f32 {
-        1.0 - (0.45 * self.hall + 0.5 * self.glade) * (1.0 - self.open) * self.away
+        1.0 - (0.3 * self.hall + 0.35 * self.glade) * (1.0 - self.open) * self.away
     }
 
     /// How much of what creeps over the floor is dead leaves: under a closed roof little else covers it.
@@ -245,7 +245,7 @@ impl Mood {
             Kind::Fern => self.mix(0.5, 0.16, 0.7, 0.6, 0.45) + 0.4 * lit,
             Kind::Accent => self.mix(0.8, 0.1, 2.5, 0.5, 0.1) + lit,
             Kind::Grass => self.mix(0.6, 0.1, 1.0, 0.4, 0.1) + 0.5 * lit,
-            Kind::Carpet => self.mix(0.6, 0.6, 0.9, 0.4, 0.7),
+            Kind::Carpet => self.mix(0.6, 1.0, 0.9, 0.4, 1.0),
             Kind::Fungus => self.mix(1.0, 0.8, 0.2, 0.4, 1.3),
             Kind::Moss => self.mix(1.0, 1.2, 0.8, 0.6, 2.0),
             Kind::Log => self.mix(1.0, 2.0, 1.5, 0.5, 1.5),

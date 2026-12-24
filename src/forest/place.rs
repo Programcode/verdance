@@ -788,6 +788,16 @@ impl Placement {
         if bank > reach || (dir - self.landing).length() * PLANET_RADIUS < NEAR_BANK { 0.0 } else { smooth(reach, reach * 0.35, bank) }
     }
 
+    /// Low plants where people walk stay low enough to look over, however dense they are: nobody wants their face in them.
+    fn below_eyes(&self, shape: usize, scale: f32, away: f32, rng: &mut Rng) -> f32 {
+        let p = &self.plants[shape];
+        if away <= 0.0 || !matches!(p.kind, Kind::Shrub | Kind::Broadleaf | Kind::Fern) {
+            return scale;
+        }
+        let most = scale.min(1.45 * rng.range(0.75, 1.0) / p.height);
+        scale + (most - scale) * away
+    }
+
     /// Growth that spills down a bank to the water and hangs over it.
     fn verge(&self, planet: &Planet, layer: usize, dir: DVec3, s: &Surface, origin: DVec3, rng: &mut Rng) -> Option<Instance> {
         let deep = s.water - s.height;
@@ -810,7 +820,7 @@ impl Placement {
         };
         let shapes = self.shapes(kind);
         let shape = *shapes.get((rng.bits() % shapes.len().max(1) as u64) as usize)?;
-        let scale = rng.range(small, big) * (0.7 + 0.3 * thick);
+        let scale = self.below_eyes(shape, rng.range(small, big) * (0.7 + 0.3 * thick), self.moods.away(dir), rng);
         let up = (dir.as_vec3() + downhill(dir, normal) * rng.range(0.05, 0.4)).normalize();
         let pos = dir * (PLANET_RADIUS + s.height - 0.04 * scale as f64) - origin;
         let warm = rng.range(-0.14, 0.14);
@@ -1052,7 +1062,7 @@ impl Placement {
         small.chain(great)
     }
 
-    /// A log or a boulder too big to step over, as round obstacles.
+    /// What of a small plant, a log or a boulder nobody walks through, as round obstacles.
     pub fn solid(&self, p: &Instance, origin: DVec3) -> Vec<Trunk> {
         let plant = &self.plants[(p.shape_sky_random & 0xfff) as usize];
         let scale = (p.yaw_scale >> 16) as f32 / 4096.0;
@@ -1068,6 +1078,7 @@ impl Placement {
                 let at = |i: i32| base + (along * (i as f32 / steps as f32 * (reach - radius))).as_dvec3();
                 (-steps..=steps).map(|i| Trunk { base: at(i), radius, height }).collect()
             }
+            Kind::Midstorey | Kind::TreeFern => vec![Trunk { base, radius: (plant.trunk_radius * scale).max(0.15), height }],
             _ => Vec::new(),
         }
     }
@@ -1349,6 +1360,7 @@ impl Placement {
             let scale = r.scale.0 + (r.scale.1 - r.scale.0) * size * wild.max(0.35);
             // Everything woody crouches near the tree line.
             let scale = if s.climb > 0.0 && matches!(r.kind, Kind::Midstorey | Kind::TreeFern | Kind::Shrub) { scale * (1.0 - 0.58 * smooth(0.28, 0.56, s.climb)) } else { scale };
+            let scale = self.below_eyes(shape, scale, mood.away, &mut rng);
             let foot = (p.trunk_radius * scale).max(0.05);
             if slope > p.max_slope || (!stone && trunk < foot + 0.1) || (r.kind == Kind::Log && trunk < 2.5) {
                 return None;
@@ -1373,9 +1385,13 @@ impl Placement {
             let mut reach = (LAYERS[layer].range / kind_range(r.kind)) as f32 * if layer == MID { 1.0 } else { 1.0 - 0.35 * mood.away };
             tint *= mood.dim();
             if r.kind == Kind::Carpet && mood.litter() > 0.0 && rng.unit() < mood.litter() {
-                // Old brown leaves, a few of them only just fallen.
+                // Dead leaves, a few of them only just fallen. The shader paints the others brown, see `tinted`.
                 let old = rng.unit();
-                tint = if old < 0.06 { Vec3::new(1.95, 0.75 + 5.0 * old, 0.3) * 0.98 } else { Vec3::new(1.85, 0.72 + 0.25 * old, 0.7) * rng.range(0.6, 1.0) };
+                tint = match old {
+                    _ if old < 0.05 => Vec3::new(1.92, 0.75 + 6.0 * old, 0.3),
+                    _ if old < 0.75 => Vec3::new(1.95, 0.1, rng.unit()),
+                    _ => Vec3::new(1.85, 0.72 + 0.25 * old, 0.7) * rng.range(0.7, 1.0),
+                };
             }
             if r.kind == Kind::Giant {
                 // Under a closed roof nobody sees a fallen one from as far as the chosen ones in the open.

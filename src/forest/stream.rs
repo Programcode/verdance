@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use glam::{DVec3, Vec3, Vec4};
 
-use super::place::{CANOPY, CellId, Heights, Instance, LAYERS, Patch, Placement, SHRUB, Trunk, smooth, square_size};
+use super::place::{CANOPY, CellId, Heights, Instance, LAYERS, MID, Patch, Placement, SHRUB, Trunk, smooth, square_size};
 use crate::planet::Planet;
 use crate::shadow::Glow;
 use crate::view::View;
@@ -46,7 +46,7 @@ struct Loaded {
     glows: Vec<Glow>,
     /// Feet and scale of its canopy trees.
     trees: Vec<(Vec3, f32)>,
-    /// Logs and boulders to bump into.
+    /// Small trees, logs and boulders to bump into.
     solid: Vec<Trunk>,
     born: f64,
 }
@@ -250,7 +250,7 @@ impl Stream {
         }
         let canopy = patch.id.layer as usize == CANOPY;
         let trees = patch.plants.iter().filter(|_| canopy).map(|p| (Vec3::from(p.pos), (p.yaw_scale >> 16) as f32 / 4096.0)).collect();
-        let low = patch.id.layer as usize == SHRUB;
+        let low = matches!(patch.id.layer as usize, MID | SHRUB);
         let solid = patch.plants.iter().filter(|_| low).flat_map(|p| self.placement.solid(p, patch.origin)).collect();
         let tallest = LAYERS[patch.id.layer as usize].tallest as f32;
         let mut pages = Vec::new();
@@ -299,7 +299,7 @@ impl Stream {
         out.truncate(PAGES);
     }
 
-    /// Logs and boulders that reach within `radius` metres of `pos`.
+    /// Small trees, logs and boulders that reach within `radius` metres of `pos`.
     pub fn solid(&self, pos: DVec3, radius: f64) -> impl Iterator<Item = Trunk> {
         let near = self.cells.values().filter_map(move |e| match e {
             Entry::Here(c) if !c.solid.is_empty() && c.origin.distance(pos) < c.radius + radius => Some(&c.solid),
