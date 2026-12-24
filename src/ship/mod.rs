@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use std::sync::mpsc::{Receiver, channel};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DAffine3, DMat3, DQuat, DVec3, Mat3, Vec3, dvec3};
+use glam::{DAffine3, DMat3, DQuat, DVec3, Mat3, Vec3, dvec3, vec3};
 
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
 use crate::planet::{PLANET_RADIUS, Planet};
@@ -23,6 +23,7 @@ mod moving;
 pub mod voyage;
 
 use build::{Build, Size};
+use lamps::Light;
 use voyage::Carry;
 use moving::Mover;
 
@@ -108,8 +109,10 @@ struct Vertex {
     paint: [u8; 4],
     /// Metal, glow, skin, and the way it moves with the way its light beats.
     finish: [u8; 4],
-    /// Light from lamps and from the planet that reaches this spot. See `LIGHT`.
+    /// Light from lamps that reaches this spot, and how much of the sky's. Then what comes in through the openings of the
+    /// rooms: from the world outside, and from the sun on the decks.
     light: [u16; 4],
+    day: [u16; 2],
 }
 
 #[repr(C)]
@@ -122,8 +125,14 @@ struct Uniform {
     failing: [f32; 4],
     /// Rounds of the wave of lamps and of the beacons, 0 to 1. Then the strength of the failing lamp.
     beats: [f32; 4],
+    /// How hard the engines push, and the jets at the bow.
+    drive: [f32; 4],
     /// Rows that put every moving part in its place.
     movers: [[[f32; 4]; 3]; moving::COUNT],
+    /// Light from the world outside, as `lamps::PLANET`, and how strongly the sun shines in. Then that world: its centre
+    /// relative to the eye, and its radius.
+    day: [f32; 4],
+    world: [f32; 4],
 }
 
 type Packed = (Vec<Vertex>, Vec<u32>, Vec<Part>);
@@ -131,15 +140,36 @@ type Packed = (Vec<Vertex>, Vec<u32>, Vec<Part>);
 /// What the ship is doing, as far as drawing it goes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct State {
-    /// How far the lift is on its way up, in seconds. See `lift`.
-    pub lift: f64,
+    /// How far the lift and the car are on their way out, in seconds. See `lift`.
+    pub lifts: [f64; 2],
     /// Where it is and how it lies, once it has left its first berth.
     pub now: Option<Berth>,
-    /// 0 to 1: how hard the engines push.
+    /// 0 to 1: how hard the engines push, and the jets at the bow that stop it.
     pub thrust: f64,
+    pub brake: f64,
+    /// How far the wheel at the helm is turned, radians.
+    pub wheel: f64,
+    /// The worlds it is between, by their places in `Bodies::list`, and how far it has come from one to the other, 0 to 1.
+    pub from: usize,
+    pub to: usize,
+    pub along: f64,
 }
 
 impl State {
+    /// Somewhere on the way from one world to another.
+    pub fn under_way(course: &voyage::Course, time: f64) -> Self {
+        Self {
+            now: Some(course.pose(time)),
+            thrust: course.thrust(time),
+            brake: course.brake(time),
+            wheel: course.helm(time) * 2.4,
+            from: course.from,
+            to: course.to,
+            along: course.along(time),
+            ..Default::default()
+        }
+    }
+
     /// Between two moments, `t` from 0 to 1.
     pub fn lerp(&self, next: &State, t: f64) -> Self {
         let between = |a: f64, b: f64| a + (b - a) * t;
@@ -147,7 +177,15 @@ impl State {
             (Some(a), Some(b)) => Some(Berth { position: a.position.lerp(b.position, t), rotation: a.rotation.slerp(b.rotation, t), ..a }),
             _ => self.now,
         };
-        Self { lift: between(self.lift, next.lift), now, thrust: between(self.thrust, next.thrust) }
+        Self {
+            lifts: [0, 1].map(|i| between(self.lifts[i], next.lifts[i])),
+            now,
+            thrust: between(self.thrust, next.thrust),
+            brake: between(self.brake, next.brake),
+            wheel: between(self.wheel, next.wheel),
+            along: if self.to == next.to { between(self.along, next.along) } else { self.along },
+            ..*self
+        }
     }
 }
 
@@ -179,20 +217,23 @@ pub struct Ship {
     frost_layout: wgpu::BindGroupLayout,
     /// Where the moving parts are in this frame.
     places: [DAffine3; moving::COUNT],
-    /// Metres from the eye to the ship's origin.
+    /// Metres from the eye to the ship's origin, and whether a world stands between.
     away: f64,
+    hidden: bool,
 }
 
 /// Its shape does not depend on the planet, so everything shares one.
 static BUILT: LazyLock<Build> = LazyLock::new(design::build);
 
-/// Beyond this nothing of the ship is drawn, not even its light.
+/// Beyond this only its light is drawn. That shows from every world.
 const FARTHEST: f64 = 3.0e6;
 /// Within this distance shadows are made for the ship.
 pub const NEARBY: f64 = 40_000.0;
 /// The same for the frost at the engines. How many flakes of it there are at most.
 const FROST_RANGE: f64 = 9_000.0;
 const FROST: u32 = 5 * 22;
+/// The same for the engines at work and the jets at the bow.
+const JETS: u32 = 9 * 22;
 
 impl Ship {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, berth: Berth, sun: DVec3) -> Self {
@@ -264,7 +305,7 @@ impl Ship {
             stencil: Default::default(),
             bias: Default::default(),
         };
-        let all = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4, 3 => Uint8x4, 4 => Unorm16x4];
+        let all = wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4, 2 => Unorm8x4, 3 => Uint8x4, 4 => Unorm16x4, 5 => Unorm16x2];
         let target = wgpu::FragmentState {
             module: &lit,
             entry_point: Some("fs"),
@@ -330,7 +371,7 @@ impl Ship {
             frost_layout,
             state: State::default(),
             home: berth,
-            places: moving::places(0.0, 0.0),
+            places: moving::places(0.0, &State::default()),
             berth,
             parts: Vec::new(),
             seen: Vec::new(),
@@ -341,6 +382,7 @@ impl Ship {
             uniform,
             bind_group,
             away: f64::MAX,
+            hidden: false,
         }
     }
 
@@ -363,8 +405,8 @@ impl Ship {
         // The lift takes its lamp along. Those on the platform are far from all others.
         BUILT.lamps.iter().filter(|l| l.shines_on_all).filter_map(move |l| {
             let own = l.pos.as_dvec3();
-            let cabin = (own - lift::HOME.as_dvec3()).abs().cmplt(dvec3(1.5, 3.0, 1.5)).all();
-            let pos = self.berth.outside(if cabin { own + lift::offset(self.state.lift) } else { own });
+            let cabin = [lift::LIFT, lift::CAR].into_iter().find(|i| (own - lift::HOMES[*i].as_dvec3()).abs().cmplt(dvec3(1.5, 3.0, 1.5)).all());
+            let pos = self.berth.outside(own + cabin.map_or(DVec3::ZERO, |i| lift::offset(i, self.state.lifts[i])));
             (near || pos.distance(eye) < 60.0).then_some(Glow { pos, color: l.color, reach: 40.0 })
         })
     }
@@ -401,30 +443,41 @@ impl Ship {
         self.seen.clear();
         let offset = self.berth.position - globals.view.eye;
         self.away = offset.length();
-        if self.away > FARTHEST {
-            return;
-        }
+        // The other worlds are too far off to hide it by themselves.
+        let worlds = [(DVec3::ZERO, crate::planet::PLANET_RADIUS), (globals.moon.center, globals.moon.radius), globals.ember[0]];
+        self.hidden = worlds.iter().any(|(center, radius)| {
+            let to = *center - globals.view.eye;
+            let along = to.dot(offset) / self.away;
+            along > 0.0 && along < self.away && (to.length_squared() - along * along).max(0.0).sqrt() < radius * 0.998
+        });
         let turn = Mat3::from_quat(self.berth.rotation.as_quat());
         let o = offset.as_vec3();
         let rows = [0, 1, 2].map(|i| [turn.x_axis[i], turn.y_axis[i], turn.z_axis[i], o[i]]);
         let time = globals.view.time;
-        self.places = moving::places(time, self.state.lift);
+        self.places = moving::places(time, &self.state);
         let strength = moving::failing(time);
+        let (day, shine, world) = self.daylight(globals);
         let uniform = Uniform {
             rows,
             panes: design::PANES,
             failing: design::FAILING.extend(design::FAILING_LIGHT * strength).to_array(),
             beats: [moving::beat(time, 9.0), moving::beat(time, 3.4), strength, 0.0],
+            drive: [self.state.thrust as f32, self.state.brake as f32, 0.0, 0.0],
             movers: self.places.map(|m| {
                 let (m, o) = (m.matrix3.as_mat3(), m.translation.as_vec3());
                 [0, 1, 2].map(|i| [m.x_axis[i], m.y_axis[i], m.z_axis[i], o[i]])
             }),
+            day: day.extend(shine).to_array(),
+            world: (world.0 - globals.view.eye).as_vec3().extend(world.1 as f32).to_array(),
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         let planes = side_planes(&globals.frame.view_proj);
         let shown = self.parts.iter().filter(|p| {
             let near = offset + self.berth.rotation * self.places[p.mover as usize].transform_point3(p.middle.as_dvec3());
-            near.length() - p.radius as f64 <= range(p.size)
+            let far = near.length() - p.radius as f64;
+            self.away < FARTHEST
+                && far <= range(p.size)
+                && (p.size != Size::Far || far > 440.0)
                 && planes.iter().all(|s| s.dot(near.as_vec3().extend(1.0)) > -p.radius)
         });
         for p in shown {
@@ -432,17 +485,44 @@ impl Ship {
         }
     }
 
-    pub fn draw(&self, shadow: &Shadow, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
-        if self.away > FARTHEST {
-            return;
+    /// What the windows look out at: its light, how strongly the sun shines in, and the world itself. `lamps` worked all
+    /// that out for the first berth, so there it is just that.
+    fn daylight(&self, globals: &Globals) -> (Vec3, f32, (DVec3, f64)) {
+        let planet = (DVec3::ZERO, crate::planet::PLANET_RADIUS);
+        if self.state.now.is_none() {
+            return (lamps::PLANET, 1.0, planet);
         }
+        let sun = globals.view.sun_dir.as_dvec3();
+        // The same as `planetshine` and `moon_bounce` in atmosphere.wgsl, on a wall with the windows' outlook.
+        let falls = |berth: &Berth, world: (DVec3, f64), glows: f64| {
+            let away = berth.position - world.0;
+            let up = away.normalize();
+            let size = (world.1 / away.length()).powi(2).min(1.0);
+            let facing = -up.dot(berth.rotation * DVec3::X);
+            size * (up.dot(sun).max(0.0) + glows) * (facing.max(0.0) * (1.0 - size) + (0.5 + 0.5 * facing) * size)
+        };
+        let home = falls(&self.home, planet, 0.05).max(0.05);
+        let (moon, ember) = ((globals.moon.center, globals.moon.radius), globals.ember[0]);
+        let shares = [(planet, lamps::PLANET, 0.05), (moon, vec3(1.7, 1.55, 1.38), 0.0), (ember, vec3(0.9, 0.42, 0.22), 0.5)];
+        let day = shares.iter().map(|(world, color, glows)| *color * (falls(&self.berth, *world, *glows) / home) as f32).sum::<Vec3>();
+        let shine = |berth: &Berth| {
+            let own = berth.rotation.inverse() * sun;
+            own.x.max(0.0) * (own.y * 8.0).clamp(0.0, 1.0)
+        };
+        let shine = (shine(&self.berth) / shine(&self.home).max(0.05)).min(1.5) as f32;
+        let wide = |w: &(DVec3, f64)| w.1 / w.0.distance(self.berth.position);
+        let world = [planet, moon, ember].into_iter().max_by(|a, b| wide(a).total_cmp(&wide(b))).unwrap();
+        (day, shine, world)
+    }
+
+    pub fn draw(&self, shadow: &Shadow, globals: &Globals, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         if !self.seen.is_empty() {
             pass.set_pipeline(&self.pipeline);
             self.triangles(pass, &self.seen);
         }
-        if self.away > 30_000.0 {
+        if self.away > 30_000.0 && !self.hidden {
             pass.set_pipeline(&self.spark);
             pass.set_bind_group(2, &self.bind_group, &[]);
             pass.draw(0..4, 0..1);
@@ -455,7 +535,7 @@ impl Ship {
         }
         let mut ranges = Vec::new();
         for p in &self.parts {
-            let wide = [f64::MAX, 8.0, 0.4, 0.4][p.size as usize];
+            let wide = [f64::MAX, 8.0, 0.4, 0.4, 0.0][p.size as usize];
             if cascade.texel < wide && cascade.touches(self.berth.outside(self.places[p.mover as usize].transform_point3(p.middle.as_dvec3())), p.radius as f64) {
                 add(&mut ranges, p);
             }
@@ -481,7 +561,8 @@ impl Ship {
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &depth, &[]);
         pass.set_bind_group(2, &self.bind_group, &[]);
-        pass.draw(0..6, 0..FROST);
+        let jets = if self.state.thrust + self.state.brake > 0.0 { JETS } else { 0 };
+        pass.draw(0..6, 0..FROST + jets);
     }
 
     /// Use everything without drawing it. See `Renderer::keep_at_hand`.
@@ -527,11 +608,12 @@ fn range(size: Size) -> f64 {
         Size::Large => 12_000.0,
         Size::Small => 900.0,
         Size::Inside => 500.0,
+        Size::Far => 400_000.0,
     }
 }
 
 /// Sort triangles into parts of the same size that lie together.
-fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
+fn pack(build: &Build, light: &[Light]) -> Packed {
     let cell = |size| if size == Size::Inside { 24.0 } else { 160.0 };
     let mut keyed: Vec<((Size, Mover), [i32; 3], [u32; 3])> = (build.triangles.iter())
         .map(|(t, size)| {
@@ -555,6 +637,7 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
         parts.push(Part { size, mover, middle, radius, indices: start..indices.len() as u32 });
     }
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let half = |v: f32| ((v / lamps::BRIGHTEST).clamp(0.0, 1.0).sqrt() * 65_535.0) as u16;
     let vertices = (build.corners.iter().zip(light))
         .map(|(c, light)| {
             let n = (c.normal * 127.0).round();
@@ -563,7 +646,8 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
                 normal: [n.x as i8, n.y as i8, n.z as i8, 0],
                 paint: [c.paint.color[0].sqrt(), c.paint.color[1].sqrt(), c.paint.color[2].sqrt(), c.paint.rough].map(byte),
                 finish: [byte(c.paint.metal), (c.paint.glow * 8.0).min(255.0) as u8, c.paint.skin as u8, c.mover as u8 | (c.paint.beat as u8) << 4],
-                light: light.map(|v| ((v / lamps::BRIGHTEST).clamp(0.0, 1.0).sqrt() * 65_535.0) as u16),
+                light: light.lamps.extend(light.sky * lamps::BRIGHTEST).to_array().map(half),
+                day: [light.planet, light.sun].map(half),
             }
         })
         .collect();
@@ -573,7 +657,7 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
 /// Where the tender is after `time` seconds, on the ship's own axes.
 #[cfg(test)]
 pub fn tender_place(time: f64) -> DVec3 {
-    moving::places(time, 0.0)[Mover::Tender as usize].transform_point3(moving::DOCK)
+    moving::places(time, &State::default())[Mover::Tender as usize].transform_point3(moving::DOCK)
 }
 
 /// The ship as something to bump into and stand on, in its place over the coast.

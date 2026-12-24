@@ -13,10 +13,12 @@ use super::Berth;
 const TURN: f64 = 26.0;
 /// It starts to move while it still turns, and stops before it has turned back.
 const HEAD_START: f64 = 9.0;
-/// Seconds on the move.
-const CROSS: f64 = 82.0;
-/// The whole voyage.
-pub const SECONDS: f64 = CROSS + 2.0 * HEAD_START;
+/// Seconds to leave one world behind, and to come to the other. The second is what people watch from the helm.
+const LEAVE: f64 = 29.0;
+const APPROACH: f64 = 43.0;
+/// When one goes over into the other, and the whole voyage.
+pub const MIDDLE: f64 = HEAD_START + LEAVE;
+pub const SECONDS: f64 = LEAVE + APPROACH + 2.0 * HEAD_START;
 /// Metres. Speed grows with the distance from either end in units of this, so worlds fall away and grow evenly.
 const PACE: f64 = 420_000.0;
 /// Seconds to gather way.
@@ -34,20 +36,29 @@ pub struct Course {
     pub from: usize,
     pub to: usize,
     ends: [Berth; 2],
-    /// How it lies on the way: bow ahead, windows to the sun.
-    between: DQuat,
+    /// Middle of the world it goes to, which the bow points at on the way, and the way to the side it keeps.
+    ahead: DVec3,
+    side: DVec3,
     /// Places at even distances, and how long the way is.
     way: Arc<Vec<DVec3>>,
     long: f64,
+    /// How quickly speed grows on leaving, and falls on the approach, per second.
+    rates: [f64; 2],
+}
+
+/// Time that starts slowly.
+fn soft(t: f64) -> f64 {
+    if t < SOFT { t * t * t / (SOFT * SOFT) * (1.0 - 0.5 * t / SOFT) } else { t - SOFT * 0.5 }
 }
 
 impl Course {
-    /// `up` points away from the worlds at both ends.
+    /// Each end is a world, the berth there, and the middle of that world.
     pub fn new(from: (usize, Berth, DVec3), to: (usize, Berth, DVec3), sun: DVec3) -> Self {
         let (a, d) = (from.1.position, to.1.position);
+        let (rise, drop) = ((a - from.2).normalize(), (d - to.2).normalize());
         let far = a.distance(d);
         // Straight up from one world and straight down on the other, so that it never passes through either.
-        let (b, c) = (a + from.2 * far * 0.30, d + to.2 * far * 0.30);
+        let (b, c) = (a + rise * far * 0.30, d + drop * far * 0.30);
         let point = |t: f64| {
             let u = 1.0 - t;
             a * u * u * u + b * 3.0 * u * u * t + c * 3.0 * u * t * t + d * t * t * t
@@ -71,46 +82,57 @@ impl Course {
             })
             .collect();
         way.push(d);
-        let back = (a - d).normalize();
-        let side = sun.reject_from(back).try_normalize().unwrap_or(back.any_orthonormal_vector());
-        let between = DQuat::from_mat3(&DMat3::from_cols(side, back.cross(side), back));
-        Self { from: from.0, to: to.0, ends: [from.1, to.1], between, way: Arc::new(way), long }
+        // Where both halves meet they are equally fast.
+        let rates = |met: f64| [(1.0 + met / PACE).ln() / soft(LEAVE), (1.0 + (long - met) / PACE).ln() / soft(APPROACH)];
+        let (mut low, mut high) = (0.0, long);
+        for _ in 0..60 {
+            let met = (low + high) * 0.5;
+            let [a, b] = rates(met);
+            if a * (met + PACE) < b * (long - met + PACE) { low = met } else { high = met }
+        }
+        // It comes down on the other world bow first, so it only ever pitches about this.
+        let side = (d - a).cross(drop).try_normalize().unwrap_or((d - a).any_orthonormal_vector());
+        let side = if side.dot(sun) < 0.0 { -side } else { side };
+        Self { from: from.0, to: to.0, ends: [from.1, to.1], ahead: to.2, side, way: Arc::new(way), long, rates: rates(low) }
     }
 
     /// Metres gone after so many seconds on the move.
     fn gone(&self, time: f64) -> f64 {
-        let half = CROSS * 0.5;
-        // Time that starts slowly.
-        let soft = |t: f64| if t < SOFT { t * t * t / (SOFT * SOFT) * (1.0 - 0.5 * t / SOFT) } else { t - SOFT * 0.5 };
-        let rate = (1.0 + self.long * 0.5 / PACE).ln() / soft(half);
-        let near = |t: f64| PACE * ((rate * soft(t)).exp() - 1.0);
-        let t = time.clamp(0.0, CROSS);
-        if t < half { near(t) } else { self.long - near(CROSS - t) }
+        let near = |t: f64, rate: f64| PACE * ((rate * soft(t)).exp() - 1.0);
+        let t = time.clamp(0.0, LEAVE + APPROACH);
+        if t < LEAVE { near(t, self.rates[0]) } else { self.long - near(LEAVE + APPROACH - t, self.rates[1]) }
     }
 
     /// Where the ship is and how it lies, `time` seconds after the start.
     pub fn pose(&self, time: f64) -> Berth {
-        let t = time - HEAD_START;
-        let at = (self.gone(t) / self.long).clamp(0.0, 1.0) * (self.way.len() - 1) as f64;
+        let at = self.along(time) * (self.way.len() - 1) as f64;
         let i = (at as usize).min(self.way.len() - 2);
         let position = self.way[i].lerp(self.way[i + 1], at - i as f64);
-        let near = |q: DQuat| if q.dot(self.between) < 0.0 { -q } else { q };
+        let back = (position - self.ahead).normalize();
+        let side = self.side.reject_from(back).normalize();
+        let between = DQuat::from_mat3(&DMat3::from_cols(side, back.cross(side), back));
+        let near = |q: DQuat| if q.dot(between) < 0.0 { -q } else { q };
         let rotation = if time < SECONDS * 0.5 {
-            near(self.ends[0].rotation).slerp(self.between, ease(time / TURN))
+            near(self.ends[0].rotation).slerp(between, ease(time / TURN))
         } else {
-            self.between.slerp(near(self.ends[1].rotation), ease((time - SECONDS + TURN) / TURN))
+            between.slerp(near(self.ends[1].rotation), ease((time - SECONDS + TURN) / TURN))
         };
         Berth { position, rotation, coast: self.ends[(time > SECONDS * 0.5) as usize].coast }
     }
 
-    /// 0 to 1: how hard the engines push.
+    /// 0 to 1: how much of the way is behind it.
+    pub fn along(&self, time: f64) -> f64 {
+        (self.gone(time - HEAD_START) / self.long).clamp(0.0, 1.0)
+    }
+
+    /// 0 to 1: how hard the engines push. They go dark before the middle of the way.
     pub fn thrust(&self, time: f64) -> f64 {
-        let on = |t: f64| ease(t / 7.0);
-        // Hard at first, then idling, and hard again to slow down.
-        let t = time - HEAD_START * 0.5;
-        let end = SECONDS - HEAD_START;
-        let burn = on(t) * (1.0 - 0.65 * on(t - 24.0)) + 0.65 * on(time - end + 34.0);
-        (burn * (1.0 - on(time - end + 4.0))).clamp(0.0, 1.0)
+        ease((time - 3.0) / 7.0) * (1.0 - ease((time - MIDDLE + 9.0) / 8.0))
+    }
+
+    /// 0 to 1: how hard the jets at the bow slow it down, once the other world comes closer.
+    pub fn brake(&self, time: f64) -> f64 {
+        ease((time - MIDDLE - 6.0) / 5.0) * (1.0 - ease((time - SECONDS + 12.0) / 7.0))
     }
 
     /// How fast it turns, -1 to 1, for the wheel at the helm.

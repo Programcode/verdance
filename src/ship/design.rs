@@ -64,11 +64,10 @@ const GALLERY_HIGH: Vec3 = vec3(62.0, 15.5, -63.5);
 /// The tall window: z, y, z, y.
 const WINDOW: [f32; 4] = [-85.0, 0.55, -65.5, 14.4];
 
-/// Where the lift opens into the hall.
-const LIFT_DOOR: [f32; 2] = [-44.2, -41.8];
-/// The shaft, from its pit to the collar on the roof.
-const SHAFT_LOW: Vec3 = vec3(40.2, -1.4, -44.6);
-const SHAFT_HIGH: Vec3 = vec3(43.4, 49.2, -41.4);
+/// Where the lift and the car open into the hall.
+const LINE_DOORS: [[f32; 2]; 2] = [[-44.2, -41.8], [-51.8, -49.4]];
+/// Their shafts, from the pit to the collar on the roof.
+const SHAFTS: [[Vec3; 2]; 2] = [[vec3(40.2, -1.4, -44.6), vec3(43.4, 49.2, -41.4)], [vec3(47.2, -1.4, -52.2), vec3(50.4, 45.4, -49.0)]];
 /// The lamp in the hall that is about to give up, and its light.
 pub const FAILING: Vec3 = vec3(46.5, 1.9, -41.1);
 pub const FAILING_LIGHT: f32 = 17.0;
@@ -97,9 +96,12 @@ pub fn build() -> Build {
     bay(&mut b);
     hall(&mut b);
     gallery(&mut b);
-    lift_way(&mut b);
-    cabin(&mut b);
+    for line in [lift::LIFT, lift::CAR] {
+        lift_way(&mut b, line);
+        cabin(&mut b, line);
+    }
     platform(&mut b);
+    helm(&mut b);
     solids(&mut b);
     b
 }
@@ -388,8 +390,8 @@ fn ends(b: &mut Build) {
         };
         b.loft(&rings(0.0), false, |_, _| DARK);
         let throat = |k: usize| match k {
-            0 => Paint::lamp([1.0, 0.16, 0.03], 2.4),
-            1 => Paint::lamp([0.8, 0.13, 0.03], 0.7),
+            0 => Paint::lamp([1.0, 0.16, 0.03], 2.4).beating(Beat::Drive),
+            1 => Paint::lamp([0.8, 0.13, 0.03], 0.7).beating(Beat::Drive),
             _ => Paint { skin: Skin::Plain, ..DARK },
         };
         inner(b, &rings(-0.8), throat);
@@ -443,22 +445,11 @@ fn ends(b: &mut Build) {
     b.wall(vec3(-31.0, LINE - 38.0, -REACH - 60.0), vec3(31.0, LINE + 19.0, -REACH + 54.0));
     b.wall(vec3(-20.0, LINE - 28.0, -REACH - 120.0), vec3(20.0, LINE + 12.0, -REACH - 60.0));
     b.wall(vec3(-10.0, LINE - 19.0, -REACH - 172.0), vec3(10.0, LINE + 7.0, -REACH - 120.0));
-    let helm = |y: f32, k: f32, z: f32| {
-        [(13.0f32, 24.0f32), (13.0, -8.0), (7.0, -18.0), (-7.0, -18.0), (-13.0, -8.0), (-13.0, 24.0)]
-            .map(|(x, d)| vec3(x * k, LINE + y, -REACH - 4.0 + d * k + z)).to_vec()
-    };
-    b.loft(&[helm(15.0, 1.1, 0.0), helm(26.0, 1.0, 0.0)], true, |_, _| HULL);
-    b.loft(&[helm(26.0, 1.0, 0.0), helm(29.6, 1.14, -1.0)], true, |_, _| Paint::lamp([1.0, 0.62, 0.30], 2.6));
-    b.loft(&[helm(29.6, 1.22, -1.0), helm(31.6, 1.18, -1.0), helm(33.0, 0.9, 0.0)], true, |_, _| CREAM);
-    b.wall(vec3(-16.0, LINE + 15.0, -REACH - 28.0), vec3(16.0, LINE + 33.0, -REACH + 26.0));
-    b.size = Size::Large;
-    for w in helm(26.0, 1.0, 0.0).windows(2) {
-        for k in 0..6 {
-            let p = w[0].lerp(w[1], k as f32 / 6.0);
-            let out = (p - vec3(0.0, p.y, -REACH - 4.0)) * 0.14;
-            b.beam(p, p + out + vec3(0.0, 3.6, -1.0), 0.45, 0.45, Vec3::Z, DARK);
-        }
-    }
+    // The helm itself is a room, see `helm`. This is what carries it, and its roof.
+    let floor = HELM_FLOOR - LINE;
+    b.loft(&[helm_ring(floor - 11.0, 1.1, 0.0), helm_ring(floor - 0.05, 1.0, 0.0)], true, |_, _| HULL);
+    b.loft(&[helm_ring(floor + HELM_TALL, 1.22, -1.0), helm_ring(floor + HELM_TALL + 2.0, 1.18, -1.0), helm_ring(floor + HELM_TALL + 3.4, 0.9, 0.0)], true, |_, _| CREAM);
+    b.nets.push(Solid { low: vec3(-16.0, LINE + 15.0, -REACH - 28.0).as_dvec3(), high: vec3(20.5, LINE + 33.0, -REACH + 26.0).as_dvec3() });
     b.pipe(&[vec3(0.0, LINE + 33.0, -REACH), vec3(0.0, LINE + 96.0, -REACH + 16.0)], 0.7, 6, STEEL);
     b.block(vec3(-0.9, LINE + 95.0, -REACH + 15.0), vec3(0.9, LINE + 96.8, -REACH + 17.0), RED);
     for s in [-1.0f32, 1.0] {
@@ -561,11 +552,11 @@ fn house(b: &mut Build) {
     for i in 1..9 {
         let j = (i + 1) % 9;
         if i == 1 {
-            // The lift comes out here.
+            // The lift and the car come out here.
             let (up, wide) = (p[j] - p[i], p[i].x - p[j].x);
             let at = |x: f32| (p[i].x - x) / wide * up.length();
-            let hole = [at(SHAFT_HIGH.x), SHAFT_LOW.z - bow, at(SHAFT_LOW.x), SHAFT_HIGH.z - bow];
-            b.sheet(p[i], up, q[i] - p[i], &[hole], 400.0, paint(i));
+            let holes = SHAFTS.map(|[low, high]| [at(high.x), low.z - bow, at(low.x), high.z - bow]);
+            b.sheet(p[i], up, q[i] - p[i], &holes, 400.0, paint(i));
             continue;
         }
         b.face(&[p[i], p[j], q[j], q[i]], paint(i));
@@ -599,10 +590,14 @@ fn house(b: &mut Build) {
             let j = (i + 1) % 9;
             let (a, e) = (section(z + 0.7, 1.0), section(z + 14.3, 1.0));
             // Nothing is bolted over people's windows.
-            if i == 1 && a[0].z < SHAFT_LOW.z && e[0].z > SHAFT_HIGH.z {
-                // Nor over the lift. The rest of the plates stay the same as if it were not there.
+            let shaft = SHAFTS.iter().position(|[low, high]| i == 1 && a[0].z < low.z && e[0].z > high.z);
+            if let Some(shaft) = shaft {
+                // Nor over the shafts. The rest of the plates stay the same as if they were not there.
                 plating(&mut Build::new(), [e[i], a[i], a[j], e[j]], &mut dice, paint(i));
-                plating(b, [e[i], a[i], a[i].lerp(a[j], 0.8), e[i].lerp(e[j], 0.8)], &mut Dice(11), paint(i));
+                for (from, to) in [&[(0.0, 0.8)][..], &[(0.0, 0.52), (0.75, 1.0)]][shaft] {
+                    let at = |r: &Vec<Vec3>, t: f32| r[i].lerp(r[j], t);
+                    plating(b, [at(&e, *from), at(&a, *from), at(&a, *to), at(&e, *to)], &mut Dice(11), paint(i));
+                }
             } else if i != 4 {
                 plating(b, [e[i], a[i], a[j], e[j]], &mut dice, paint(i));
             }
@@ -1158,13 +1153,13 @@ fn hall(b: &mut Build) {
     lining(b, DOOR, DOOR_TOP, [high.z, BAY_LOW.z], RIB);
     lining(b, DOOR, DOOR_TOP, [GALLERY_HIGH.z, low.z], RIB);
     let door = [DOOR[0], 0.0, DOOR[1], DOOR_TOP];
-    let [z0, z1] = LIFT_DOOR;
-    b.room(low, high, &[(4, door), (5, door), (0, [0.0, z0, DOOR_TOP, z1])], 0.6, [WALL, WALL, FLOOR, CEILING, LOWER, LOWER]);
+    let hole = |i: usize| [0.0, LINE_DOORS[i][0], DOOR_TOP, LINE_DOORS[i][1]];
+    b.room(low, high, &[(4, door), (5, door), (0, hole(0)), (1, hole(1))], 0.6, [WALL, WALL, FLOOR, CEILING, LOWER, LOWER]);
     // Padded lower walls.
-    for (x, s) in [(low.x, 1.0f32), (high.x, -1.0)] {
+    for (x, s, [z0, z1]) in [(low.x, 1.0f32, LINE_DOORS[0]), (high.x, -1.0, LINE_DOORS[1])] {
         let mut z = low.z + 0.5;
         while z < high.z - 1.5 {
-            if s > 0.0 && z + 3.3 > z0 && z < z1 {
+            if z + 3.3 > z0 && z < z1 {
                 z += 3.8;
                 continue;
             }
@@ -1174,9 +1169,8 @@ fn hall(b: &mut Build) {
             }
             z += 3.8;
         }
-        // In two pieces where the lift opens.
-        let pieces = if s > 0.0 { vec![[low.z, z0 - 0.35], [z1 + 0.35, high.z]] } else { vec![[low.z, high.z]] };
-        for [from, to] in &pieces {
+        // In two pieces, because the lift or the car opens there.
+        for [from, to] in &[[low.z, z0 - 0.35], [z1 + 0.35, high.z]] {
             b.pipe(&[vec3(x + s * 0.16, 1.12, from + 0.3), vec3(x + s * 0.16, 1.12, to - 0.3)], 0.022, 8, BRASS);
             b.wall(vec3(x, 0.0, *from), vec3(x + s * 0.1, 3.0, *to));
         }
@@ -1375,7 +1369,8 @@ fn solids(b: &mut Build) {
     b.decks.push(deck(HALL_LOW, HALL_HIGH));
     b.decks.push(deck(vec3(DOOR[0], 0.0, GALLERY_HIGH.z - 0.1), vec3(DOOR[1], 0.0, HALL_LOW.z + 0.1)));
     b.decks.push(deck(GALLERY_LOW, GALLERY_HIGH));
-    b.decks.push(deck(SHAFT_LOW, SHAFT_HIGH.with_x(HALL_LOW.x + 0.1)));
+    b.decks.push(deck(SHAFTS[0][0], SHAFTS[0][1].with_x(HALL_LOW.x + 0.1)));
+    b.decks.push(deck(SHAFTS[1][0].with_x(HALL_HIGH.x - 0.1), SHAFTS[1][1]));
 
     let top = LINE - TALL - 1.0;
     // The lander's ball dips under the deck when it stands, so what carries the deck starts a little lower.
@@ -1396,14 +1391,20 @@ fn solids(b: &mut Build) {
     wall([SIDE - 1.6, under, -MOUTH], [SIDE - 0.6, 0.9, MOUTH]);
     // Between bay and gallery, on both sides of the hall and over it.
     wall([-60.0, under, GALLERY_LOW.z], [GALLERY_LOW.x, top, BAY_LOW.z]);
-    let (s, e) = (SHAFT_LOW, SHAFT_HIGH);
+    let ([s, e], [z0, z1]) = (SHAFTS[0], LINE_DOORS[0]);
     wall([GALLERY_LOW.x, under, HALL_LOW.z], [HALL_LOW.x, top, s.z]);
     wall([GALLERY_LOW.x, under, e.z], [HALL_LOW.x, top, HALL_HIGH.z]);
     wall([GALLERY_LOW.x, under, s.z], [s.x, top, e.z]);
     wall([e.x, DOOR_TOP, s.z], [HALL_LOW.x, top, e.z]);
-    wall([e.x, under, s.z], [HALL_LOW.x, top, LIFT_DOOR[0]]);
-    wall([e.x, under, LIFT_DOOR[1]], [HALL_LOW.x, top, e.z]);
-    wall([HALL_HIGH.x, under, HALL_LOW.z], [SIDE, top, HALL_HIGH.z]);
+    wall([e.x, under, s.z], [HALL_LOW.x, top, z0]);
+    wall([e.x, under, z1], [HALL_LOW.x, top, e.z]);
+    let ([s, e], [z0, z1]) = (SHAFTS[1], LINE_DOORS[1]);
+    wall([HALL_HIGH.x, under, HALL_LOW.z], [SIDE, top, s.z]);
+    wall([HALL_HIGH.x, under, e.z], [SIDE, top, HALL_HIGH.z]);
+    wall([e.x, under, s.z], [SIDE, top, e.z]);
+    wall([HALL_HIGH.x, DOOR_TOP, s.z], [s.x, top, e.z]);
+    wall([HALL_HIGH.x, under, s.z], [s.x, top, z0]);
+    wall([HALL_HIGH.x, under, z1], [s.x, top, e.z]);
     wall([HALL_LOW.x, HALL_HIGH.y, HALL_LOW.z], [HALL_HIGH.x, top, HALL_HIGH.z]);
     for (z0, z1) in [(HALL_HIGH.z, BAY_LOW.z), (GALLERY_HIGH.z, HALL_LOW.z)] {
         wall([-6.0, under, z0], [DOOR[0], top, z1]);
@@ -1476,15 +1477,18 @@ fn left_behind(b: &mut Build) {
     b.tapered(&[(s(0.9), 0.056), (s(1.03), 0.056)], 12, lining);
 }
 
-/// The shaft from the hall to the roof, the rail from there along the cable, and what holds it.
-fn lift_way(b: &mut Build) {
-    let (low, high) = (SHAFT_LOW, SHAFT_HIGH);
-    let [z0, z1] = LIFT_DOOR;
+/// A shaft from the hall to the roof, the rail from there on, and what holds it.
+fn lift_way(b: &mut Build, line: usize) {
+    let [low, high] = SHAFTS[line];
+    let [z0, z1] = LINE_DOORS[line];
+    // The way out of the door, and where that is in the wall of the hall.
+    let s = lift::DOORS[line];
+    let (inner, wall) = if s > 0.0 { (high.x, HALL_LOW.x) } else { (low.x, HALL_HIGH.x) };
     b.size = Size::Inside;
     b.room = 2;
-    let holes = [(1, [0.0, z0, DOOR_TOP, z1]), (3, [low.x, low.z, high.x, high.z])];
+    let holes = [(if s > 0.0 { 1 } else { 0 }, [0.0, z0, DOOR_TOP, z1]), (3, [low.x, low.z, high.x, high.z])];
     b.room(low, high, &holes, 1.6, [LOWER, LOWER, LOWER, LOWER, LOWER, LOWER]);
-    for k in 0..11 {
+    for k in 0..[11, 10][line] {
         let y = 4.6 + k as f32 * 4.2;
         // Rings, and lamps that go by on both sides.
         for (a, e) in [
@@ -1499,61 +1503,84 @@ fn lift_way(b: &mut Build) {
         let m = (low + high) * 0.5;
         b.lamps.push(Lamp { pos: vec3(m.x, y + 0.25, m.z), color: Vec3::from(WARM) * 18.0, facing: Vec3::ZERO, shines_on_all: false });
     }
-    // The door in the hall: a frame, a sill, and an arrow that says where it goes.
-    let x = HALL_LOW.x;
+    // The door in the hall: a frame, a sill, and an arrow that says where it goes: up, or towards the bow.
     for (a, e) in [([0.0, z0 - 0.3], [DOOR_TOP + 0.3, z0]), ([0.0, z1], [DOOR_TOP + 0.3, z1 + 0.3]), ([DOOR_TOP, z0], [DOOR_TOP + 0.3, z1])] {
-        b.block(vec3(high.x - 0.02, a[0], a[1]), vec3(x + 0.2, e[0], e[1]), FRAME);
+        b.block(vec3(inner - s * 0.02, a[0], a[1]), vec3(wall + s * 0.2, e[0], e[1]), FRAME);
     }
-    b.block(vec3(high.x - 0.04, -0.1, z0), vec3(x + 0.05, 0.004, z1), STEEL);
+    b.block(vec3(inner - s * 0.04, -0.1, z0), vec3(wall + s * 0.05, 0.004, z1), STEEL);
     let m = (z0 + z1) * 0.5;
-    let arrow = |x: f32| [vec3(x, DOOR_TOP + 0.07, m - 0.13), vec3(x, DOOR_TOP + 0.07, m + 0.13), vec3(x, DOOR_TOP + 0.24, m)];
-    b.solid(&[arrow(x + 0.19), arrow(x + 0.22)], Paint::lamp(PALE, 12.0));
-    b.lamps.push(Lamp { pos: vec3(x + 0.6, DOOR_TOP, m), color: Vec3::from(PALE) * 5.0, facing: Vec3::ZERO, shines_on_all: false });
+    let shape = [[(-0.13f32, 0.07f32), (0.13, 0.07), (0.0, 0.24)], [(0.09, 0.02), (0.09, 0.28), (-0.09, 0.15)]][line];
+    let arrow = |x: f32| shape.map(|(z, y)| vec3(x, DOOR_TOP + y, m + z));
+    b.solid(&[arrow(wall + s * 0.19), arrow(wall + s * 0.22)], Paint::lamp(PALE, 12.0));
+    b.lamps.push(Lamp { pos: vec3(wall + s * 0.6, DOOR_TOP, m), color: Vec3::from(PALE) * 5.0, facing: Vec3::ZERO, shines_on_all: false });
 
     // A collar where it leaves the roof.
     b.room = 0;
     b.size = Size::Large;
-    let (g, t) = (0.03, 0.6);
+    let (g, t, foot) = [(0.03, 0.6, 45.2), (0.03, 0.3, 40.6)][line];
     for (a, e) in [
         ([low.x - t, low.z - t], [low.x - g, high.z + t]), ([high.x + g, low.z - t], [high.x + t, high.z + t]),
         ([low.x - g, low.z - t], [high.x + g, low.z - g]), ([low.x - g, high.z + g], [high.x + g, high.z + t]),
     ] {
-        b.block(vec3(a[0], 45.2, a[1]), vec3(e[0], high.y, e[1]), RUST);
+        b.block(vec3(a[0], foot, a[1]), vec3(e[0], high.y, e[1]), RUST);
     }
-    // The rail runs beside the cabin, on the side of the cable.
-    let beside = vec3(-1.55, 1.2, 0.0);
-    let way: Vec<Vec3> = lift::path().iter().map(|p| *p + beside).collect();
+    // The rail runs beside the cabin, across from its door.
+    let beside = vec3(-1.55 * s, 1.2, 0.0);
+    let way: Vec<Vec3> = lift::path(line).iter().map(|p| *p + beside).collect();
     let out = way.iter().position(|p| p.y > high.y - 1.0).unwrap();
     b.room = 2;
     b.pipe(&[way[0], way[out]], 0.09, 8, PIPE);
     b.room = 0;
     let thin: Vec<Vec3> = way[out..].iter().step_by(4).chain([&way[way.len() - 1]]).copied().collect();
     b.pipe(&thin, 0.14, 6, FRAME);
-    for i in 5..=13 {
-        // On the clamps of the cable.
-        let c = cable(1.0, i as f32 * -FIELD);
-        let r = way.iter().min_by(|a, e| (a.z - c.z).abs().total_cmp(&(e.z - c.z).abs())).unwrap();
-        b.beam(c, *r, 0.5, 0.5, Vec3::Z, STEEL);
-        b.beam(c - Vec3::Y * 1.6, *r, 0.25, 0.25, Vec3::Z, STEEL);
+    let near = |z: f32| *way.iter().min_by(|a, e| (a.z - z).abs().total_cmp(&(e.z - z).abs())).unwrap();
+    let above = |y: f32| *way.iter().find(|p| p.y > y).unwrap();
+    if line == lift::LIFT {
+        for i in 5..=13 {
+            // On the clamps of the cable.
+            let c = cable(1.0, i as f32 * -FIELD);
+            let r = near(c.z);
+            b.beam(c, r, 0.5, 0.5, Vec3::Z, STEEL);
+            b.beam(c - Vec3::Y * 1.6, r, 0.25, 0.25, Vec3::Z, STEEL);
+        }
+        // The bend stands on legs of its own.
+        for y in [58.0f32, 68.0, 78.0] {
+            let r = above(y);
+            b.beam(vec3(WIDE + 1.0, LINE + TALL - 3.0, r.z), r, 0.6, 0.6, Vec3::Z, STEEL);
+            b.beam(vec3(38.0, 47.8, r.z), r, 0.45, 0.45, Vec3::Z, STEEL);
+        }
+        return;
     }
-    // The bend stands on legs of its own.
-    for y in [58.0f32, 68.0, 78.0] {
-        let r = way.iter().find(|p| p.y > y).unwrap();
-        b.beam(vec3(WIDE + 1.0, LINE + TALL - 3.0, r.z), *r, 0.6, 0.6, Vec3::Z, STEEL);
-        b.beam(vec3(38.0, 47.8, r.z), *r, 0.45, 0.45, Vec3::Z, STEEL);
+    // On posts that reach out from the bridge under the car, with a lamp on each.
+    for i in 5..=29 {
+        let r = near(i as f32 * -FIELD);
+        let foot = vec3(r.x + 0.6, LINE + TALL + 0.9, r.z);
+        b.beam(vec3(WIDE, foot.y - 0.4, r.z), foot, 0.5, 0.5, Vec3::Z, STEEL);
+        b.beam(foot, foot.with_y(r.y + 0.4), 0.3, 0.3, Vec3::Z, STEEL);
+        b.beam(r, vec3(foot.x, r.y, r.z), 0.2, 0.2, Vec3::Z, STEEL);
+        b.block(foot.with_y(r.y + 0.4) - vec3(0.14, 0.0, 0.14), foot.with_y(r.y + 0.62) + vec3(0.14, 0.0, 0.14), Paint::lamp(WARM, 18.0));
     }
+    for y in [56.0f32, 65.0, 71.0] {
+        let r = above(y);
+        let roof = (34.0 + (SIDE - r.x) / 24.0 * 14.0).min(LINE - TALL - 1.0);
+        b.beam(vec3(r.x + 0.5, roof - 0.5, r.z), r + Vec3::X * 0.5, 0.45, 0.45, Vec3::Z, STEEL);
+        b.beam(r, r + Vec3::X * 0.5, 0.3, 0.3, Vec3::Z, STEEL);
+    }
+    b.nets.push(Solid { low: vec3(WIDE, LINE + TALL, lift::HELM_Z).as_dvec3(), high: vec3(21.5, 78.0, -150.0).as_dvec3() });
 }
 
-/// The cabin where it waits at the hall, all window above the knee. And its gate, which rises out of the floor.
-fn cabin(b: &mut Build) {
-    let m = lift::HOME;
+/// A cabin where it waits at the hall, all window above the knee. And its gate, which rises out of the floor.
+fn cabin(b: &mut Build, line: usize) {
+    let m = lift::HOMES[line];
+    let s = lift::DOORS[line];
     let (r, h) = (1.4f32, 2.5f32);
-    let at = |x: f32, y: f32, z: f32| m + vec3(x, y, z);
+    // The door is towards +x.
+    let at = |x: f32, y: f32, z: f32| m + vec3(x * s, y, z);
     b.room = CABIN_ROOM;
     b.size = Size::Large;
-    b.mover = Mover::Cabin;
+    b.mover = [Mover::Cabin, Mover::Car][line];
     b.block(at(-r, -0.16, -r), at(r, -0.01, r), RUST);
-    b.sheet(at(-r + 0.02, 0.0, -r + 0.02), Vec3::Z * (r - 0.02) * 2.0, Vec3::X * (r - 0.02) * 2.0, &[], 0.5, FLOOR);
+    b.sheet(m + vec3(-r + 0.02, 0.0, -r + 0.02), Vec3::Z * (r - 0.02) * 2.0, Vec3::X * (r - 0.02) * 2.0, &[], 0.5, FLOOR);
     // The roof is glass too: a frame, a cross, and the lamp where they meet.
     for s in [-1.0f32, 1.0] {
         b.block(at(-r, h, s * r), at(r, h + 0.14, s * (r - 0.14)), RUST);
@@ -1592,7 +1619,7 @@ fn cabin(b: &mut Build) {
     b.block(at(-1.62, 1.4, -0.5), at(-r + 0.06, 1.55, 0.5), STEEL);
     b.lamps.push(Lamp { pos: at(0.0, h - 0.2, 0.0), color: Vec3::from(PALE) * 5.0, facing: Vec3::ZERO, shines_on_all: true });
 
-    b.mover = Mover::Gate;
+    b.mover = [Mover::Gate, Mover::CarGate][line];
     let x = r + 0.06;
     for y in [0.06f32, 1.06] {
         b.beam(at(x, y, -1.15), at(x, y, 1.15), 0.05, 0.06, Vec3::Y, BRASS);
@@ -1603,6 +1630,353 @@ fn cabin(b: &mut Build) {
     }
     b.mover = Mover::Still;
     b.room = 0;
+    // Its three closed sides, at both ends of its way.
+    for m in [m, lift_end(line)] {
+        let (h, w) = (lift::HALF + 0.1, 0.12);
+        for (a, e) in [([-h - w, -h - w], [-h, h + w]), ([-h - w, -h - w], [h, -h]), ([-h - w, h], [h, h + w])] {
+            b.seat(m + vec3(a[0] * s, -1.0, a[1]), m + vec3(e[0] * s, 9.0, e[1]));
+        }
+    }
+}
+
+/// The helm on the prow: its floor, how tall its windows are, and the corners of the floor from the middle of the table,
+/// x and z. The last side is the back wall.
+pub const HELM_FLOOR: f32 = LINE + 26.0;
+const HELM_TALL: f32 = 4.9;
+const HELM_BACK: f32 = 17.0;
+const HELM: [[f32; 2]; 6] = [[13.0, HELM_BACK], [13.0, -8.0], [7.0, -18.0], [-7.0, -18.0], [-13.0, -8.0], [-13.0, HELM_BACK]];
+/// Middle of the table on the floor, the hub of the wheel, and the three globes over the table with their sizes: the
+/// worlds as they stand in `Bodies::list`.
+const TABLE: Vec3 = vec3(0.0, HELM_FLOOR, -REACH - 4.0);
+pub const HUB: Vec3 = vec3(0.0, HELM_FLOOR + 1.22, -REACH - 16.4);
+pub const GLOBES: [(Vec3, f32); 3] = [
+    (vec3(-0.36, HELM_FLOOR + 1.42, -REACH - 3.78), 0.27),
+    (vec3(0.62, HELM_FLOOR + 1.40, -REACH - 3.92), 0.125),
+    (vec3(0.02, HELM_FLOOR + 1.38, -REACH - 4.68), 0.10),
+];
+/// Light at the helm: low lamps, and all the windows there are.
+pub const HELM_ROOM: u8 = 5;
+
+/// Where the bead over the table is when the ship has come so far from one world to another, 0 to 1.
+pub fn bead(from: usize, to: usize, along: f64) -> glam::DVec3 {
+    let over = |i: usize| (GLOBES[i].0 + Vec3::Y * (GLOBES[i].1 + 0.075)).as_dvec3();
+    let up = if from == to { 0.0 } else { 0.16 * (along * std::f64::consts::PI).sin() };
+    over(from).lerp(over(to), along) + glam::DVec3::Y * up
+}
+
+/// The outline of the helm at a height over the line, `k` times as wide.
+fn helm_ring(y: f32, k: f32, z: f32) -> Vec<Vec3> {
+    HELM.map(|[x, d]| vec3(x * k, LINE + y, TABLE.z + d * k + z)).to_vec()
+}
+
+/// A level sheet in the shape of the helm, in squares of about a metre so that light can vary over it.
+fn helm_sheet(b: &mut Build, y: f32, k: f32, shift: f32, up: bool, paint: Paint) {
+    let half = |d: f32| if d > -8.0 { 13.0 } else { 13.0 - 6.0 * (-8.0 - d) / 10.0 };
+    const ACROSS: usize = 20;
+    let rows: Vec<f32> = (0..=10).map(|i| -18.0 + i as f32).chain((1..=25).map(|i| -8.0 + i as f32 * (HELM_BACK + 8.0) / 25.0)).collect();
+    let at = |d: f32, i: usize| vec3(half(d) * (i as f32 / ACROSS as f32 * 2.0 - 1.0) * k, y, TABLE.z + d * k + shift);
+    for w in rows.windows(2) {
+        for i in 0..ACROSS {
+            let q = [at(w[0], i), at(w[1], i), at(w[1], i + 1), at(w[0], i + 1)];
+            if up { b.face(&q, paint) } else { b.face(&[q[3], q[2], q[1], q[0]], paint) }
+        }
+    }
+}
+
+/// Where the ship is steered from: glass on every side but the back, a wheel, and a table with the three worlds over it.
+fn helm(b: &mut Build) {
+    let f = HELM_FLOOR;
+    let wood = Paint::new([0.17, 0.065, 0.025], 0.38, 0.0, Skin::Plain);
+    let green = Paint::new([0.040, 0.075, 0.062], 0.42, 0.0, Skin::Plain);
+    // How far the glass leans out: `t` runs from the floor to the ceiling.
+    let lean = |p: Vec3, t: f32| {
+        let (k, z) = (1.0 + 0.14 * t, -t);
+        vec3(p.x * k, f + HELM_TALL * t, TABLE.z + (p.z - TABLE.z) * k + z)
+    };
+    let corner = |i: usize| vec3(HELM[i % 6][0], f, TABLE.z + HELM[i % 6][1]);
+    let dock = lift_end(lift::CAR);
+    // The way to the car is through the side that faces the planet.
+    let door = [dock.z + 1.35, dock.z - 1.35];
+    b.room = HELM_ROOM;
+    b.size = Size::Inside;
+    let planks = Paint::new([0.20, 0.092, 0.040], 0.46, 0.0, Skin::Panels);
+    helm_sheet(b, f, 1.0, 0.0, true, planks);
+    helm_sheet(b, f + HELM_TALL - 0.02, 1.13, -1.0, false, CEILING);
+
+    // Windows: a sill to lean on, and few bars. Every piece is a side of the room with the places of its bars.
+    const SILL: f32 = 0.72;
+    let bars: [&[f32]; 5] = [&[0.0, 0.42, 0.70, 1.0], &[0.0, 0.5, 1.0], &[0.0, 1.0], &[0.0, 0.5, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]];
+    let mut lamp = 0;
+    for side in 0..5 {
+        let (p, q) = (corner(side), corner(side + 1));
+        let out = (q - p).cross(Vec3::Y).normalize();
+        let out = if out.dot(p - TABLE.with_y(f)) > 0.0 { out } else { -out };
+        let pieces = if side == 0 { vec![[p.z, door[0]], [door[1], q.z]] } else { vec![[0.0, 0.0]] };
+        for [z0, z1] in pieces {
+            let (p, q) = if side == 0 { (p.with_z(z0), q.with_z(z1)) } else { (p, q) };
+            let n = (p.distance(q) / 2.0).round().max(1.0) as usize;
+            for i in 0..n {
+                let (a, e) = (p.lerp(q, i as f32 / n as f32), p.lerp(q, (i + 1) as f32 / n as f32));
+                let t = SILL / HELM_TALL;
+                let (la, le) = (lean(a, t), lean(e, t));
+                // In, out, and the board on top.
+                b.size = Size::Inside;
+                b.room = HELM_ROOM;
+                let mut quad = |q: [Vec3; 4], way: Vec3, paint: Paint| {
+                    let normal = (q[1] - q[0]).cross(q[2] - q[0]);
+                    if normal.dot(way) > 0.0 { b.face(&q, paint) } else { b.face(&[q[3], q[2], q[1], q[0]], paint) }
+                };
+                quad([a, e, le, la], -out, green);
+                quad([la - out * 0.26, le - out * 0.26, le + out * 0.1, la + out * 0.1], Vec3::Y, wood);
+                quad([la - out * 0.26, le - out * 0.26, le - out * 0.26 - Vec3::Y * 0.05, la - out * 0.26 - Vec3::Y * 0.05], -out, BRASS);
+                quad([la - out * 0.26 - Vec3::Y * 0.05, le - out * 0.26 - Vec3::Y * 0.05, le - Vec3::Y * 0.05, la - Vec3::Y * 0.05], Vec3::NEG_Y, wood);
+                // Low lamps under the board, every other piece.
+                lamp += 1;
+                if lamp % 2 == 0 {
+                    let m = (la + le) * 0.5 - out * 0.16 - Vec3::Y * 0.09;
+                    let along = (q - p).normalize() * 0.35;
+                    b.beam(m - along, m + along, 0.06, 0.05, Vec3::Y, Paint::lamp(WARM, 6.0));
+                    b.lamps.push(Lamp { pos: m - Vec3::Y * 0.12 - out * 0.1, color: Vec3::from(WARM) * 13.0, facing: (Vec3::NEG_Y * 0.8 - out * 0.6).normalize(), shines_on_all: false });
+                }
+                b.room = 0;
+                b.size = Size::Hull;
+                let mut quad = |q: [Vec3; 4], way: Vec3, paint: Paint| {
+                    let normal = (q[1] - q[0]).cross(q[2] - q[0]);
+                    if normal.dot(way) > 0.0 { b.face(&q, paint) } else { b.face(&[q[3], q[2], q[1], q[0]], paint) }
+                };
+                quad([a, e, le + out * 0.1, la + out * 0.1], out, HULL);
+            }
+        }
+        b.room = HELM_ROOM;
+        b.size = Size::Large;
+        for t in bars[side] {
+            let m = p.lerp(q, *t);
+            let thick = if *t == 0.0 || *t == 1.0 { 0.30 } else { 0.13 };
+            b.beam(lean(m, SILL / HELM_TALL), lean(m, 1.0), thick, thick * 1.3, out, if thick > 0.2 { RIB } else { STEEL });
+        }
+        for z in door.into_iter().filter(|_| side == 0) {
+            let m = p.with_z(z);
+            b.beam(m, lean(m, 1.0), 0.22, 0.28, out, FRAME);
+        }
+        b.beam(lean(p, 0.985), lean(q, 0.985), 0.2, 0.16, Vec3::Y, RIB);
+        // Seen from far off the whole room is one lit band.
+        b.room = 0;
+        b.size = Size::Far;
+        let band = [lean(p, SILL / HELM_TALL), lean(q, SILL / HELM_TALL), lean(q, 1.0), lean(p, 1.0)];
+        let normal = (band[1] - band[0]).cross(band[2] - band[0]);
+        let lit = Paint::lamp([1.0, 0.62, 0.30], 1.6);
+        if normal.dot(out) > 0.0 { b.face(&band, lit) } else { b.face(&[band[3], band[2], band[1], band[0]], lit) }
+    }
+
+    // The back wall: panels, a clock, and a bench below it.
+    b.room = HELM_ROOM;
+    b.size = Size::Inside;
+    let back = Wall { at: vec3(-13.0, f, TABLE.z + HELM_BACK), along: Vec3::X, out: Vec3::NEG_Z };
+    b.sheet(vec3(15.0, f, back.at.z), Vec3::NEG_X * 30.0, Vec3::Y * HELM_TALL, &[], 1.2, WALL);
+    for k in 0..13 {
+        let u = k as f32 * 2.0;
+        back.put(b, [u + 0.06, 0.2, 0.0], [u + 1.94, 1.5, 0.08], green);
+        back.put(b, [u - 0.05, 0.0, 0.0], [u + 0.05, HELM_TALL, 0.14], RIB);
+    }
+    back.put(b, [0.0, 0.0, 0.0], [26.0, 0.18, 0.12], RIB);
+    back.put(b, [0.0, 1.52, 0.0], [26.0, 1.60, 0.13], BRASS);
+    back.put(b, [5.0, 0.36, 0.1], [21.0, 0.5, 0.9], CLOTH);
+    back.put(b, [4.98, 0.33, 0.1], [21.02, 0.37, 0.92], BRASS);
+    back.put(b, [5.3, 0.0, 0.2], [20.7, 0.33, 0.7], RIB);
+    b.seat(vec3(-8.0, f, back.at.z - 0.9), vec3(8.0, f + 0.7, back.at.z));
+    for u in [4.0f32, 10.0, 16.0, 22.0] {
+        back.put(b, [u - 0.12, 2.1, 0.0], [u + 0.12, 2.5, 0.1], Paint::lamp(WARM, 7.0));
+        let m = back.at + vec3(u, 2.3, -0.5);
+        b.lamps.push(Lamp { pos: m, color: Vec3::from(WARM) * 15.0, facing: Vec3::ZERO, shines_on_all: false });
+    }
+    b.block(vec3(-15.6, f - 0.5, back.at.z + 0.06), vec3(15.6, f + HELM_TALL + 0.1, back.at.z + 0.7), Paint { skin: Skin::Plates, ..HULL });
+    // Beams that run in from the bars to a ring over the table.
+    let top = f + HELM_TALL - 0.14;
+    let hoop = |r: f32, y: f32| -> Vec<Vec3> { (0..=32).map(|i| i as f32 / 32.0 * TAU).map(|a| vec3(a.cos() * r, y, TABLE.z + a.sin() * r)).collect() };
+    b.pipe(&hoop(2.1, top), 0.10, 8, RIB);
+    b.pipe(&hoop(2.1, top - 0.10), 0.03, 6, BRASS);
+    // Small lights in the ring shine down on the table, and a few more on the way to the wheel.
+    for i in 0..6 {
+        let a = i as f32 / 6.0 * TAU;
+        let m = vec3(a.cos() * 2.1, top - 0.13, TABLE.z + a.sin() * 2.1);
+        b.block(m - vec3(0.07, 0.03, 0.07), m + vec3(0.07, 0.0, 0.07), Paint::lamp(PALE, 9.0));
+        b.lamps.push(Lamp { pos: m - Vec3::Y * 0.1, color: Vec3::from(WARM) * 34.0, facing: Vec3::NEG_Y, shines_on_all: false });
+    }
+    for (x, z) in [(-7.0f32, TABLE.z + 2.0), (7.0, TABLE.z + 2.0), (-6.5, TABLE.z + 11.5), (6.5, TABLE.z + 11.5), (0.0, TABLE.z + 11.5), (-5.0, TABLE.z - 9.0), (5.0, TABLE.z - 9.0)] {
+        let m = vec3(x, top + 0.03, z);
+        b.block(m - vec3(0.16, 0.05, 0.16), m + vec3(0.16, 0.0, 0.16), Paint::lamp(PALE, 6.0));
+        b.lamps.push(Lamp { pos: m - Vec3::Y * 0.15, color: Vec3::from(WARM) * 105.0, facing: Vec3::NEG_Y, shines_on_all: false });
+    }
+    for i in 0..12 {
+        let a = (i as f32 + 0.5) / 12.0 * TAU;
+        let way = vec3(a.cos(), 0.0, a.sin());
+        let from = vec3(way.x * 2.1, top, TABLE.z + way.z * 2.1);
+        // As far as the windows.
+        let far = (1..60).map(|k| k as f32 * 0.5).find(|r| {
+            let (x, d) = (way.x * r, way.z * r);
+            x.abs() > 14.0 || d < -20.0 || d > HELM_BACK + 1.0 || d < -9.0 && x.abs() > 14.0 - 6.4 * (-9.0 - d) / 11.0
+        });
+        b.beam(from, from + way * (far.unwrap() - 2.1), 0.16, 0.22, Vec3::Y, RIB);
+    }
+
+    // A round carpet under the table and a long one to the wheel, each with a border.
+    let carpet = |b: &mut Build, r0: f32, r1: f32, y: f32, paint: Paint| {
+        for i in 0..64 {
+            let at = |k: usize, r: f32| {
+                let (s, c) = (k as f32 / 64.0 * TAU).sin_cos();
+                vec3(c * r, f + y, TABLE.z + s * r)
+            };
+            b.face(&[at(i + 1, r0), at(i + 1, r1), at(i, r1), at(i, r0)], paint);
+        }
+    };
+    let weave = Paint::new([0.17, 0.028, 0.018], 0.9, 0.0, Skin::Plain);
+    let border = Paint::new([0.42, 0.25, 0.08], 0.85, 0.0, Skin::Plain);
+    for (r0, r1, paint) in [(0.0f32, 1.4f32, weave), (1.4, 2.6, weave), (2.6, 2.75, border), (2.75, 3.3, weave), (3.3, 3.4, border)] {
+        carpet(b, r0, r1, 0.008, paint);
+    }
+    for (x0, x1, paint) in [(-0.9f32, 0.9f32, weave), (-1.0, -0.9, border), (0.9, 1.0, border)] {
+        b.sheet(vec3(x0, f + 0.006, HUB.z + 0.6), Vec3::Z * (TABLE.z - 3.2 - HUB.z - 0.6), Vec3::X * (x1 - x0), &[], 0.8, paint);
+    }
+
+    helm_wheel(b, wood);
+    helm_table(b, wood);
+    helm_desks(b, green);
+
+    // The short way out to the car.
+    let (x0, x1) = (12.9f32, dock.x - 1.44);
+    b.room = HELM_ROOM;
+    b.size = Size::Large;
+    b.block(vec3(x0, f - 0.4, door[1]), vec3(x1, f - 0.004, door[0]), DARK);
+    b.sheet(vec3(x0, f, door[1]), Vec3::Z * (door[0] - door[1]), Vec3::X * (x1 - x0), &[], 0.7, FLOOR);
+    b.block(vec3(x0 + 0.4, f + 2.5, door[1] - 0.1), vec3(x1, f + 2.66, door[0] + 0.1), RUST);
+    for (z, s) in [(door[0], 1.0f32), (door[1], -1.0)] {
+        for (y0, y1, paint) in [(0.0f32, 0.45f32, CLOTH), (0.45, 0.52, BRASS), (2.4, 2.5, RIB)] {
+            b.block(vec3(x0 + 0.2, f + y0, z), vec3(x1, f + y1, z + s * 0.08), paint);
+        }
+        for x in [x1 - 0.06, (x0 + x1) * 0.5 + 0.4] {
+            b.block(vec3(x - 0.05, f, z), vec3(x + 0.05, f + 2.5, z + s * 0.1), FRAME);
+        }
+        b.pipe(&[vec3(x0 + 0.5, f + 1.05, z - s * 0.08), vec3(x1, f + 1.05, z - s * 0.08)], 0.022, 8, BRASS);
+        b.seat(vec3(x0, f - 1.0, z), vec3(x1 + 0.3, f + 9.0, z + s * 0.5));
+    }
+    b.block(vec3(x1 - 0.8, f + 2.44, dock.z - 0.3), vec3(x1 - 0.6, f + 2.5, dock.z + 0.3), Paint::lamp(PALE, 8.0));
+    b.lamps.push(Lamp { pos: vec3(x1 - 0.7, f + 2.2, dock.z), color: Vec3::from(PALE) * 5.0, facing: Vec3::ZERO, shines_on_all: true });
+    b.room = 0;
+
+    // What people stand on, and what holds them: the slanting sides in steps.
+    let deck = |low: [f32; 2], high: [f32; 2]| Deck { low: low.map(|v| v as f64), high: high.map(|v| v as f64), height: f as f64 };
+    b.decks.push(deck([-13.0, TABLE.z - 18.0], [13.0, TABLE.z + HELM_BACK]));
+    b.decks.push(deck([12.9, door[1]], [dock.x + lift::HALF + 0.27, door[0]]));
+    let (low, high) = (f - 1.0, f + 9.0);
+    let (z0, z1) = (TABLE.z - 18.0, TABLE.z + HELM_BACK);
+    b.seat(vec3(-14.0, low, z0 - 3.0), vec3(-12.75, high, z1));
+    b.seat(vec3(12.75, low, z0 - 3.0), vec3(14.0, high, door[1]));
+    b.seat(vec3(12.75, low, door[0]), vec3(14.0, high, z1));
+    b.seat(vec3(-14.0, low, z1 - 0.15), vec3(14.0, high, z1 + 1.0));
+    b.seat(vec3(-14.0, low, z0 - 3.0), vec3(14.0, high, z0 + 0.9));
+    for k in 0..10 {
+        let d = -18.0 + k as f32;
+        let x = 13.0 - 6.0 * (-8.0 - d) / 10.0 - 0.75;
+        for s in [-1.0f32, 1.0] {
+            b.seat(vec3(s * x, low, TABLE.z + d), vec3(s * 14.0, high, TABLE.z + d + 1.0));
+        }
+    }
+}
+
+/// The ship's wheel, as tall as a man, with the bow behind it.
+fn helm_wheel(b: &mut Build, wood: Paint) {
+    let (h, f) = (HUB, HELM_FLOOR);
+    b.block(vec3(-0.75, f, h.z - 0.42), vec3(0.75, f + 0.10, h.z + 0.62), RIB);
+    b.tapered(&[(vec3(0.0, f + 0.1, h.z - 0.14), 0.24), (vec3(0.0, f + 0.3, h.z - 0.14), 0.15), (vec3(0.0, h.y - 0.1, h.z - 0.14), 0.13), (vec3(0.0, h.y + 0.12, h.z - 0.14), 0.16)], 14, wood);
+    b.tapered(&[(h - Vec3::Z * 0.34, 0.10), (h + Vec3::Z * 0.05, 0.10)], 14, BRASS);
+    // A compass on top, lit from within.
+    b.tapered(&[(vec3(0.0, h.y + 0.12, h.z - 0.14), 0.16), (vec3(0.0, h.y + 0.16, h.z - 0.14), 0.17), (vec3(0.0, h.y + 0.17, h.z - 0.14), 0.12)], 18, BRASS);
+    b.seat(vec3(-0.85, f, h.z - 0.42), vec3(0.85, f + 2.0, h.z + 0.12));
+    b.mover = Mover::Wheel;
+    let ring = |r: f32| -> Vec<Vec3> { (0..=40).map(|i| i as f32 / 40.0 * TAU).map(|a| h + vec3(a.cos() * r, a.sin() * r, 0.0)).collect() };
+    b.pipe(&ring(0.62), 0.036, 10, wood);
+    b.pipe(&ring(0.665), 0.012, 8, BRASS);
+    b.pipe(&ring(0.575), 0.012, 8, BRASS);
+    b.tapered(&[(h - Vec3::Z * 0.06, 0.12), (h + Vec3::Z * 0.06, 0.12), (h + Vec3::Z * 0.09, 0.06)], 18, BRASS);
+    for k in 0..8 {
+        let a = k as f32 / 8.0 * TAU + PI * 0.5;
+        let way = vec3(a.cos(), a.sin(), 0.0);
+        b.tapered(&[(0.08, 0.022), (0.30, 0.028), (0.56, 0.020), (0.68, 0.020), (0.72, 0.028), (0.80, 0.030), (0.89, 0.018)].map(|(t, r)| (h + way * t, r)), 10, wood);
+        if k == 0 {
+            // The spoke that stands upright when the ship runs straight.
+            b.tapered(&[(h + way * 0.74, 0.034), (h + way * 0.78, 0.034)], 10, BRASS);
+        }
+    }
+    b.mover = Mover::Still;
+}
+
+/// The table with the three worlds, and a bead of light where the ship is.
+fn helm_table(b: &mut Build, wood: Paint) {
+    let t = TABLE;
+    let up = |r: &[(f32, f32)]| -> Vec<(Vec3, f32)> { r.iter().map(|(y, r)| (t + Vec3::Y * *y, *r)).collect() };
+    b.tapered(&up(&[(0.0, 0.62), (0.08, 0.62), (0.12, 0.30), (0.72, 0.24), (0.86, 0.95)]), 28, wood);
+    b.tapered(&up(&[(0.84, 1.18), (0.94, 1.22), (0.955, 1.22)]), 40, wood);
+    b.tapered(&up(&[(0.935, 1.225), (0.965, 1.23), (0.968, 1.19)]), 40, BRASS);
+    b.tapered(&up(&[(0.9, 1.16), (0.972, 1.16)]), 40, Paint::new([0.010, 0.014, 0.020], 0.42, 0.0, Skin::Plain));
+    b.seat(t - vec3(1.12, 0.0, 1.12), t + vec3(1.12, 1.3, 1.12));
+    let top = |p: Vec3| p.with_y(t.y + 0.976);
+    let skins = [Skin::Planet, Skin::Moon, Skin::Ember];
+    let colors = [vec3(0.45, 0.85, 1.0), vec3(0.9, 0.9, 0.85), vec3(1.0, 0.35, 0.08)];
+    for (i, (m, r)) in GLOBES.into_iter().enumerate() {
+        // It floats over a small ring in the glass.
+        b.ball(m, r, Paint { rough: 0.45, skin: skins[i], ..Paint::lamp([0.5, 0.5, 0.5], 1.0) });
+        let hoop = |r: f32| -> Vec<Vec3> { (0..=28).map(|k| k as f32 / 28.0 * TAU).map(|a| top(m) + vec3(a.cos() * r, 0.004, a.sin() * r)).collect() };
+        b.pipe(&hoop(r * 0.75), 0.006, 6, BRASS);
+        b.pipe(&hoop(r * 0.55), 0.004, 6, Paint::lamp(colors[i].to_array(), 5.0));
+        b.lamps.push(Lamp { pos: m, color: colors[i] * (0.4 + r * 6.0), facing: Vec3::ZERO, shines_on_all: false });
+        // The ways between them, let into the glass.
+        let n = GLOBES[(i + 1) % 3];
+        let way = (n.0 - m).with_y(0.0).normalize();
+        b.pipe(&[top(m) + way * r * 0.75, top(n.0) - way * n.1 * 0.75], 0.003, 5, BRASS);
+    }
+    b.mover = Mover::Bead;
+    let m = bead(0, 0, 0.0).as_vec3();
+    b.tapered(&[(-0.022f32, 0.004f32), (-0.014, 0.018), (0.0, 0.024), (0.014, 0.018), (0.022, 0.004)].map(|(y, r)| (m + Vec3::Y * y, r)), 12, Paint::lamp([1.0, 0.46, 0.13], 16.0));
+    b.mover = Mover::Still;
+}
+
+/// Slanted desks under the windows ahead, asleep but for a few small lights, and a stool on either side of the wheel.
+fn helm_desks(b: &mut Build, green: Paint) {
+    let f = HELM_FLOOR;
+    let mut dice = Dice(44);
+    let small = [[0.25f32, 1.0, 0.5], WARM, PALE, [1.0, 0.16, 0.05]];
+    for s in [-1.0f32, 1.0] {
+        let (p, q) = (vec3(s * 6.6, f, TABLE.z - 17.7), vec3(s * 12.3, f, TABLE.z - 8.2));
+        let along = (q - p).normalize();
+        let inward = vec3(-s * along.z.abs(), 0.0, along.x.abs()).normalize();
+        let long = p.distance(q);
+        let n = 5;
+        for k in 0..n {
+            let (a, e) = (p + along * (k as f32 * long / n as f32 + 0.04), p + along * ((k + 1) as f32 * long / n as f32 - 0.04));
+            // A box with a top that leans towards whoever stands there.
+            let ring = |m: Vec3| [m, m + inward * 0.62, m + inward * 0.72 + Vec3::Y * 0.78, m + inward * 0.05 + Vec3::Y * 0.98];
+            b.solid(&[ring(a), ring(e)], if k % 2 == 0 { RIB } else { green });
+            let at = |u: f32, v: f32| a.lerp(e, u) + inward * (0.05 + 0.67 * v) + Vec3::Y * (0.985 - 0.2 * v);
+            let mut plate = |u0: f32, v0: f32, u1: f32, v1: f32, paint: Paint| {
+                let c = [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)].map(|c| c + Vec3::Y * 0.006);
+                let normal = (c[1] - c[0]).cross(c[2] - c[0]);
+                if normal.y > 0.0 { b.face(&c, paint) } else { b.face(&[c[3], c[2], c[1], c[0]], paint) }
+            };
+            plate(0.08, 0.10, 0.60, 0.72, Paint::new([0.008, 0.012, 0.014], 0.15, 0.0, Skin::Plain));
+            for i in 0..4 {
+                for j in 0..4 {
+                    let (u, v) = (0.68 + i as f32 * 0.07, 0.16 + j as f32 * 0.16);
+                    let on = dice.roll() < 0.3;
+                    let color = small[(dice.roll() * 3.99) as usize];
+                    plate(u, v, u + 0.035, v + 0.06, if on { Paint::lamp(color, 5.0) } else { STEEL });
+                }
+            }
+        }
+        let m = vec3(s * 2.6, f, HUB.z + 1.0);
+        b.tapered(&[(m, 0.26), (m + Vec3::Y * 0.03, 0.26), (m + Vec3::Y * 0.05, 0.04), (m + Vec3::Y * 0.58, 0.04), (m + Vec3::Y * 0.60, 0.20)], 16, STEEL);
+        b.tapered(&[(m + Vec3::Y * 0.60, 0.20), (m + Vec3::Y * 0.67, 0.21), (m + Vec3::Y * 0.69, 0.15)], 16, CLOTH);
+        b.seat(m - vec3(0.2, 0.0, 0.2), m + vec3(0.2, 0.7, 0.2));
+    }
 }
 
 /// Light in the lift's cabin: its own lamp, and through the glass a good part of the planet's.
@@ -1610,19 +1984,19 @@ pub const CABIN_ROOM: u8 = 4;
 
 /// The platform at the bow tower: a corner on the deck, and the one across.
 fn floors() -> [[Vec3; 2]; 2] {
-    let t = lift_top();
+    let t = lift_end(lift::LIFT);
     let x = t.x + 1.46;
     [[vec3(x, t.y, -421.0), vec3(x + 16.0, t.y, -400.0)], [vec3(6.0, t.y, -421.0), vec3(x, t.y, -409.2)]]
 }
 
-/// Middle of the cabin's floor at the top.
-fn lift_top() -> Vec3 {
-    *lift::path().last().unwrap()
+/// Middle of a cabin's floor at the far end.
+fn lift_end(line: usize) -> Vec3 {
+    *lift::path(line).last().unwrap()
 }
 
 /// High up under the main cable, with the whole ship below.
 fn platform(b: &mut Build) {
-    let t = lift_top();
+    let t = lift_end(lift::LIFT);
     let [wing, strip] = floors();
     b.room = 0;
     for [a, e] in [wing, strip] {
@@ -1679,14 +2053,6 @@ fn platform(b: &mut Build) {
         // Nobody climbs over it.
         let grow = vec3(0.08, 0.0, 0.08);
         b.rails.push(Solid { low: (a.min(e) - grow - Vec3::Y).as_dvec3(), high: (a.max(e) + grow + Vec3::Y * 9.0).as_dvec3() });
-    }
-    // The cabin's three closed sides, at both ends of its way.
-    for m in [lift::HOME, t] {
-        let (h, w) = (lift::HALF + 0.1, 0.12);
-        for (a, e) in [([-h - w, -h - w], [-h, h + w]), ([-h - w, -h - w], [h, -h]), ([-h - w, h], [h, h + w])] {
-            let (low, high) = (m + vec3(a[0], -1.0, a[1]), m + vec3(e[0], 9.0, e[1]));
-            b.rails.push(Solid { low: low.as_dvec3(), high: high.as_dvec3() });
-        }
     }
     b.nets.push(Solid { low: (strip[0] - vec3(2.0, 0.0, 2.0)).as_dvec3(), high: (wing[1] + vec3(2.0, 9.0, 2.0)).as_dvec3() });
 

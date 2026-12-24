@@ -1,18 +1,21 @@
 //! The scripted trip to the ship: up from the jungle, round the dark side of the ship and in through its open bay, then
 //! on foot to the window. A stand-in player flies it by hand through the real controls, with no course set.
+//!
+//! And the trip with the ship: by the car to the helm, a look at one of the globes there, and over to another world.
 
 use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
 
 use crate::body::{Bodies, Ground};
-use crate::flight::{Player, SHIP, World};
+use crate::flight::{EMBER, Player, SHIP, World};
 use crate::input::Controls;
 use crate::pilot::face;
-use crate::ship::design::{BACK, OUT, PAD, WAY};
-use crate::ship::lift;
+use crate::ship::design::{BACK, GLOBES, HELM_FLOOR, OUT, PAD, WAY};
+use crate::ship::{lift, voyage};
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
 pub const SHOTS: [&str; 8] = ["shipfar", "shipnear", "bay", "corridor", "window", "lift", "cable", "platform"];
+pub const HELM_SHOTS: [&str; 7] = ["car", "helm", "globes", "castoff", "halfway", "arriving", "arrived"];
 
 fn smooth(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
@@ -41,8 +44,27 @@ pub enum Stage {
     /// Over the platform at the top.
     Out(usize),
     Overlook,
+    /// From the bay to the car in the hall, and with it to the helm.
+    ToCar(usize),
+    Drive,
+    /// From the car to the table, and to the wheel once a world is chosen.
+    ToTable(usize),
+    Choose,
+    ToWheel(usize),
+    Steer,
+    /// To the windows on the side of the new world.
+    ToSide(usize),
+    Arrive,
     Done,
 }
+
+/// On the way with the ship: x and z.
+const TO_CAR: [[f64; 2]; 3] = [[45.3, -33.0], [45.3, -50.4], [48.9, -50.6]];
+const TO_TABLE: [[f64; 2]; 3] = [[13.6, -892.0], [9.0, -896.0], [1.9, -902.6]];
+const TO_WHEEL: [[f64; 2]; 3] = [[2.4, -906.5], [-0.4, -909.5], [-1.7, -914.0]];
+const TO_SIDE: [[f64; 2]; 2] = [[5.0, -911.5], [11.7, -906.6]];
+/// Where it goes.
+const BOUND: usize = EMBER;
 
 struct Leg {
     /// Where to, on the ship's own axes, and what to watch on the way.
@@ -96,6 +118,15 @@ impl ShipPilot {
         let here = berth.inside(eye);
         let to = |place: DVec3| (berth.outside(place) - eye).normalize();
         let level = |x: f64, z: f64, y: f64| dvec3(x, y, z);
+        let floor = if here.y > 60.0 { HELM_FLOOR as f64 } else { 0.0 };
+        // Along a way on foot, looking further ahead than the next step, and at last at `end`.
+        let ahead = |way: &[[f64; 2]], i: usize, end: DVec3| {
+            let [x, z] = way[i];
+            let share = (1.0 - (here - dvec3(x, 0.0, z)).with_y(0.0).length() / 5.0).clamp(0.0, 1.0) * 0.8;
+            let next = way.get(i + 1).map_or(end, |[x, z]| level(*x, *z, floor + 1.55));
+            Some(to(level(x, z, floor + 1.55)).lerp(to(next), share).normalize())
+        };
+        let globe = GLOBES[BOUND].0.as_dvec3();
         // The landmark, seen through the window: the place the trip came from.
         let home = berth.inside(berth.coast);
         let gaze = match self.stage {
@@ -125,6 +156,19 @@ impl ShipPilot {
             Ride if here.y < 49.0 => Some(berth.rotation * dvec3(0.42, 0.72, 0.55).normalize()),
             Ride => Some(to(dvec3(30.0, 30.0, 40.0 + 120.0 * smooth((here.y - 49.0) / 60.0)))),
             Out(_) | Overlook => Some(to(dvec3(6.0, 66.0, 90.0))),
+            ToCar(i) => ahead(&TO_CAR, i, dvec3(30.0, 1.7, -50.6)),
+            // Out over the side, then ahead to the helm, and round to the door.
+            Drive if here.y < 46.0 => Some(berth.rotation * dvec3(0.30, 0.90, -0.45).normalize()),
+            Drive if here.z > -520.0 => Some(berth.rotation * dvec3(0.62, -0.12, -0.80).normalize()),
+            Drive if here.z > -850.0 => Some(to(dvec3(12.0, 86.0, -893.0))),
+            Drive => Some(to(dvec3(4.0, 87.0, -896.0))),
+            ToTable(i) => ahead(&TO_TABLE, i, globe),
+            Choose => Some(to(globe)),
+            ToWheel(i) => ahead(&TO_WHEEL, i, dvec3(0.0, 86.5, -960.0)),
+            // At the wheel while the bow swings round, then up to what grows ahead of it.
+            Steer => Some(to(dvec3(5.0, 86.5 + 1.5 * smooth((t - 18.0) / 12.0), -960.0))),
+            ToSide(i) => ahead(&TO_SIDE, i, home),
+            Arrive => Some(to(home)),
             _ => None,
         };
         let quick = if matches!(self.stage, Fly(_)) { 1.1 } else { 0.8 };
@@ -144,6 +188,11 @@ impl ShipPilot {
             let ahead = p.look().reject_from(p.up()).normalize();
             let push = if last { (gap.length() / 1.5).clamp(0.25, pace) } else { pace };
             (gap.length(), dvec2(way.dot(ahead.cross(p.up())), way.dot(ahead)) * push)
+        };
+        let walk = |way: &[[f64; 2]], i: usize| {
+            let last = i + 1 == way.len();
+            let (gap, travel) = towards(way[i][0], way[i][1], 0.8, last);
+            (gap < if last { 0.3 } else { 0.9 }, if t > 0.8 || i > 0 { Controls { travel, ..idle } } else { idle })
         };
         let (done, controls) = match self.stage {
             Wait => (t > 3.0, idle),
@@ -180,12 +229,21 @@ impl ShipPilot {
             }
             Ride => (t > 4.0 && !p.riding(), Controls { act: (2.4..2.6).contains(&t), ..idle }),
             Out(i) => {
-                let top = lift::HOME.as_dvec3() + lift::offset(f64::MAX);
+                let top = lift::HOMES[0].as_dvec3() + lift::offset(0, f64::MAX);
                 let last = i + 1 == OUT.len();
                 let (gap, travel) = towards(top.x + OUT[i][0], top.z + OUT[i][1], 0.7, last);
                 (gap < if last { 0.35 } else { 1.0 }, if t > 0.8 || i > 0 { Controls { travel, ..idle } } else { idle })
             }
             Overlook => (t > 16.0, idle),
+            ToCar(i) => walk(&TO_CAR, i),
+            Drive => (t > 4.0 && !p.riding(), Controls { act: (2.0..2.2).contains(&t), ..idle }),
+            ToTable(i) => walk(&TO_TABLE, i),
+            // The button is held until the ship is on its way.
+            Choose => (p.sailing(), Controls { act: t > 2.5, ..idle }),
+            ToWheel(i) => walk(&TO_WHEEL, i),
+            Steer => (p.sailing_for() > 68.0, idle),
+            ToSide(i) => walk(&TO_SIDE, i),
+            Arrive => (!p.sailing() && t > 16.0, idle),
             Done => (false, idle),
         };
         if done {
@@ -207,7 +265,18 @@ impl ShipPilot {
                 Ride => Out(0),
                 Out(i) if i + 1 < OUT.len() => Out(i + 1),
                 Out(_) => Overlook,
-                Overlook | Done => Done,
+                ToCar(i) if i + 1 < TO_CAR.len() => ToCar(i + 1),
+                ToCar(_) => Drive,
+                Drive => ToTable(0),
+                ToTable(i) if i + 1 < TO_TABLE.len() => ToTable(i + 1),
+                ToTable(_) => Choose,
+                Choose => ToWheel(0),
+                ToWheel(i) if i + 1 < TO_WHEEL.len() => ToWheel(i + 1),
+                ToWheel(_) => Steer,
+                Steer => ToSide(0),
+                ToSide(i) if i + 1 < TO_SIDE.len() => ToSide(i + 1),
+                ToSide(_) => Arrive,
+                Overlook | Arrive | Done => Done,
             };
         }
         Controls { look, ..controls }
@@ -228,13 +297,29 @@ pub struct ShipTrip {
     bodies: Bodies,
     sun: Sun,
     moments: Vec<Moment>,
+    sails: bool,
 }
 
 impl ShipTrip {
     pub fn new(bodies: Bodies) -> Self {
+        let player = Player::at_rest(&bodies.planet);
+        Self::record(bodies, player, ShipPilot::default())
+    }
+
+    /// From the bay to the helm, and with the whole ship to another world.
+    pub fn helm(bodies: Bodies) -> Self {
+        let (ship, world) = (&bodies.ship, World::of(&bodies));
+        let mut player = Player::flying(&bodies, ship.berth.outside(ship.gate), ship.berth.rotation * DVec3::NEG_X);
+        let mut pilot = ShipPilot { stage: Stage::Fly(5), ..Default::default() };
+        while pilot.stage != Stage::Walk(1) {
+            let controls = pilot.controls(&player, &bodies, TICK);
+            player.step(&world, &controls, TICK);
+        }
+        Self::record(bodies, player, ShipPilot { stage: Stage::ToCar(0), ..Default::default() })
+    }
+
+    fn record(bodies: Bodies, mut player: Player, mut pilot: ShipPilot) -> Self {
         let world = World::of(&bodies);
-        let mut player = Player::at_rest(&bodies.planet);
-        let mut pilot = ShipPilot::default();
         let mut moments = Vec::new();
         while pilot.stage != Stage::Done && moments.len() < 60 * 600 {
             let controls = pilot.controls(&player, &bodies, TICK);
@@ -251,11 +336,21 @@ impl ShipTrip {
             });
         }
         let sun = Sun::new(&bodies.planet);
-        Self { bodies, sun, moments }
+        let sails = moments.iter().any(|m| m.ship.now.is_some());
+        Self { bodies, sun, moments, sails }
     }
 
     fn at(&self, time: f64) -> &Moment {
         &self.moments[((time / TICK) as usize).min(self.moments.len() - 1)]
+    }
+
+    /// A place of the eye as it counts aboard, wherever the ship was then.
+    fn aboard(&self, eye: DVec3) -> DVec3 {
+        if !self.sails {
+            return eye;
+        }
+        let then = self.moments.iter().min_by(|a, b| a.eye.distance_squared(eye).total_cmp(&b.eye.distance_squared(eye))).unwrap();
+        then.ship.now.map_or(eye, |now| self.bodies.ship.berth.outside(now.inside(eye)))
     }
 }
 
@@ -266,8 +361,10 @@ impl Script for ShipTrip {
 
     fn shot_time(&self, name: &str) -> Option<f64> {
         let ship = &self.bodies.ship;
-        let place = |m: &Moment| ship.berth.inside(m.eye);
+        let place = |m: &Moment| m.ship.now.as_ref().unwrap_or(&ship.berth).inside(m.eye);
         let first = |test: &dyn Fn(&Moment) -> bool| self.moments.iter().position(test).map(|i| i as f64 * TICK);
+        // Seconds after the ship set off.
+        let sailing = |t: f64| first(&|m| m.ship.from != m.ship.to).map(|s| s + t);
         match name {
             "shipfar" => first(&|m| m.stage == Stage::Fly(2)),
             "shipnear" => first(&|m| m.stage == Stage::Fly(3)),
@@ -276,6 +373,13 @@ impl Script for ShipTrip {
             "lift" => first(&|m| m.stage == Stage::Ride && place(m).y > 14.0),
             "cable" => first(&|m| m.stage == Stage::Ride && place(m).z < -190.0),
             "platform" => first(&|m| m.stage == Stage::Overlook).map(|t| t + 7.0),
+            "car" => first(&|m| m.stage == Stage::Drive && place(m).z < -300.0),
+            "helm" => first(&|m| m.stage == Stage::ToTable(1)),
+            "globes" => first(&|m| m.stage == Stage::Choose).map(|t| t + 2.4),
+            "castoff" => sailing(14.0),
+            "halfway" => sailing(voyage::MIDDLE),
+            "arriving" => sailing(65.0),
+            "arrived" => first(&|m| m.stage == Stage::Arrive).map(|t| t + 14.0),
             "window" => first(&|m| m.stage == Stage::Stand).map(|t| t + 6.0),
             _ => None,
         }
@@ -309,17 +413,21 @@ impl Script for ShipTrip {
             Stage::Fly(0..=4) => "round the ship",
             Stage::Fly(_) | Stage::SetDown | Stage::LookAround => "in the bay",
             Stage::Ride | Stage::Out(_) | Stage::Overlook => "up the cable",
+            Stage::Drive => "along the bridge",
+            Stage::ToTable(_) | Stage::Choose | Stage::ToWheel(_) => "at the helm",
+            Stage::Steer | Stage::ToSide(_) | Stage::Arrive => "under way",
             _ => "on board",
         }
     }
 
     fn clearance(&self, eye: DVec3) -> f64 {
         let (body, dir, ground) = self.ground(eye);
+        let eye = self.aboard(eye);
         if body == SHIP { self.bodies.ship.distance(eye) } else { self.bodies.list()[body].altitude(eye) - self.bodies.list()[body].height(dir, 0.0).max(ground) }
     }
 
     fn ground(&self, eye: DVec3) -> (usize, DVec3, f64) {
-        let list = self.bodies.list();
+        let (list, eye) = (self.bodies.list(), self.aboard(eye));
         let body = (0..list.len()).min_by(|a, b| list[*a].away(eye).total_cmp(&list[*b].away(eye))).unwrap();
         let dir = list[body].up(eye);
         (body, dir, list[body].height(dir, 0.0))
@@ -327,7 +435,7 @@ impl Script for ShipTrip {
 
     /// Metres to the ship.
     fn distance(&self, eye: DVec3) -> f64 {
-        self.bodies.ship.distance(eye)
+        self.bodies.ship.distance(self.aboard(eye))
     }
 
     fn on_foot(&self, time: f64) -> bool {
@@ -339,7 +447,6 @@ impl Script for ShipTrip {
 mod tests {
     use super::*;
     use crate::flight::{Aim, test_bodies};
-    use crate::ship::voyage;
 
     /// From the jungle to the window, by hand: into the bay, down on the pad, and on foot through both doors.
     #[test]
@@ -459,11 +566,11 @@ mod tests {
         let place = bodies.ship.berth.inside(p.own_eye().position);
         if p.riding() {
             // Within the cabin, wherever that is.
-            let own = place - lift::HOME.as_dvec3() - lift::offset(p.lift());
+            let own = place - lift::HOMES[p.line()].as_dvec3() - lift::offset(p.line(), p.lift());
             assert!(own.x.abs() < 1.2 && own.z.abs() < 1.2 && (0.9..2.4).contains(&own.y), "out of the lift: {own:.2}");
             return;
         }
-        let deck = if p.lift() > 0.0 { lift::offset(p.lift()).y } else { 0.0 };
+        let deck = if p.lift() > 0.0 { lift::offset(p.line(), p.lift()).y } else { 0.0 };
         assert!((0.9..3.2).contains(&(place.y - deck)), "eye {:.2} m over the deck at {place:.1}", place.y - deck);
         let feet = p.own_eye().position - bodies.ship.roof() * (place.y - deck);
         assert!(bodies.ship.floor_under(feet) > -1.0, "no deck at {place:.1}");
@@ -563,7 +670,12 @@ mod tests {
             carry_on(&mut start, &world, from, |pilot| pilot.stage == Stage::Walk(to));
             starts.push(start.clone());
         }
-        // In the lift, and on the platform above.
+        // In the lift, and on the platform above. In the car, and at the helm.
+        let mut other = starts[4].clone();
+        for (from, to) in [(Stage::ToCar(0), Stage::Drive), (Stage::Drive, Stage::Choose)] {
+            carry_on(&mut other, &world, from, |pilot| pilot.stage == to);
+            starts.push(other.clone());
+        }
         for (from, to) in [(Stage::Walk(3), Stage::Ride), (Stage::Ride, Stage::Overlook)] {
             carry_on(&mut start, &world, from, |pilot| pilot.stage == to);
             starts.push(start.clone());
@@ -675,7 +787,7 @@ mod tests {
             }
         }
         // Back into the cabin, wherever that ended, by way of its door.
-        let top = lift::HOME.as_dvec3() + lift::offset(f64::MAX);
+        let top = lift::HOMES[0].as_dvec3() + lift::offset(0, f64::MAX);
         for (x, z) in [(3.0, -4.6), (3.0, 0.0), (0.0, 0.0)] {
             for _ in 0..400 {
                 let to = berth.outside(dvec3(top.x + x, top.y + 1.6, top.z + z)) - p.eye().position;
@@ -695,6 +807,68 @@ mod tests {
             aboard(&p, bodies);
         }
         assert!(berth.inside(p.eye().position).x > 44.0);
+    }
+
+    /// Into the car and along the bridge, to the helm, a globe looked at, and the ship goes there. Everybody stays inside
+    /// all the while, wherever they lean, run and jump at the helm. Then back with the car, and to the lander.
+    #[test]
+    fn takes_the_ship_to_another_world() {
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        let berth = &bodies.ship.berth;
+        let mut p = Player::flying(bodies, berth.outside(bodies.ship.gate), berth.rotation * DVec3::NEG_X);
+        carry_on(&mut p, &world, Stage::Fly(5), |pilot| matches!(pilot.stage, Stage::Walk(1)));
+        let mut pilot = ShipPilot { stage: Stage::ToCar(0), ..Default::default() };
+        let (mut stage, mut began, mut time, mut seen, mut turned) = (pilot.stage, 0.0, 0.0, p.own_eye(), 0.0_f64);
+        while pilot.stage != Stage::Done {
+            let c = pilot.controls(&p, bodies, DT);
+            p.step(&world, &c, DT);
+            aboard(&p, bodies);
+            let eye = p.own_eye();
+            let speed = eye.position.distance(seen.position) / DT;
+            assert!(speed < 40.0, "jumped at {speed:.0} m/s in {stage:?}");
+            turned = turned.max(eye.rotation.angle_between(seen.rotation) / DT);
+            seen = eye;
+            time += DT;
+            if pilot.stage != stage {
+                println!("{stage:?} took {:.1} s, now at {:.1}", time - began, berth.inside(eye.position));
+                (stage, began) = (pilot.stage, time);
+            }
+            assert!(time - began < 120.0, "stuck in {stage:?} at {:.1}", berth.inside(eye.position));
+        }
+        println!("{time:.0} s, sharpest turn {turned:.2} rad/s");
+        assert!(turned < 1.6);
+        assert!(p.ship().now.unwrap().position.distance(bodies.anchors[BOUND].position) < 1.0);
+        for run in 0..60 {
+            for i in 0..150 {
+                let way = DVec2::from_angle(run as f64 * 2.4);
+                p.step(&world, &Controls { travel: way, fast: true, jump: i == 20 + run * 2, ..Default::default() }, DT);
+                aboard(&p, bodies);
+            }
+        }
+        // Back to the car, wherever that ended, and out of it into the hall.
+        let walk = |p: &mut Player, x: f64, z: f64| {
+            for _ in 0..500 {
+                let y = berth.inside(p.own_eye().position).y;
+                let to = berth.outside(dvec3(x, y, z)) - p.own_eye().position;
+                let look = face(p, to.normalize()).clamp_length_max(0.1);
+                p.step(&world, &Controls { look, travel: dvec2(0.0, (to.length() / 2.0).min(1.0)), ..Default::default() }, DT);
+                aboard(p, bodies);
+            }
+        };
+        for (x, z) in [(9.0, -908.0), (10.0, -892.0), (18.5, -892.0)] {
+            walk(&mut p, x, z);
+        }
+        assert_eq!(p.hint(), Some(crate::flight::Hint::TakeLift));
+        p.step(&world, &Controls { act: true, ..Default::default() }, DT);
+        while p.riding() {
+            p.step(&world, &Controls { travel: dvec2(1.0, 1.0), fast: true, ..Default::default() }, DT);
+            aboard(&p, bodies);
+        }
+        for (x, z) in [(48.8, -50.6), (45.3, -50.6), (45.3, -29.0), (32.0, -8.0)] {
+            walk(&mut p, x, z);
+        }
+        assert!(berth.inside(p.own_eye().position).z > -12.0, "no way back to the bay");
     }
 
     /// Somebody in a hurry at a real keyboard and mouse, with frames that take now 7 and now 100 ms: from the platform
@@ -730,7 +904,7 @@ mod tests {
                 p.step(&world, &c, dt);
                 (dt, p.eye().position.distance(before) / dt)
             };
-            let top = lift::HOME.as_dvec3() + lift::offset(f64::MAX);
+            let top = lift::HOMES[0].as_dvec3() + lift::offset(0, f64::MAX);
             let place = |x: f64, y: f64, z: f64| berth.outside(dvec3(x, y, z));
             // At a run into the doorway of the cabin, hopping. The button twice, in the middle of a hop.
             for (x, z) in [(3.0, 3.0), (1.05, 0.0)] {
@@ -815,8 +989,8 @@ mod tests {
         let berth = &bodies.ship.berth;
         let mut start = Player::flying(bodies, berth.outside(bodies.ship.gate), berth.rotation * DVec3::NEG_X);
         carry_on(&mut start, &world, Stage::Fly(5), |pilot| pilot.stage == Stage::Walk(2));
-        // On the left only as far as the lift, which stands open.
-        for (side, end, most) in [(-1.0, -41.0, 4.0), (1.0, -58.0, 9.0)] {
+        // Only as far as the lift and the car, which stand open.
+        for (side, end, most) in [(-1.0, -41.0, 4.0), (1.0, -48.5, 6.0)] {
             let mut p = start.clone();
             let (mut time, mut lowest) = (0.0, f64::MAX);
             while berth.inside(p.eye().position).z > end {
@@ -916,7 +1090,13 @@ mod tests {
             carry_on(&mut p, world, w[0], |pilot| pilot.stage == w[1]);
             p.clone()
         };
-        stops.windows(2).map(stop).collect()
+        let mut all: Vec<Player> = stops.windows(2).map(stop).collect();
+        let mut p = all[1].clone();
+        for (from, to) in [(Stage::ToCar(0), Stage::Drive), (Stage::Drive, Stage::Choose)] {
+            carry_on(&mut p, world, from, |pilot| pilot.stage == to);
+            all.push(p.clone());
+        }
+        all
     }
 
     /// Whatever anyone does aboard, it goes just the same as if the ship lay still, and the ship goes there with them.

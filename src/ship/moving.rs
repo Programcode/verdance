@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 use glam::{DAffine3, DQuat, DVec3, dvec3};
 
 use super::hull::Solid;
-use super::lift;
+use super::{State, design, lift};
 
 /// Parts that move as one. Their shape is made where they rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -17,9 +17,15 @@ pub enum Mover {
     /// The winch and hook that hang from the crane.
     Crab,
     Tender,
+    Car,
+    CarGate,
+    /// The ship's wheel at the helm.
+    Wheel,
+    /// The bead of light over the table there, that stands for the ship.
+    Bead,
 }
 
-pub const COUNT: usize = 6;
+pub const COUNT: usize = 10;
 
 /// The tender's place under the end of the boom, and where it waits beside the craft it visits.
 pub const DOCK: DVec3 = dvec3(171.0, -4.0, -142.0);
@@ -85,20 +91,28 @@ fn shuttle(time: f64, round: f64, rest: f64) -> f64 {
     if t < 1.0 { one(t) } else { 1.0 - one(t - 1.0) }
 }
 
-/// Where every part is, on the ship's own axes, from where it was made. `ride` is how far the lift is, in seconds.
-pub fn places(time: f64, ride: f64) -> [DAffine3; COUNT] {
-    let cabin = lift::offset(ride);
+/// Where every part is, on the ship's own axes, from where it was made.
+pub fn places(time: f64, state: &State) -> [DAffine3; COUNT] {
+    let cabins = [lift::LIFT, lift::CAR].map(|i| lift::offset(i, state.lifts[i]));
+    let gates = [lift::LIFT, lift::CAR].map(|i| cabins[i] - DVec3::Y * 1.16 * (1.0 - lift::gate(i, state.lifts[i])));
     let crane = dvec3(36.0 * shuttle(time, 110.0, 0.25), 0.0, 0.0);
     let crab = crane + dvec3(0.0, 0.0, 9.0 * shuttle(time + 20.0, 74.0, 0.4));
     let sway = 0.012 * (time * 0.55).sin();
     let hang = dvec3(10.5, 19.9, -6.8);
+    // A turn about a place that stays where it is.
+    let about = |place: DVec3, turn: DQuat| DAffine3::from_rotation_translation(turn, place) * DAffine3::from_translation(-place);
+    let hub = design::HUB.as_dvec3();
     [
         DAffine3::IDENTITY,
-        DAffine3::from_translation(cabin),
-        DAffine3::from_translation(cabin - DVec3::Y * 1.16 * (1.0 - lift::gate(ride))),
+        DAffine3::from_translation(cabins[0]),
+        DAffine3::from_translation(gates[0]),
         DAffine3::from_translation(crane),
-        DAffine3::from_translation(crab + hang) * DAffine3::from_quat(DQuat::from_rotation_x(sway)) * DAffine3::from_translation(-hang),
+        DAffine3::from_translation(crab) * about(hang, DQuat::from_rotation_x(sway)),
         tender(time) * DAffine3::from_translation(-DOCK),
+        DAffine3::from_translation(cabins[1]),
+        DAffine3::from_translation(gates[1]),
+        about(hub, DQuat::from_rotation_z(state.wheel)),
+        DAffine3::from_translation(design::bead(state.from, state.to, state.along) - design::bead(0, 0, 0.0)),
     ]
 }
 

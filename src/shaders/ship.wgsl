@@ -8,8 +8,13 @@ struct Place {
     failing: vec4f,
     // Rounds of the wave and of the beacons, 0 to 1, and the strength of that lamp.
     beats: vec4f,
+    // How hard the engines push, and the jets at the bow.
+    drive: vec4f,
     // Rows that put every moving part in its place on the ship.
-    movers: array<mat3x4f, 6>,
+    movers: array<mat3x4f, 10>,
+    // Light from the world outside the windows, and how strongly the sun shines in. Then that world, relative to the eye.
+    day: vec4f,
+    world: vec4f,
 };
 const SIDE: f32 = 64.0;
 @group(2) @binding(0) var<uniform> place: Place;
@@ -34,7 +39,7 @@ const BRIGHTEST: f32 = 24.0;
 @vertex
 fn vs(
     @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) paint: vec4f, @location(3) finish: vec4u,
-    @location(4) light: vec4f,
+    @location(4) light: vec4f, @location(5) day: vec2f,
 ) -> Hull {
     let mover = place.movers[finish.w & 15u];
     let own = vec4f(pos, 1.0) * mover;
@@ -42,15 +47,18 @@ fn vs(
     let p = vec4f(own, 1.0);
     let world = vec3f(dot(place.x, p), dot(place.y, p), dot(place.z, p));
     var lamps = light.rgb * light.rgb * BRIGHTEST;
+    lamps += (day.x * day.x * place.day.rgb + day.y * day.y * place.day.w * vec3f(1.0, 0.80, 0.54)) * BRIGHTEST;
     // The failing lamp reaches the hall and nothing else.
     let to = place.failing.xyz - pos;
     if abs(to.z) < 9.0 && pos.x > 43.4 && pos.x < 47.2 && pos.y > -0.1 && pos.y < 3.2 {
         let d2 = max(dot(to, to), 0.04);
         lamps += vec3f(1.0, 0.58, 0.25) * place.failing.w * saturate(dot(to, normal.xyz) / sqrt(d2)) / (d2 + 0.05);
     }
-    // The cabin's own lamp goes up the shaft with it.
-    if (finish.w & 15u) == 0u && pos.x > 40.1 && pos.x < 43.5 && pos.z > -44.7 && pos.z < -41.3 && pos.y < 50.0 {
-        let to = vec3f(41.8, place.movers[1][1].w + 2.2, -43.0) - pos;
+    // The cabins' own lamps go up the shafts with them.
+    let lift = pos.x > 40.1 && pos.x < 43.5 && pos.z > -44.7 && pos.z < -41.3;
+    let car = pos.x > 47.1 && pos.x < 50.5 && pos.z > -52.3 && pos.z < -48.9;
+    if (finish.w & 15u) == 0u && (lift || car) && pos.y < 50.0 {
+        let to = select(vec3f(41.8, place.movers[1][1].w + 2.2, -43.0), vec3f(48.8, place.movers[6][1].w + 2.2, -50.6), car) - pos;
         let d2 = max(dot(to, to), 0.3);
         lamps += vec3f(1.0, 0.80, 0.58) * 20.0 * saturate(dot(to, normal.xyz) / sqrt(d2)) / d2;
     }
@@ -64,6 +72,7 @@ fn beating(kind: u32, z: f32) -> f32 {
     switch kind {
         case 1u: { return 0.02 + pow(0.5 + 0.5 * cos(6.28319 * (z / 620.0 + place.beats.x)), 9.0); }
         case 2u: { return place.beats.z; }
+        case 4u: { return 1.0 + 11.0 * place.drive.x; }
         case 3u: { return 0.12 + 1.1 * pow(0.5 + 0.5 * cos(6.28319 * place.beats.y), 5.0); }
         default: { return 1.0; }
     }
@@ -117,9 +126,10 @@ fn plates(at: vec2f, size: vec2f, wide: f32, pixel: f32) -> Plate {
     return Plate(shade, seam, way * slope, edge);
 }
 
-// The planet mirrored in a smooth deck, through whichever opening the ray leaves by. `rough` blurs the edges.
+// The world outside mirrored in a smooth deck, through whichever opening the ray leaves by. `rough` blurs the edges.
 fn through_panes(own: vec3f, dir_own: vec3f, dir: vec3f, rough: f32) -> vec3f {
-    if dir_own.x < 0.02 { return vec3f(0.0); }
+    // Only the rooms behind them.
+    if dir_own.x < 0.02 || own.z < -100.0 { return vec3f(0.0); }
     let t = (SIDE - own.x) / dir_own.x;
     if t <= 0.0 { return vec3f(0.0); }
     let hit = own.zy + dir_own.zy * t;
@@ -131,11 +141,11 @@ fn through_panes(own: vec3f, dir_own: vec3f, dir: vec3f, rough: f32) -> vec3f {
         open += in_z * smoothstep(p.y - blur, p.y + blur, hit.y) * (1.0 - smoothstep(p.w - blur, p.w + blur, hit.y));
     }
     if open <= 0.0 { return vec3f(0.0); }
-    let to = frame.planet_center;
+    let to = place.world.xyz;
     let far = length(to);
-    let edge = sqrt(max(1.0 - pow(frame.planet_radius / far, 2.0), 0.0));
+    let edge = sqrt(max(1.0 - pow(place.world.w / far, 2.0), 0.0));
     let soft = 0.01 + 0.5 * rough * rough;
-    return open * vec3f(1.0, 1.4, 1.9) * smoothstep(edge - soft, edge + soft, dot(dir, to / far));
+    return open * place.day.rgb * smoothstep(edge - soft, edge + soft, dot(dir, to / far));
 }
 
 // Worn, streaked and stained: smooth noise from a few hashes.
@@ -144,6 +154,36 @@ fn stain(p: vec2f) -> f32 {
     let f = fract(p);
     let w = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash12(i), hash12(i + vec2f(1.0, 0.0)), w.x), mix(hash12(i + vec2f(0.0, 1.0)), hash12(i + 1.0), w.x), w.y);
+}
+
+// The same on a ball.
+fn stains(n: vec3f, size: f32) -> f32 {
+    let w = pow(abs(n), vec3f(3.0));
+    return (w.z * stain(n.xy * size + 3.0) + w.x * stain(n.yz * size + 17.0) + w.y * stain(n.zx * size + 41.0)) / (w.x + w.y + w.z);
+}
+
+// The three worlds over the table at the helm. They turn, and the sun stands where it really does. `facing` is 1 in the
+// middle of the ball and 0 at its edge.
+fn little_world(skin: f32, own: vec3f, facing: f32) -> vec3f {
+    let a = frame.time * 0.05;
+    let n = vec3f(own.x * cos(a) - own.z * sin(a), own.y, own.x * sin(a) + own.z * cos(a));
+    let day = 0.07 + 0.93 * smoothstep(-0.12, 0.5, dot(turned(own), frame.sun_dir));
+    let rim = pow(1.0 - saturate(facing), 3.0);
+    let fine = stains(n, 11.0);
+    if skin < 5.5 {
+        let land = smoothstep(0.50, 0.54, stains(n, 2.6) * 0.68 + stains(n, 6.5) * 0.24 + fine * 0.08);
+        let snow = smoothstep(0.80, 0.90, abs(n.y) + 0.12 * (fine - 0.5));
+        let ground = mix(vec3f(0.035, 0.17, 0.045), vec3f(0.20, 0.17, 0.07), smoothstep(0.45, 0.75, stains(n, 5.0)));
+        let cloud = smoothstep(0.52, 0.80, stains(n * vec3f(1.0, 2.2, 1.0), 4.2) * 0.65 + fine * 0.35);
+        let base = mix(mix(vec3f(0.01, 0.11, 0.21), ground, land), vec3f(0.6, 0.65, 0.7), max(snow, cloud * 0.85));
+        return (base * 3.4 + vec3f(0.10, 0.45, 0.95) * rim * 2.2) * day;
+    }
+    if skin < 6.5 {
+        let lava = smoothstep(0.50, 0.62, stains(n, 2.8));
+        return (mix(vec3f(0.40, 0.38, 0.35), vec3f(0.12, 0.13, 0.15), lava) * (0.6 + 0.7 * fine) * 2.8 + rim * 0.12) * day;
+    }
+    let crack = pow(1.0 - abs(2.0 * stains(n, 5.0) - 1.0), 7.0) * (0.4 + fine);
+    return vec3f(0.13, 0.085, 0.07) * day * (0.5 + fine) + vec3f(1.0, 0.24, 0.035) * (crack * 6.0 + rim * 0.5);
 }
 
 @fragment
@@ -165,7 +205,8 @@ fn fs(in: Hull) -> @location(0) vec4f {
     let pixel = max(far * 1.1 / frame.size.y / max(sqrt(abs(dot(in.normal, vec3f(dot(v, place_x()), dot(v, place_y()), dot(v, place_z()))))), 0.2), 2e-4);
     let skin = in.finish.z;
     var lean = vec2f(0.0);
-    if skin > 0.5 && skin < 1.5 || skin > 3.5 {
+    var shown = vec3f(0.0);
+    if skin > 0.5 && skin < 1.5 || skin > 3.5 && skin < 4.5 {
         let big = plates(at, vec2f(22.0, 14.0), 0.14, pixel);
         let mid = plates(at + 3.1, vec2f(5.2, 3.9), 0.035, pixel);
         let worn = stain(at * vec2f(0.05, 0.4)) * 0.6 + stain(at * vec2f(0.4, 1.9)) * 0.4;
@@ -181,7 +222,11 @@ fn fs(in: Hull) -> @location(0) vec4f {
             color *= 1.0 - 0.45 * bolt * near;
         }
     }
-    if skin > 3.5 {
+    if skin > 4.5 {
+        shown = little_world(skin, own, dot(own, vec3f(dot(v, place_x()), dot(v, place_y()), dot(v, place_z()))));
+        color = vec3f(0.02);
+        given = 0.0;
+    } else if skin > 3.5 {
         // Cabin windows in rows. Whole stretches are asleep.
         let size = vec2f(3.0, 4.1);
         let cell = floor(at / size);
@@ -246,7 +291,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
         gleam += through_panes(in.own, own_mirror, mirror, rough);
         gleam *= mix(vec3f(0.04) + 0.5 * pow(1.0 - saturate(dot(n, v)), 5.0), color, in.finish.x);
     }
-    return solid_light(in.pos, n, v, color, rough, in.finish.x, color * given + gleam, in.light.w, in.light.w, in.light.rgb);
+    return solid_light(in.pos, n, v, color, rough, in.finish.x, color * given + gleam + shown, in.light.w, in.light.w, in.light.rgb);
 }
 
 // The ship's axes in the world.
@@ -272,7 +317,7 @@ fn spark_vs(@builtin(vertex_index) i: u32) -> Spark {
 fn spark_fs(in: Spark) -> @location(0) vec4f {
     let far = length(vec3f(place.x.w, place.y.w, place.z.w));
     // Gone once the ship itself can be seen.
-    let shown = smoothstep(30000.0, 90000.0, far) * (1.0 - smoothstep(2.4e6, 2.9e6, far));
+    let shown = smoothstep(30000.0, 90000.0, far) * mix(1.0, 0.5, smoothstep(2.0e6, 9.0e6, far));
     // Down in the air it has the bright sky to beat.
     let strong = mix(3.0, 1.0, smoothstep(10000.0, 90000.0, frame.eye_height));
     let beat = 0.5 + 0.5 * pow(0.5 + 0.5 * cos(frame.time * 2.4), 4.0);

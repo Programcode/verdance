@@ -39,6 +39,7 @@ capture --out DIR
   --ember                the trip to the burning world instead
   --range                still views of the snowy range instead
   --ship                 the trip to the ship
+  --helm                 the trip with the ship to another world
   --from S --to S        part of the trip
   --size 1280x720        picture size
   --fps 2                pictures per second of trip
@@ -163,7 +164,7 @@ fn parse(args: &[String]) -> Options {
                 } else if jungle_views::SHOTS.contains(&name.as_str()) {
                     o.jungle = true;
                 } else if !trip::SHOTS.contains(&name.as_str()) {
-                    let all = [trip::SHOTS.as_slice(), away_trip::shots(MOON), away_trip::shots(EMBER), away_trip::shots(SHIP), &range_views::SHOTS, &jungle_views::SHOTS].concat().join(", ");
+                    let all = [trip::SHOTS.as_slice(), away_trip::shots(MOON), away_trip::shots(EMBER), away_trip::shots(SHIP), away_trip::shots(away_trip::HELM), &range_views::SHOTS, &jungle_views::SHOTS].concat().join(", ");
                     fail(&format!("no shot called {name}. Shots: {all}"));
                 }
                 o.moments.push((name, None));
@@ -191,6 +192,7 @@ fn parse(args: &[String]) -> Options {
             "--moon" => o.away = Some(MOON),
             "--ember" => o.away = Some(EMBER),
             "--ship" => o.away = Some(SHIP),
+            "--helm" => o.away = Some(away_trip::HELM),
             "--range" => o.range = true,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),

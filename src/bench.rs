@@ -184,7 +184,7 @@ pub fn run(args: &[String]) {
     let mut renderer = Renderer::new(&gpu, planet.clone(), sizes[0], FORMAT);
     let renderer_s = lap();
     let home = Trip::through(&planet, &renderer.forest.placement);
-    let away: Vec<(usize, Box<dyn Script>)> = [MOON, EMBER, SHIP]
+    let away: Vec<(usize, Box<dyn Script>)> = [MOON, EMBER, SHIP, away_trip::HELM]
         .into_iter()
         .filter(|body| names.iter().any(|n| away_trip::body_of(n) == Some(*body)))
         .map(|body| (body, away_trip::script(Sun::bodies(planet.clone()), body)))

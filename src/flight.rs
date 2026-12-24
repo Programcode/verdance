@@ -6,7 +6,8 @@
 use crate::body::{Bodies, Ground as Body};
 use crate::forest::Trunk;
 use crate::input::Controls;
-use crate::ship::lift;
+use crate::ship::design::GLOBES;
+use crate::ship::{State, lift};
 use crate::ship::voyage::{self, Carry, Course as Voyage};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
@@ -365,9 +366,10 @@ pub struct Player {
     in_vain: f64,
     /// How quickly the view levels out after changing to another body.
     roll: f64,
-    /// How far the ship's lift is on its way up, in seconds, and which way it goes. While it moves, the walker stays in
-    /// the cabin as it stands at the hall, and only the eye goes along.
-    lift: f64,
+    /// How far the ship's lift and its car are on their way out, in seconds. Then which of them the player took last, and
+    /// which way it goes. While it moves, the walker stays in the cabin as it stands at the hall, and only the eye goes along.
+    lifts: [f64; 2],
+    line: usize,
     lift_way: f64,
     /// Which world the ship hangs over, or left last, by its place in `Bodies::list`.
     port: usize,
@@ -423,7 +425,8 @@ impl Player {
             ferry: None,
             in_vain: f64::MIN,
             roll: 2.0,
-            lift: 0.0,
+            lifts: [0.0; 2],
+            line: lift::LIFT,
             lift_way: 0.0,
             port: PLANET,
             voyage: None,
@@ -532,11 +535,12 @@ impl Player {
             let ground = &Ground { below: place.length() - ground.radius(), ..*ground };
             self.substep(world.bodies, ground, &part, pressed && first, jump && first, dt / n);
         }
-        if matches!(self.mode, Mode::Fly) {
-            self.choose_course(world.bodies, ground, controls, dt);
-        } else {
-            self.aim = None;
-        }
+        self.aim = match &self.mode {
+            Mode::Fly if self.course.is_none() => self.look_for_place(world.bodies, ground),
+            Mode::Walk(_) => self.look_for_globe(world.bodies),
+            _ => None,
+        };
+        self.choose_course(world.bodies, controls, dt);
     }
 
     /// Move the ship on, if it is on its way.
@@ -567,13 +571,22 @@ impl Player {
         self.carry = Some(Carry { home: bodies.ship.berth, now: bodies.anchors[port] });
     }
 
+    pub fn sailing(&self) -> bool {
+        self.voyage.is_some()
+    }
+
+    /// Seconds since the ship set off, while it is on its way.
+    pub fn sailing_for(&self) -> f64 {
+        self.voyage.as_ref().map_or(0.0, |(_, time)| *time)
+    }
+
     /// What the ship is doing right now, for whoever draws it.
-    pub fn ship(&self) -> crate::ship::State {
-        crate::ship::State {
-            lift: self.lift,
-            now: self.carry.map(|c| c.now),
-            thrust: self.voyage.as_ref().map_or(0.0, |(course, time)| course.thrust(*time)),
-        }
+    pub fn ship(&self) -> State {
+        let state = match &self.voyage {
+            Some((course, time)) => State::under_way(course, *time),
+            None => State { now: self.carry.map(|c| c.now), from: self.port, to: self.port, ..Default::default() },
+        };
+        State { lifts: self.lifts, ..state }
     }
 
     /// A place worked out here, in planet space.
@@ -686,22 +699,24 @@ impl Player {
             Mode::Walk(mut walker) => {
                 let before = walker.feet.normalize();
                 walker.step(ground, c, self.look, jump, self.pull, dt);
-                let called = pressed && self.lift_waits(&walker, &bodies.ship);
-                if called {
+                let called = self.lift_waits(&walker, &bodies.ship).filter(|_| pressed);
+                if let Some(line) = called {
                     self.spent = true;
-                    if self.lift > 0.0 {
-                        walker.shift(-bodies.ship.lift_offset(self.lift));
+                    self.line = line;
+                    let away = self.lift() > 0.0;
+                    if away {
+                        walker.shift(-bodies.ship.lift_offset(line, self.lift()));
                     }
-                    self.lift_way = if self.lift > 0.0 { -1.0 } else { 1.0 };
+                    self.lift_way = if away { -1.0 } else { 1.0 };
                 }
                 if self.lift_way != 0.0 {
                     self.ride(&mut walker, &bodies.ship, dt);
                 }
-                self.carried = if self.riding() { bodies.ship.lift_offset(self.lift) } else { DVec3::ZERO };
-                self.in_lift = self.lift_waits(&walker, &bodies.ship);
+                self.carried = if self.riding() { bodies.ship.lift_offset(self.line, self.lift()) } else { DVec3::ZERO };
+                self.in_lift = self.lift_waits(&walker, &bodies.ship).is_some();
                 self.look = carry(self.look, before, walker.feet.normalize());
                 self.turn(c.look, walker.feet.normalize());
-                self.mode = if pressed && !called && self.lift_way == 0.0 && self.near_door(&walker) {
+                self.mode = if pressed && called.is_none() && self.lift_way == 0.0 && self.near_door(&walker) {
                     self.spent = true;
                     Mode::Climb { walker, out: false, time: 0.0 }
                 } else {
@@ -938,15 +953,33 @@ impl Player {
 
     // Courses --------------------------------------------------------------
 
-    fn choose_course(&mut self, bodies: &Bodies, ground: &Ground, c: &Controls, dt: f64) {
-        self.aim = if self.course.is_some() { None } else { self.look_for_place(bodies, ground) };
+    fn choose_course(&mut self, bodies: &Bodies, c: &Controls, dt: f64) {
         let (Some(aim), true, false) = (self.aim, c.act, self.spent) else { return };
         self.held += dt;
         if self.held >= HOLD_SECONDS {
             self.spent = true;
             self.held = 0.0;
-            self.set_course(bodies, aim);
+            match (&self.mode, aim) {
+                (Mode::Walk(_), Aim::Across { to, .. }) => self.set_sail(bodies, to),
+                _ => self.set_course(bodies, aim),
+            }
         }
+    }
+
+    /// The other worlds hang over the table at the helm. Whichever is looked at from close by is where the ship would go.
+    fn look_for_globe(&self, bodies: &Bodies) -> Option<Aim> {
+        if self.body != SHIP || self.voyage.is_some() {
+            return None;
+        }
+        let eye = self.own_eye().position;
+        let looks = |i: usize| {
+            let (place, radius) = GLOBES[i];
+            let place = bodies.ship.berth.outside(place.as_dvec3());
+            let far = place.distance(eye);
+            let off = self.look.angle_between(place - eye) - radius as f64 / far;
+            (i != self.port && far < 3.6 && off < 0.05).then_some((off, Aim::Across { to: i, center: self.out(place) }))
+        };
+        (0..GLOBES.len()).filter_map(looks).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, aim)| aim)
     }
 
     /// What a held button would pick right now.
@@ -1244,32 +1277,41 @@ impl Player {
             .unwrap_or_else(|| step(2.6, 1.6))
     }
 
-    /// Whether the walker stands in the ship's lift while it waits.
-    fn lift_waits(&self, walker: &Walker, ship: &crate::ship::hull::Hull) -> bool {
+    /// Which of the ship's cabins the walker stands in while it waits.
+    fn lift_waits(&self, walker: &Walker, ship: &crate::ship::hull::Hull) -> Option<usize> {
+        if self.body != SHIP || self.lift_way != 0.0 || walker.thrown {
+            return None;
+        }
         let feet = ship.berth.inside(self.center + walker.feet);
-        self.body == SHIP && self.lift_way == 0.0 && !walker.thrown && lift::holds(feet, self.lift > 0.0)
+        [lift::LIFT, lift::CAR].into_iter().find(|i| lift::holds(*i, feet, self.lifts[*i] > 0.0))
     }
 
-    /// Move the lift on, with the walker in it.
+    /// Move the cabin on, with the walker in it.
     fn ride(&mut self, walker: &mut Walker, ship: &crate::ship::hull::Hull, dt: f64) {
-        self.lift = (self.lift + self.lift_way * dt).clamp(0.0, lift::seconds());
-        let home = lift::HOME.as_dvec3();
-        let own = ship.berth.inside(self.center + walker.feet) - home;
-        let since = if self.lift_way > 0.0 { self.lift } else { lift::seconds() - self.lift };
+        let whole = lift::seconds(self.line);
+        let time = (self.lift() + self.lift_way * dt).clamp(0.0, whole);
+        self.lifts[self.line] = time;
+        let own = ship.berth.inside(self.center + walker.feet) - lift::HOMES[self.line].as_dvec3();
+        let since = if self.lift_way > 0.0 { time } else { whole - time };
         let kept = lift::keep_in(dvec2(own.x, own.z), BODY, since);
         walker.feet += ship.berth.rotation * dvec3(kept.x - own.x, 0.0, kept.y - own.z);
-        let there = if self.lift_way > 0.0 { lift::seconds() } else { 0.0 };
-        if self.lift == there {
+        let there = if self.lift_way > 0.0 { whole } else { 0.0 };
+        if time == there {
             self.lift_way = 0.0;
             if there > 0.0 {
-                walker.shift(ship.lift_offset(there));
+                walker.shift(ship.lift_offset(self.line, there));
             }
         }
     }
 
-    /// How far the ship's lift is on its way up, in seconds.
+    /// How far the cabin the player took last is on its way out, in seconds.
     pub fn lift(&self) -> f64 {
-        self.lift
+        self.lifts[self.line]
+    }
+
+    /// Which cabin that is, by its place in `lift::HOMES`.
+    pub fn line(&self) -> usize {
+        self.line
     }
 
     /// Whether it is on its way, with the player.
@@ -1419,7 +1461,9 @@ impl Player {
     /// Whether the player's last change of state was what this hint asks for.
     pub fn just_did(&self, hint: Hint) -> bool {
         match hint {
-            Hint::SetCourse | Hint::ReturnToOrbit => self.course.is_some_and(|c| c.time < 0.5),
+            Hint::SetCourse | Hint::ReturnToOrbit => {
+                self.course.is_some_and(|c| c.time < 0.5) || self.voyage.as_ref().is_some_and(|(_, time)| *time < 0.5)
+            }
             Hint::StepOut => matches!(self.mode, Mode::Climb { out: true, .. }),
             Hint::GetIn => matches!(self.mode, Mode::Climb { out: false, .. }),
             Hint::LiftOff => matches!(self.mode, Mode::Fly),
@@ -1437,6 +1481,7 @@ impl Player {
             Mode::Parked => Some(if self.walked { Hint::LiftOff } else { Hint::StepOut }),
             Mode::Walk(w) if self.near_door(w) => Some(Hint::GetIn),
             Mode::Walk(_) if self.in_lift && !self.riding() => Some(Hint::TakeLift),
+            Mode::Walk(_) if self.aim.is_some() => Some(Hint::SetCourse),
             _ => None,
         }
     }

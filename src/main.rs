@@ -11,10 +11,11 @@ fn main() {
         Some("tour") if args.iter().any(|a| a == "--moon") => verdance::app::run(Some(Watch::Away(MOON))),
         Some("tour") if args.iter().any(|a| a == "--ember") => verdance::app::run(Some(Watch::Away(EMBER))),
         Some("tour") if args.iter().any(|a| a == "--ship") => verdance::app::run(Some(Watch::Away(SHIP))),
+        Some("tour") if args.iter().any(|a| a == "--helm") => verdance::app::run(Some(Watch::Away(verdance::away_trip::HELM))),
         Some("tour") => verdance::app::run(Some(Watch::Planet)),
         None => verdance::app::run(None),
         Some(other) => {
-            eprintln!("Unknown command `{other}`. Run without arguments to fly, or use `tour`, `tour --moon`, `tour --ember`, `tour --ship`, `bench`, `planet`, `capture --out DIR` or `compare A B --out DIR`.");
+            eprintln!("Unknown command `{other}`. Run without arguments to fly, or use `tour`, `tour --moon`, `tour --ember`, `tour --ship`, `tour --helm`, `bench`, `planet`, `capture --out DIR` or `compare A B --out DIR`.");
             std::process::exit(2);
         }
     }

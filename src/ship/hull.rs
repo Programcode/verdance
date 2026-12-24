@@ -61,9 +61,9 @@ impl Hull {
         self.solids.iter().map(|s| s.distance(p)).fold(f64::MAX, f64::min)
     }
 
-    /// How far the lift has gone after `time` seconds, in planet space.
-    pub fn lift_offset(&self, time: f64) -> DVec3 {
-        self.berth.rotation * super::lift::offset(time)
+    /// How far the lift or the car has gone after `time` seconds, in planet space.
+    pub fn lift_offset(&self, line: usize, time: f64) -> DVec3 {
+        self.berth.rotation * super::lift::offset(line, time)
     }
 
     /// Metres to the tender where it is after `time` seconds.

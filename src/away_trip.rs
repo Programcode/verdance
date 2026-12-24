@@ -18,22 +18,30 @@ use crate::view::View;
 pub const MOON_SHOTS: [&str; 5] = ["moonrise", "crossing", "moonfall", "moonland", "lookback"];
 pub const EMBER_SHOTS: [&str; 4] = ["emberfar", "emberfall", "emberland", "emberback"];
 
+/// Not a body: the trip with the ship to another world. Stands after the bodies wherever trips are picked by theirs.
+pub const HELM: usize = SHIP + 1;
+
 /// Where a named shot belongs, by place in `Bodies::list`. None for shots of the planet trip.
 pub fn body_of(shot: &str) -> Option<usize> {
-    [MOON, EMBER, SHIP].into_iter().find(|body| shots(*body).contains(&shot))
+    [MOON, EMBER, SHIP, HELM].into_iter().find(|body| shots(*body).contains(&shot))
 }
 
 pub fn shots(body: usize) -> &'static [&'static str] {
     match body {
         EMBER => &EMBER_SHOTS,
         SHIP => &ship_trip::SHOTS,
+        HELM => &ship_trip::HELM_SHOTS,
         _ => &MOON_SHOTS,
     }
 }
 
 /// The trip to the body with this place in `Bodies::list`.
 pub fn script(bodies: Bodies, to: usize) -> Box<dyn Script> {
-    if to == SHIP { Box::new(ShipTrip::new(bodies)) } else { Box::new(AwayTrip::new(bodies, to)) }
+    match to {
+        SHIP => Box::new(ShipTrip::new(bodies)),
+        HELM => Box::new(ShipTrip::helm(bodies)),
+        _ => Box::new(AwayTrip::new(bodies, to)),
+    }
 }
 
 const TICK: f64 = 1.0 / 60.0;

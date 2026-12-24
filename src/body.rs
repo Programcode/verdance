@@ -150,7 +150,7 @@ impl Bodies {
     /// The ship's way from one world to another.
     pub fn voyage(&self, from: usize, to: usize) -> Course {
         let list = self.list();
-        let end = |i: usize| (i, self.anchors[i], (self.anchors[i].position - list[i].center()).normalize());
+        let end = |i: usize| (i, self.anchors[i], list[i].center());
         Course::new(end(from), end(to), self.sun)
     }
 

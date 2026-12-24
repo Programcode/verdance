@@ -1,4 +1,4 @@
-struct Place { x: vec4f, y: vec4f, z: vec4f, panes: array<vec4f, 2>, failing: vec4f, beats: vec4f, movers: array<mat3x4f, 6> };
+struct Place { x: vec4f, y: vec4f, z: vec4f, panes: array<vec4f, 2>, failing: vec4f, beats: vec4f, drive: vec4f, movers: array<mat3x4f, 10> };
 @group(2) @binding(0) var<uniform> place: Place;
 
 @vertex

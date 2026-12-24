@@ -17,6 +17,8 @@ pub enum Size {
     Small,
     /// Rooms and what is in them.
     Inside,
+    /// Stands in for a room behind glass where `Inside` is too far off to be drawn.
+    Far,
 }
 
 /// The pattern `ship.wgsl` lays over a surface.
@@ -31,6 +33,10 @@ pub enum Skin {
     Tread,
     /// Rows of cabin windows, a few of them lit.
     Cabins,
+    /// Small likenesses of the three worlds.
+    Planet,
+    Moon,
+    Ember,
 }
 
 /// How the light a surface gives off changes with time.
@@ -43,6 +49,8 @@ pub enum Beat {
     Failing,
     /// A slow beacon.
     Beacon,
+    /// Deep in the engines: a dull red at rest, bright when they push.
+    Drive,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -293,6 +301,29 @@ impl Build {
     /// A round bar or pipe through points, smooth to the eye.
     pub fn pipe(&mut self, points: &[Vec3], radius: f32, sides: usize, paint: Paint) {
         self.tapered(&points.iter().map(|p| (*p, radius)).collect::<Vec<_>>(), sides, paint);
+    }
+
+    /// A smooth ball.
+    pub fn ball(&mut self, middle: Vec3, radius: f32, paint: Paint) {
+        const ROUND: u32 = 36;
+        const UP: u32 = 20;
+        let first = self.corners.len() as u32;
+        for j in 0..=UP {
+            let (up, flat) = (j as f32 / UP as f32 * std::f32::consts::PI).sin_cos();
+            for i in 0..=ROUND {
+                let (s, c) = (i as f32 / ROUND as f32 * std::f32::consts::TAU).sin_cos();
+                let out = vec3(c * up, -flat, s * up);
+                self.corner(middle + out * radius, out, paint);
+            }
+        }
+        for j in 0..UP {
+            for i in 0..ROUND {
+                let a = first + j * (ROUND + 1) + i;
+                let b = a + ROUND + 1;
+                self.triangles.push(([a, b, b + 1], self.size));
+                self.triangles.push(([a, b + 1, a + 1], self.size));
+            }
+        }
     }
 
     pub fn tapered(&mut self, points: &[(Vec3, f32)], sides: usize, paint: Paint) {
