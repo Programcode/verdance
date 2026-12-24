@@ -6,6 +6,8 @@ use bytemuck::{Pod, Zeroable};
 use crate::gpu::{Gpu, HDR_FORMAT, texture_entry};
 use crate::renderer::{Globals, Targets, color_pass};
 
+type Size = (u32, u32);
+
 const BLOOM_LEVELS: usize = 6;
 /// The bloom level the exposure meter reads, about a thirtieth of the screen's size.
 const METER_LEVEL: usize = 4;
@@ -38,6 +40,8 @@ pub struct Post {
     up: wgpu::RenderPipeline,
     meter: wgpu::ComputePipeline,
     tone: wgpu::RenderPipeline,
+    enlarge: wgpu::RenderPipeline,
+    output: wgpu::TextureFormat,
     screen: Screen,
     frame: usize,
     last_time: f64,
@@ -45,7 +49,9 @@ pub struct Post {
 
 /// Images and bindings that depend on the screen size. Pairs alternate every frame.
 struct Screen {
-    size: (u32, u32),
+    size: Size,
+    /// The finished picture and what `enlarge` reads, when the window has more pixels than it.
+    picture: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     history: [wgpu::TextureView; 2],
     bloom: Vec<wgpu::TextureView>,
     /// Reads history n, writes the other.
@@ -77,13 +83,13 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Post {
-    /// `size` is the output size, which may be larger than the drawn image. `output` is an
-    /// sRGB format, so the shader writes linear colour.
+    /// `sizes` are those of the picture, which may be larger than the drawn image, and of the window,
+    /// which may be larger still. `output` is an sRGB format, so the shader writes linear colour.
     pub fn new(
         gpu: &Gpu,
         globals: &Globals,
         targets: &Targets,
-        size: (u32, u32),
+        sizes: (Size, Size),
         output: wgpu::TextureFormat,
     ) -> Self {
         let buffer = |label, size, usage| {
@@ -144,6 +150,7 @@ impl Post {
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
         let tone = full("tone", include_str!("shaders/tone.wgsl"), &tone_layout, output, None);
+        let enlarge = full("enlarge", include_str!("shaders/enlarge.wgsl"), &bloom_layout, output, None);
         let module = gpu.shader("exposure", include_str!("shaders/exposure.wgsl"));
         let meter = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("exposure"),
@@ -170,7 +177,8 @@ impl Post {
         let screen = Screen::new(
             gpu,
             targets,
-            size,
+            sizes,
+            output,
             [&resolve_uniform, &meter_uniform, &exposure],
             &sampler,
             [&resolve_layout, &bloom_layout, &meter_layout, &tone_layout],
@@ -193,20 +201,23 @@ impl Post {
             up,
             meter,
             tone,
+            enlarge,
+            output,
             screen,
             frame: 0,
             last_time: 0.0,
         }
     }
 
-    pub fn resize(&mut self, gpu: &Gpu, targets: &Targets, size: (u32, u32)) {
+    pub fn resize(&mut self, gpu: &Gpu, targets: &Targets, sizes: (Size, Size)) {
         // When only the drawn image changes size, what has been gathered so far still fits.
-        let kept = (size == self.screen.size).then(|| self.screen.history.clone());
+        let kept = (sizes.0 == self.screen.size).then(|| self.screen.history.clone());
         self.cut |= kept.is_none();
         self.screen = Screen::new(
             gpu,
             targets,
-            size,
+            sizes,
+            self.output,
             [&self.resolve_uniform, &self.meter_uniform, &self.exposure],
             &self.sampler,
             [&self.resolve_layout, &self.bloom_layout, &self.meter_layout, &self.tone_layout],
@@ -264,8 +275,13 @@ impl Post {
             fill(encoder, "bloom up", &s.bloom[i - 1], wgpu::LoadOp::Load, &self.up, &s.sample[i]);
         }
         done(encoder, "bloom");
-        fill(encoder, "tone", output, clear, &self.tone, &s.tone[now]);
+        let picture = s.picture.as_ref();
+        fill(encoder, "tone", picture.map_or(output, |p| &p.0), clear, &self.tone, &s.tone[now]);
         done(encoder, "tone");
+        if let Some((_, group)) = picture {
+            fill(encoder, "enlarge", output, clear, &self.enlarge, group);
+            done(encoder, "enlarge");
+        }
     }
 }
 
@@ -273,7 +289,8 @@ impl Screen {
     fn new(
         gpu: &Gpu,
         targets: &Targets,
-        size: (u32, u32),
+        (size, window): (Size, Size),
+        output: wgpu::TextureFormat,
         [resolve_uniform, meter_uniform, exposure]: [&wgpu::Buffer; 3],
         sampler: &wgpu::Sampler,
         [resolve, bloom_layout, meter, tone]: [&wgpu::BindGroupLayout; 4],
@@ -293,8 +310,10 @@ impl Screen {
         };
         let tex = |view| wgpu::BindingResource::TextureView(view);
         let smp = || wgpu::BindingResource::Sampler(sampler);
+        let picture = (size != window).then(|| gpu.target("picture", size, output));
         Self {
             size,
+            picture: picture.map(|p| (p.clone(), bind(bloom_layout, &[wgpu::BindingResource::TextureView(&p), smp()]))),
             resolve: [0, 1].map(|i| {
                 bind(
                     resolve,

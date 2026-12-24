@@ -12,6 +12,8 @@ use crate::view::View;
 
 /// Hint picture size in pixels, drawn for a 1080 line screen.
 const PLATE: (u32, u32) = (768, 64);
+/// Taller screens get the same line written up to this many times as large.
+const FINEST: f32 = 2.0;
 /// A hint stays away once its action has been done this often.
 const LEARNED: u32 = 2;
 
@@ -27,6 +29,9 @@ struct Uniform {
     hint_alpha: f32,
     /// Screen pixels per design pixel.
     scale: f32,
+    /// Plate pixels per design pixel.
+    fine: f32,
+    unused: [f32; 3],
 }
 
 pub struct Hud {
@@ -36,6 +41,7 @@ pub struct Hud {
     bind_group: wgpu::BindGroup,
     font: FontRef<'static>,
     written: Option<(Hint, Device)>,
+    fine: f32,
     noted: Option<&'static str>,
     /// How long the current hint has been wanted.
     waited: f64,
@@ -61,7 +67,7 @@ impl Hud {
         });
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hint"),
-            size: wgpu::Extent3d { width: PLATE.0, height: PLATE.1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: PLATE.0 * FINEST as u32, height: PLATE.1 * FINEST as u32, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -121,6 +127,7 @@ impl Hud {
             bind_group,
             font,
             written: None,
+            fine: 1.0,
             noted: None,
             waited: 0.0,
             done: [0; Hint::COUNT],
@@ -166,7 +173,7 @@ impl Hud {
         if wanted.is_some() && wanted != self.written && self.hint_alpha < 0.03 {
             self.written = wanted;
             let (hint, device) = wanted.unwrap();
-            self.write(gpu, hint, device);
+            self.write_words(gpu, words(hint, device), device, size);
         }
         let target = if wanted.is_some() && wanted == self.written { 1.0 } else { 0.0 };
         self.hint_alpha += (target - self.hint_alpha) * ease;
@@ -178,6 +185,8 @@ impl Hud {
             fill: player.hold() as f32,
             hint_alpha: self.hint_alpha,
             scale: size.1 as f32 / 1080.0,
+            fine: self.fine,
+            unused: [0.0; 3],
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
@@ -196,11 +205,6 @@ impl Hud {
         gpu.queue.submit([encoder.finish()]);
     }
 
-    /// Draw one hint line into the texture: words, with the button in an outline.
-    fn write(&self, gpu: &Gpu, hint: Hint, device: Device) {
-        self.write_words(gpu, words(hint, device), device);
-    }
-
     /// One plain line with no button, for while things load. None fades it out.
     pub fn note(&mut self, gpu: &Gpu, text: Option<&'static str>, size: (u32, u32), dt: f64) {
         if let Some(text) = text
@@ -208,7 +212,7 @@ impl Hud {
         {
             self.noted = Some(text);
             self.written = None;
-            self.write_words(gpu, ("", "", text), Device::Keyboard);
+            self.write_words(gpu, ("", "", text), Device::Keyboard, size);
         }
         self.ring_alpha = 0.0;
         self.hint_alpha += (if text.is_some() { 0.8 } else { 0.0 } - self.hint_alpha) * (1.0 - (-dt / 0.5).exp()) as f32;
@@ -219,30 +223,36 @@ impl Hud {
             fill: 0.0,
             hint_alpha: self.hint_alpha,
             scale: size.1 as f32 / 1080.0,
+            fine: self.fine,
+            unused: [0.0; 3],
         };
         gpu.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
     }
 
-    fn write_words(&self, gpu: &Gpu, (before, button, after): (&str, &str, &str), device: Device) {
-        let font = self.font.as_scaled(PxScale::from(34.0));
+    /// Draw one line into the texture: words, with the button in an outline.
+    fn write_words(&mut self, gpu: &Gpu, (before, button, after): (&str, &str, &str), device: Device, size: (u32, u32)) {
+        let k = (size.1 as f32 / 1080.0).clamp(1.0, FINEST);
+        self.fine = k;
+        let plate = (PLATE.0 * FINEST as u32, PLATE.1 * FINEST as u32);
+        let font = self.font.as_scaled(PxScale::from(34.0 * k));
         let width = |s: &str| s.chars().map(|c| font.h_advance(font.glyph_id(c))).sum::<f32>();
-        let pad = if button.is_empty() { 0.0 } else { 13.0 };
-        let gap = if button.is_empty() { 0.0 } else { 10.0 };
-        let box_width = if button.is_empty() { 0.0 } else { (width(button) + pad * 2.0).max(42.0) };
+        let pad = if button.is_empty() { 0.0 } else { 13.0 * k };
+        let gap = if button.is_empty() { 0.0 } else { 10.0 * k };
+        let box_width = if button.is_empty() { 0.0 } else { (width(button) + pad * 2.0).max(42.0 * k) };
         let lead = if before.is_empty() { 0.0 } else { width(before) + gap };
         let whole = lead + box_width + gap + width(after);
-        let start = ((PLATE.0 as f32 - whole) * 0.5).round();
-        let mut pixels = vec![0u8; (PLATE.0 * PLATE.1) as usize];
+        let start = ((PLATE.0 as f32 * k - whole) * 0.5).round();
+        let mut pixels = vec![0u8; (plate.0 * plate.1) as usize];
         let mut put = |x: i32, y: i32, v: f32| {
-            if (0..PLATE.0 as i32).contains(&x) && (0..PLATE.1 as i32).contains(&y) {
-                let p = &mut pixels[(y as u32 * PLATE.0 + x as u32) as usize];
+            if (0..plate.0 as i32).contains(&x) && (0..plate.1 as i32).contains(&y) {
+                let p = &mut pixels[(y as u32 * plate.0 + x as u32) as usize];
                 *p = (*p).max((v.clamp(0.0, 1.0) * 255.0) as u8);
             }
         };
         let text = |s: &str, mut x: f32, put: &mut dyn FnMut(i32, i32, f32)| {
             for c in s.chars() {
                 let mut glyph = font.scaled_glyph(c);
-                glyph.position = ab_glyph::point(x, 43.0);
+                glyph.position = ab_glyph::point(x, 43.0 * k);
                 x += font.h_advance(glyph.id);
                 if let Some(outline) = font.outline_glyph(glyph) {
                     let b = outline.px_bounds();
@@ -256,21 +266,21 @@ impl Hud {
             let left = start + lead;
             text(button, left + (box_width - width(button)) * 0.5, &mut put);
             // Round for a controller face button, rounded box for a key.
-            let half = vec2(box_width * 0.5, 21.0);
-            let radius = if device == Device::Controller { 21.0 } else { 9.0 };
-            let middle = vec2(left + half.x, 32.0);
-            for y in 0..PLATE.1 as i32 {
+            let half = vec2(box_width * 0.5, 21.0 * k);
+            let radius = if device == Device::Controller { 21.0 } else { 9.0 } * k;
+            let middle = vec2(left + half.x, 32.0 * k);
+            for y in 0..plate.1 as i32 {
                 for x in left as i32 - 2..(left + box_width) as i32 + 3 {
                     let q = (vec2(x as f32 + 0.5, y as f32 + 0.5) - middle).abs() - half + radius;
                     let d = q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius;
-                    put(x, y, 1.5 - (d + 1.2).abs());
+                    put(x, y, k + 0.5 - (d + 1.2 * k).abs());
                 }
             }
         }
         gpu.queue.write_texture(
             self.texture.as_image_copy(),
             &pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(PLATE.0), rows_per_image: None },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(plate.0), rows_per_image: None },
             self.texture.size(),
         );
     }
