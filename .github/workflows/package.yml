@@ -156,23 +156,10 @@ jobs:
             git checkout -q "$GITHUB_SHA"
           fi
           cargo build --profile fast && cp target/fast/verdance new
-      - name: Before
-        if: inputs.base != ''
+      - name: Falls
         run: |
-          ./base bench --cold descending
-          ./base bench --out numbers/before.json --pictures numbers/before $ARGUMENTS
-      - name: A cold descent, part by part
-        run: |
-          ./new bench --cold descending
-          ./new bench --cold walking
-      - name: Now
-        run: /usr/bin/time -l ./new bench --out numbers/now.json --pictures numbers/now $ARGUMENTS
-      - name: Minutes on end
-        if: inputs.minutes != ''
-        env: { MINUTES: '${{ inputs.minutes }}' }
-        run: |
-          ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-laptop.json
-          VERDANCE_QUALITY=high ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-high.json
+          cargo build --profile fast --example falls
+          ./target/fast/examples/falls numbers/falls.csv 2 | tee numbers/falls.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: numbers, path: numbers }
