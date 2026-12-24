@@ -257,6 +257,7 @@ impl App {
             }
             world.renderer.lander.pose = trip.lander(self.time);
             world.renderer.ship.set(trip.ship(self.time));
+            trip.live(&s.gpu, &mut world.renderer, self.time, dt);
             trip.view(self.time)
         } else {
             let controls = self.input.poll(dt);

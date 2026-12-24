@@ -81,18 +81,10 @@ impl Script for JungleViews {
         let eye = self.eyes[shot].0;
         let landing = self.planet.site().landing * PLANET_RADIUS;
         let mut bowbacks = self.bowbacks.lock().unwrap();
-        let mut pass = |dt| {
+        // The first time it takes a few seconds to look up.
+        let steps = if renderer.props.list.is_empty() { 50 } else { 0 };
+        for dt in std::iter::repeat_n(0.1, steps).chain([dt]) {
             bowbacks.live(gpu, &mut renderer.props, &renderer.forest, eye, landing, false, dt);
-            !renderer.props.list.is_empty()
-        };
-        if !pass(dt) {
-            // The first time its skin still has to grow, and it takes a few seconds to look up.
-            while !pass(0.0) {
-                std::thread::yield_now();
-            }
-            for _ in 0..50 {
-                pass(0.1);
-            }
         }
     }
     fn chapter(&self, time: f64) -> &'static str {

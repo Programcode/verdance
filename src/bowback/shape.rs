@@ -393,11 +393,11 @@ fn paint(field: &Field, plan: &Plan, p: Vec3, face: bool, seed: u32) -> Point {
     let bump = |v: Vec3| fbm3((p + v) * vec3(5.0, 9.0, 5.0), 3, seed + 5);
     let e = 0.05;
     let tilt = vec3(bump(Vec3::X * e), bump(Vec3::Y * e), bump(Vec3::Z * e)) - Vec3::splat(bump(Vec3::ZERO));
-    n = (n - tilt * 2.0 * (1.0 - 0.85 * face)).normalize_or(Vec3::Y);
+    n = (n - tilt * 1.4 * (1.0 - 0.85 * face)).normalize_or(Vec3::Y);
     let hide = vec3(0.060, 0.048, 0.036) * (1.0 + 1.3 * folds) + vec3(0.02, 0.018, 0.012);
     // Moss has settled wherever rain does.
     let green = smooth(0.15, 0.65, n.y + 0.9 * fbm3(p * 1.3, 3, seed + 7)) * (1.0 - face) * smooth(1.2, 2.4, p.y);
-    let mut color = hide.lerp(vec3(0.050, 0.095, 0.018) * (1.0 + folds), green);
+    let mut color = hide.lerp(vec3(0.080, 0.130, 0.022) * (1.0 + folds), green);
     color = color.lerp(vec3(0.030, 0.026, 0.022), foot * smooth(0.7, 0.2, p.y));
     let mut rough = 0.62 + 0.3 * green - 0.2 * foot;
     if face > 0.0 {
@@ -412,7 +412,7 @@ fn paint(field: &Field, plan: &Plan, p: Vec3, face: bool, seed: u32) -> Point {
         pale = pale.lerp(vec3(0.030, 0.021, 0.015), 0.85 * smooth(0.25, 0.10, eye));
         // It ends unevenly at the back of the head.
         let bare = smooth(0.10, 0.24, q.z - 0.25 * q.y.min(0.0) + 0.45 * fbm3(p * 3.5, 3, seed + 13));
-        let hood = hide.lerp(vec3(0.050, 0.095, 0.018) * (1.0 + folds), smooth(0.1, 0.6, n.y + 0.5 * folds));
+        let hood = hide.lerp(vec3(0.080, 0.130, 0.022) * (1.0 + folds), smooth(0.1, 0.6, n.y + 0.5 * folds));
         color = hood.lerp(pale, bare);
         rough = 0.85 - 0.30 * bare;
     }
@@ -462,7 +462,7 @@ fn moss(field: &Field, plan: &Plan, fine: f32, seed: u32, points: &mut Vec<Point
                 for k in 0..=steps {
                     let s = k as f32 / steps as f32;
                     let half = across * wide * (1.0 - 0.75 * s * s) * 0.5;
-                    let color = vec3(0.045, 0.075, 0.020).lerp(vec3(0.11, 0.125, 0.045), s) * shade;
+                    let color = vec3(0.065, 0.105, 0.022).lerp(vec3(0.17, 0.19, 0.055), s) * shade;
                     for side in [1.0, -1.0] {
                         let vertex = Vertex { pos: at + half * side, normal: (face + out * 0.8 + Vec3::Y * 0.3).normalize(), color: color.into(), rough: 0.9, metal: 0.0, glow: 0.0 };
                         points.push(Point { vertex, hold, hang: (drop * s).max(1e-4), trail: first + i + (t > 0.5) as usize, along: 0.0 });

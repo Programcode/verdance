@@ -183,6 +183,8 @@ pub struct Bowbacks {
     pair: Option<Pair>,
     search: Search,
     left: f64,
+    /// For pictures: wait for the skins instead of showing nothing until they have grown.
+    patient: bool,
 }
 
 /// What an animal looks like at one moment.
@@ -193,7 +195,7 @@ struct Seen {
 
 impl Bowbacks {
     pub fn new(planet: Arc<Planet>, placement: Arc<Placement>) -> Self {
-        Self { planet, placement, skins: None, growing: None, meshes: Vec::new(), vertices: Vec::new(), pair: None, search: Search::Idle, left: 0.0 }
+        Self { planet, placement, skins: None, growing: None, meshes: Vec::new(), vertices: Vec::new(), pair: None, search: Search::Idle, left: 0.0, patient: false }
     }
 
     /// Find the pair of the square around `dir` without waiting for it to turn up. Returns where the first one stands,
@@ -206,6 +208,7 @@ impl Bowbacks {
         let there = pair.map.out(dvec3(at.x, pair.map.height(at), at.y));
         let water = pair.map.turn() * dvec3(yaw.sin(), 0.0, yaw.cos());
         self.search = Search::Done(pair.map.middle);
+        self.patient = true;
         self.pair = Some(pair);
         Some((there, water))
     }
@@ -247,6 +250,7 @@ impl Bowbacks {
         let middle = here.dir(best.1);
         self.pair = Some(Pair::new(Home::settle(&self.planet, &self.placement, middle, 7)?));
         self.search = Search::Done(middle);
+        self.patient = true;
         Some(here.out(dvec3(best.1.x, ground(best.1).0, best.1.y)))
     }
 
@@ -336,7 +340,8 @@ impl Bowbacks {
             std::thread::spawn(move || tell.send(Arc::new([0.105, 0.21].map(|fine| Skin::new(Plan::arch(), fine, 1)))));
             answer
         });
-        let Ok(skins) = growing.try_recv() else { return false };
+        let now = if self.patient { growing.recv().ok() } else { growing.try_recv().ok() };
+        let Some(skins) = now else { return false };
         self.dress(gpu, props, skins);
         true
     }

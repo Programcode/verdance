@@ -4,8 +4,11 @@
 //! number is always the same picture. Places are measured from the landing spot
 //! towards the landmark, so the trip follows the site if the planet changes.
 
+use std::sync::Mutex;
+
 use glam::{DQuat, DVec2, DVec3, Vec3, dvec2};
 
+use crate::bowback::Bowbacks;
 use crate::flora::Kind;
 use crate::forest::{Placement, Trunk, place};
 use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
@@ -23,6 +26,8 @@ const VISIT: f64 = 240.0;
 
 const TOUCHDOWN: f64 = 100.0;
 const STEP_OUT: f64 = 108.0;
+/// When the walk turns to the river.
+const TO_THE_SHORE: f64 = 135.0;
 const LIFT_OFF: f64 = 170.0;
 pub const DURATION: f64 = 214.0;
 
@@ -72,6 +77,9 @@ impl Script for Trip<'_> {
     }
     fn lander(&self, time: f64) -> Option<(DVec3, DQuat)> {
         self.lander(time)
+    }
+    fn live(&self, gpu: &Gpu, renderer: &mut Renderer, time: f64, dt: f64) {
+        self.live(gpu, renderer, time, dt);
     }
     fn chapter(&self, time: f64) -> &'static str {
         Trip::chapter(time)
@@ -315,6 +323,8 @@ pub struct Trip<'a> {
     lander: (DVec3, DQuat),
     /// Extra height that keeps the flight clear of hills, ten a second.
     lift: Vec<f64>,
+    /// A pair that drinks far off, against the light, once the walk comes out by the water.
+    bowbacks: Mutex<Option<Bowbacks>>,
 }
 
 impl<'a> Trip<'a> {
@@ -349,6 +359,7 @@ impl<'a> Trip<'a> {
             sun: Sun::new(planet),
             lander: parked(&Ground::of(planet), landing, onward),
             lift: Vec::new(),
+            bowbacks: Mutex::new(None),
         };
         trip.open = if trip.depth_beside(1.0) >= trip.depth_beside(-1.0) { 1.0 } else { -1.0 };
         let middle = landing * (PLANET_RADIUS + trip.base);
@@ -361,6 +372,30 @@ impl<'a> Trip<'a> {
         trip.plan_walk();
         trip.plan_lift();
         trip
+    }
+
+    fn live(&self, gpu: &Gpu, renderer: &mut Renderer, time: f64, dt: f64) {
+        let mut known = self.bowbacks.lock().unwrap();
+        if time < TO_THE_SHORE {
+            // The trip has started over.
+            if known.take().is_some() {
+                renderer.props.list.clear();
+            }
+            return;
+        }
+        let eye = self.view(time).eye;
+        let fresh = known.is_none();
+        let pair = known.get_or_insert_with(|| {
+            let mut pair = Bowbacks::new(renderer.forest.planet().clone(), renderer.forest.placement.clone());
+            let at = self.view(shot_time("walk").expect("one of the shots"));
+            pair.against(at.eye, at.sun_dir.as_dvec3());
+            pair
+        });
+        // They have been there since the walk turned to the shore, wherever the trip is first looked at.
+        let steps = if fresh { ((time - TO_THE_SHORE) * 10.0) as usize } else { 0 };
+        for dt in std::iter::repeat_n(0.1, steps).chain([dt]) {
+            pair.live(gpu, &mut renderer.props, &renderer.forest, eye, self.landing * PLANET_RADIUS, false, dt);
+        }
     }
 
     /// How far the skyline leads the eye away on one side of the summit.
@@ -419,7 +454,7 @@ impl<'a> Trip<'a> {
                 - self.blocked(trees, p, -1.2)
                 - self.blocked(p, door, 1.5)
         });
-        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, 135.0, shore, 146.5, -1.2), (shore, 150.5, door, 166.5, 1.5)];
+        let stops = [(door, 110.5, trees, 128.0, 1.6), (trees, TO_THE_SHORE, shore, 146.5, -1.2), (shore, 150.5, door, 166.5, 1.5)];
         let mut before = 0.0;
         for (from, start, to, end, bend) in stops {
             let mut leg = Leg { start, end, from, to, bend, before, level: Vec::new() };

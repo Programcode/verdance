@@ -447,6 +447,7 @@ fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &dyn Script, target: &Rea
             renderer.lander.pose = trip.lander(at);
             renderer.ship.set(trip.ship(at));
             let start = Instant::now();
+            trip.live(gpu, renderer, at, TICK);
             let sent = renderer.render(gpu, &trip.view(at), &output);
             let busy = start.elapsed().as_secs_f64() * 1e3;
             // One frame may wait its turn while the card draws the one before.

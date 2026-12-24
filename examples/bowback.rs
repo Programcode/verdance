@@ -164,7 +164,7 @@ fn meet(out: &Path, gpu: &Gpu, planet: &Arc<Planet>, renderer: &mut Renderer, ca
         if let Some(name) = name {
             let v = View { eye, rotation: View::look_at(eye, at, dir), fov_y: 0.95, sun_dir: sun.as_vec3(), time };
             settle(gpu, renderer, &v);
-            camera.draw(gpu, renderer, &v, 2).save(out.join(format!("{name}.png"))).unwrap();
+            camera.draw(gpu, renderer, &v, if film.is_some() { 1 } else { 2 }).save(out.join(format!("{name}.png"))).unwrap();
         }
         took
     };
@@ -181,20 +181,23 @@ fn meet(out: &Path, gpu: &Gpu, planet: &Arc<Planet>, renderer: &mut Renderer, ca
     let from = |metres: f64| walk_over(there, away, metres);
     let mut slow = std::time::Duration::ZERO;
     let mut before = [None; 2];
+    let mut gaze = landing;
     for tick in 0..60 * 100 {
         let t = tick as f64 / 60.0;
         // In from 60 m to 22, a long wait, then on to 9.
         let metres = if t < 28.0 { (60.0 - 1.4 * t).max(22.0) } else if t < 50.0 { 22.0 } else { (22.0 - 1.4 * (t - 50.0)).max(9.0) };
         let seen = pair.both().unwrap();
-        // The eyes follow the one that was drinking, and keep to a level that shows the ground as well.
-        let at = seen[0].1;
+        // The eyes follow the nearer one, a little late.
+        let near = seen.iter().map(|s| s.1).min_by(|a, b| a.distance(high(from(metres))).total_cmp(&b.distance(high(from(metres))))).unwrap();
+        gaze = if tick == 0 { near } else { gaze.lerp(near, 0.03) };
+        let at = gaze;
         let filmed = film.is_some_and(|(from, to)| t >= from && t < to);
         let name = if filmed { (tick == 0 || tick * 24 / 60 != (tick - 1) * 24 / 60).then(|| format!("clip_{:04}", tick * 24 / 60)) } else { (film.is_none() && tick % 300 == 0).then(|| format!("meet_{:02.0}", t)) };
         let took = look(from(metres), at, 105.0 + t, renderer, name, &mut pair, 1.0 / 60.0);
         slow = slow.max(took);
         for (i, (doing, at)) in seen.into_iter().enumerate() {
             if before[i] != Some(doing) {
-                println!("{t:5.1} s, {} {:4.1} m away: {doing:?}", ["first", "second"][i], at.distance(high(from(metres))));
+                println!("at {t:4.1} s, {} {:4.1} m away: {doing:?}", ["first", "second"][i], at.distance(high(from(metres))));
                 before[i] = Some(doing);
             }
         }

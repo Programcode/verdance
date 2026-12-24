@@ -286,12 +286,12 @@ pub fn run(args: &[String]) {
             (true, Some(before)) => stream_live(&gpu, &mut renderer, trip, before, seconds),
             _ => settle(&gpu, &mut renderer, &view),
         };
-        previous = Some(seconds);
+        let dt = previous.replace(seconds).map_or(0.0, |before| seconds - before);
         let load = start.elapsed();
         let start = Instant::now();
         renderer.lander.pose = trip.lander(seconds);
         renderer.ship.set(trip.ship(seconds));
-        trip.live(&gpu, &mut renderer, seconds, 0.0);
+        trip.live(&gpu, &mut renderer, seconds, dt);
         let picture = target.draw(&gpu, &mut renderer, &view, o.samples);
         let drawn = start.elapsed();
         let file = format!("{name}.{}", if o.jpeg { "jpg" } else { "png" });
