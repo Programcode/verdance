@@ -265,7 +265,7 @@ fn crowns(planet: &Planet, forest: &Placement, around: DVec3) -> Vec<Crown> {
     for (layer, bare) in [(place::CANOPY, 0.45), (place::MID, 0.2), (place::SHRUB, 0.2)] {
         let mut cells = Vec::new();
         let range = if layer == place::SHRUB { 60.0 } else { 260.0 };
-        forest.cells_near(planet, layer, around, range, &mut cells);
+        forest.cells_near(planet, layer, around, range, &mut Default::default(), &mut cells);
         for (id, _) in cells {
             let patch = forest.grow(planet, id);
             out.extend(patch.plants.iter().filter_map(|p| {
