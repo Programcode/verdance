@@ -28,11 +28,9 @@ fn ember_light(pos: vec3f, v: vec3f, ground: vec3f, n: vec3f, albedo: vec3f, ope
     }
     // Slopes lean towards the crack they lead down to.
     let crack = exp(-max(near_fire, 0.0) / 70.0) * (0.35 + 0.9 * min(length(ground - up * dot(ground, up)), 0.8));
-    // From high up you also see it fill the country on both sides.
-    let wide = 0.8 * exp(-max(near_fire, 0.0) / 480.0) * smoothstep(1500.0, 12000.0, length(pos)) * (0.5 + 0.5 * dot(n, up));
-    let fire = ember_glow(pos, n) + ember_glow_color() * (crack + wide) * 2.2;
+    let fire = ember_glow(pos, n) + ember_glow_color() * crack * 2.2;
     // The planet's light is the only cool one. Really it is as faint as earthshine, here it draws the tops of things.
-    let home = moon_shade(pos, n, up, 0.0) * frame.sun_illuminance * 5.0 * exp(-length(pos) / 60000.0);
+    let home = moon_shade(pos, n, up, 0.0) * frame.sun_illuminance * 5.0 * exp(-length(pos) / 220000.0);
     let around = (fire + home + glow_light(pos, n) + vec3f(0.012, 0.014, 0.022)) * open;
     // Black glass mirrors the lake along the ground.
     let mirror = reflect(-v, n);

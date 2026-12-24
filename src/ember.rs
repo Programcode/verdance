@@ -77,11 +77,19 @@ struct Fire {
     hot: f64,
 }
 
+impl Fire {
+    /// How much of its light reaches this far. A wide one is seen from further.
+    fn glow(&self) -> f64 {
+        self.hot * (-self.bank.max(0.0) / (400.0 + 3.0 * self.wide.clamp(0.0, 1_500.0))).exp()
+    }
+}
+
 /// What is where, before any heights.
 struct Place {
     bank: f64,
     wide: f64,
-    hot: f64,
+    /// 0 to 1: how hot the fire is, and around it how much of its light arrives.
+    glow: f64,
     /// Metres to the nearest joint between plates, rift or lake, open or not.
     joint: f64,
     /// 0 to 1, a number for each plate.
@@ -171,7 +179,7 @@ impl EmberGround {
         if joint < 20e3 {
             // Joints widen, pinch and close along their way.
             let open = 0.30 + 0.9 * at(p, 130e3, 12) + 0.45 * at(p, 27e3, 13);
-            fire = nearer(fire, joint, half(1_150.0, open), 0.2 + 1.2 * open);
+            fire = nearer(fire, joint, half(1_400.0, open), 0.2 + 1.2 * open);
         }
         let small = seen(9e3, min);
         if small > 0.0 {
@@ -187,7 +195,7 @@ impl EmberGround {
         for (middle, tall, _) in &self.cones {
             let far = dir.distance_squared(*middle) * RADIUS * RADIUS;
             if far < 20e3 * 20e3 {
-                fire = nearer(fire, far.sqrt(), tall * 0.24, 0.9);
+                fire = nearer(fire, far.sqrt(), tall * 0.24, 0.7);
             }
         }
         let mut rift = Fire { bank: f64::MAX, wide: 0.0, hot: 0.0 };
@@ -197,7 +205,7 @@ impl EmberGround {
                 if out > 0.0 && across.abs() < 60e3 {
                     let (aside, open) = rift_at(i as f64, out);
                     let left = (1.0 - out / long).max(0.0);
-                    let wide = 760.0 * left * open - 2.0 * (out - long).max(0.0);
+                    let wide = 950.0 * left * open - 2.0 * (out - long).max(0.0);
                     rift = nearer(rift, (across + aside).abs(), wide, (0.2 + 0.7 * open) * left.powf(0.3));
                 }
             }
@@ -211,6 +219,7 @@ impl EmberGround {
                 f.bank += rough * smoothstep(3_000.0, 1_200.0, f.bank.abs()) * (f.wide / 600.0).clamp(0.08, 1.0);
             }
         }
+        let glow = fire.glow().max(rift.glow());
         let (mut lake, mut spill) = (away - LAKE, f64::MAX);
         if away < LAKE * 2.0 {
             let mut edge = 2_300.0 * at(p, 17e3, 1) + 750.0 * at(p, 5_200.0, 2);
@@ -236,7 +245,7 @@ impl EmberGround {
         if away >= LAKE * 2.0 {
             fire = [fire, rift, Fire { bank: lake, wide: LAKE, hot: 1.0 }].into_iter().min_by(|a, b| a.bank.total_cmp(&b.bank)).unwrap();
         }
-        Place { bank: fire.bank, wide: fire.wide, hot: fire.hot, joint: joint.min(lake.max(0.0)), plate, lake, spill, away, x, z }
+        Place { bank: fire.bank, wide: fire.wide, glow: glow.max(fire.glow()), joint: joint.min(lake.max(0.0)), plate, lake, spill, away, x, z }
     }
 
     /// Metres above height 0, where the fire stands in cracks and lake, and what is there.
@@ -416,14 +425,14 @@ impl Ground for EmberGround {
     fn height(&self, dir: DVec3, min_wavelength: f64) -> f64 {
         self.levelled(dir, min_wavelength).0
     }
-    /// The same fields as on the planet carry this world's materials: `sand` is fire, `moisture` how hot the nearest one is, `rock` bare rock, `snow` sulphur and
+    /// The same fields as on the planet carry this world's materials: `sand` is fire, `moisture` how much of its light arrives, `rock` bare rock, `snow` sulphur and
     /// `forest` ash. `bank` is metres to the nearest fire. Where there is fire it counts as too deep to stand in.
     fn surface(&self, dir: DVec3, min_wavelength: f64) -> Surface {
         let (height, here) = self.levelled(dir, min_wavelength);
         let p = dir * RADIUS;
         // Cracks thinner than the detail asked for are spread out and dimmed, so from space they stay whole lines.
         let soft = (min_wavelength * 0.3).max(0.15);
-        let sulphur = smoothstep(0.02, 0.5, fbm(p, 260e3, 3, 0.6, 60)) + 0.7 * smoothstep(0.1, 0.7, at(p, 5_200.0, 61)) * (-here.bank.max(0.0) / 1_500.0).exp();
+        let sulphur = smoothstep(0.08, 0.75, fbm(p, 260e3, 3, 0.6, 60)) + 0.7 * smoothstep(0.1, 0.7, at(p, 5_200.0, 61)) * (-here.bank.max(0.0) / 1_500.0).exp();
         let steep = simplex(p / 900.0, 62).0 as f64;
         Surface {
             height,
@@ -435,7 +444,7 @@ impl Ground for EmberGround {
             cold: 0.0,
             sand: (smoothstep(soft, -soft, here.bank) * (2.5 * here.wide / soft).clamp(0.0, 1.0)) as f32,
             forest: smoothstep(-0.35, 0.45, fbm(p, 1_900.0, 3, 0.55, 63)) as f32,
-            moisture: here.hot as f32,
+            moisture: here.glow as f32,
             climb: 0.0,
             salt: 0.0,
             shoal: 0.0,

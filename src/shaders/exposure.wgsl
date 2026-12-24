@@ -81,6 +81,10 @@ fn cs() {
     // Sunlight is the same everywhere in space. Hold steady, so grey dust stays grey and
     // the planet stays the brightest thing in the picture.
     goal = mix(goal, min(goal, -1.35), space);
+    // Over the night of the burning world the few bright cracks would close the eye to everything else. Hold it open.
+    let over_fire = length(frame.ember.xyz) - frame.ember.w;
+    let aloft = smoothstep(2.0e3, 1.4e4, over_fire) * (1.0 - smoothstep(1.0e6, 3.0e6, over_fire));
+    goal = mix(goal, -0.9, aloft * smoothstep(0.35, 0.0, -dot(normalize(frame.ember.xyz), frame.sun_dir)));
     var now = exposure[1];
     let rate = select(1.1, 2.2, goal < now);
     now = mix(now, goal, 1.0 - exp(-meter.step * rate));
