@@ -23,7 +23,7 @@ impl Smoke {
             entries: &[texture_entry(0, wgpu::TextureSampleType::Depth)],
         });
         let groups = [globals.layout.clone(), layout.clone()];
-        let pipelines = gpu.later(move |gpu| {
+        let pipelines = gpu.later("smoke shaders", move |gpu| {
             let module = gpu.shader("smoke", include_str!("shaders/smoke.wgsl"));
             let air = gpu.fullscreen_pipeline("smoke", &module, &groups.each_ref(), HDR_FORMAT, Some(OVER_BACKGROUND));
             let both = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

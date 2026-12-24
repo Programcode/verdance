@@ -291,7 +291,7 @@ impl Terrain {
         let earth = || lit(gpu, &groups, "terrain", &[include_str!("shaders/from_afar.wgsl"), SURF_SHADER, include_str!("shaders/terrain.wgsl")]);
         let ((earth, shadow_pipeline), textures) = both(|| both(earth, casting), || ground::create(gpu));
         let rocks = rocks::Rocks::new(gpu, &groups, &caster_groups);
-        let others = gpu.later(move |gpu| {
+        let others = gpu.later("moon and ember shaders", move |gpu| {
             let dust = || lit(gpu, &groups, "moon ground", &[include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
             let fire = || lit(gpu, &groups, "ember ground", &[include_str!("shaders/ember_light.wgsl"), include_str!("shaders/ember_ground.wgsl")]);
             both(dust, fire).into()

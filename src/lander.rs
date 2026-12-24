@@ -223,7 +223,7 @@ impl Lander {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
         let [lit, flat] = [&shadow.layout, &shadow.caster_layout].map(|group| [globals.layout.clone(), group.clone(), layout.clone()]);
-        let pipelines = gpu.later(move |gpu| {
+        let pipelines = gpu.later("lander shaders", move |gpu| {
             let module = gpu.shader_parts("lander", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("shaders/lander.wgsl")]);
             let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("lander"),

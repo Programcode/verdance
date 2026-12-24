@@ -275,7 +275,7 @@ impl Ship {
             entries: &[texture_entry(0, wgpu::TextureSampleType::Depth)],
         });
         let groups = [&globals.layout, &shadow.layout, &shadow.caster_layout, &layout, &frost_layout].map(Clone::clone);
-        let pipelines = gpu.later(move |gpu| {
+        let pipelines = gpu.later("ship shaders", move |gpu| {
             let device = &gpu.device;
             let [globals, lit_group, dark, own, depth] = &groups;
             let pipeline = |label, group, module: &wgpu::ShaderModule, attributes: &[wgpu::VertexAttribute], depth, fragment| {

@@ -65,7 +65,7 @@ impl Rocks {
     /// `groups` are the layouts the ground is drawn with, `caster` those of its shadows.
     pub fn new(gpu: &Gpu, groups: &[wgpu::BindGroupLayout; 3], caster: &[Option<&wgpu::BindGroupLayout>; 2]) -> Self {
         let (groups, caster) = (groups.clone(), caster.map(|g| g.unwrap().clone()));
-        let pipelines = gpu.later(move |gpu| {
+        let pipelines = gpu.later("rock shaders", move |gpu| {
             let (groups, caster) = (groups.each_ref().map(Some), caster.each_ref().map(Some));
             let lit = |light: &str| {
                 let shared = [shadow::WGSL, TILE_SHADER, include_str!("../shaders/ground.wgsl"), light];

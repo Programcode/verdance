@@ -72,11 +72,11 @@ impl Gpu {
 
     /// Make something on a thread of its own. The driver takes long over each shader the first time, and the view from orbit
     /// needs only half of them.
-    pub fn later<T: Send + Sync + 'static>(&self, make: impl FnOnce(&Gpu) -> T + Send + 'static) -> Later<T> {
+    pub fn later<T: Send + Sync + 'static>(&self, name: &'static str, make: impl FnOnce(&Gpu) -> T + Send + 'static) -> Later<T> {
         let place = Arc::new(OnceLock::new());
         let (gpu, own) = (self.clone(), place.clone());
         self.making.lock().unwrap().push(std::thread::spawn(move || {
-            own.set(make(&gpu)).ok();
+            own.set(crate::session::timed(name, || make(&gpu))).ok();
         }));
         Later(place)
     }

@@ -244,7 +244,7 @@ impl Life {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
         });
         let groups = [&globals.layout, &shadow.layout, &layout].map(Clone::clone);
-        let pipelines = gpu.later(move |gpu| {
+        let pipelines = gpu.later("bird and drift shaders", move |gpu| {
             let module = gpu.shader_parts("life", &[shadow::WGSL, include_str!("shaders/life.wgsl")]);
             let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("life"),

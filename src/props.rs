@@ -98,7 +98,7 @@ pub struct Props {
 impl Props {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow) -> Self {
         let groups = [&globals.layout, &shadow.layout, &shadow.caster_layout].map(Clone::clone);
-        let pipelines = gpu.later(move |gpu| {
+        let pipelines = gpu.later("props shaders", move |gpu| {
             let device = &gpu.device;
             let [globals, lit, dark] = &groups;
             let solid = gpu.shader_parts("props", &[shadow::WGSL, shadow::SOLID_WGSL, include_str!("shaders/props.wgsl")]);

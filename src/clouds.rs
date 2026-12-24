@@ -11,6 +11,7 @@ use wgpu::TextureFormat as Format;
 use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, both, texture_entry};
 use crate::planet::{PLANET_RADIUS, Site, east_north_up};
 use crate::renderer::{Globals, Targets, color_pass};
+use crate::session::note_card;
 use crate::storm;
 
 const FIELD: &str = include_str!("shaders/clouds_field.wgsl");
@@ -699,6 +700,7 @@ fn fill_noise(gpu: &Gpu, size: u32, kind: u32) -> wgpu::TextureView {
         }
     }
     gpu.queue.submit([encoder.finish()]);
+    note_card(&gpu.queue, || "noise for the clouds".into());
     texture.create_view(&Default::default())
 }
 
@@ -834,6 +836,7 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         texture
     });
     gpu.queue.submit([encoder.finish()]);
+    note_card(&gpu.queue, || "weather over the globe".into());
     (whole(&maps[0], Cube), whole(&maps[1], D2), whole(&maps[2], D2))
 }
 

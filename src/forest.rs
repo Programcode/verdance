@@ -21,6 +21,7 @@ use crate::flora::{Flora, Kind, TextureArray, Vertex};
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, Later, both};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::{Globals, Targets};
+use crate::session::timed;
 use crate::shadow::{self, Cascade, Glow, Shadow};
 use crate::view::View;
 use place::kind_range;
@@ -193,9 +194,9 @@ impl Forest {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
         let device = &gpu.device;
         // Plants grow while everything else is set up.
-        let growing = std::thread::spawn(|| match Flora::load(SEED) {
+        let growing = std::thread::spawn(|| match timed("reading the plants", || Flora::load(SEED)) {
             Some((flora, _)) => (flora, true),
-            None => (Flora::build(SEED), false),
+            None => (timed("growing the plants", || Flora::build(SEED)), false),
         });
         let draw_layout = draw_layout(device);
         let texture_layout = texture_layout(device);
@@ -284,7 +285,7 @@ impl Forest {
         let known = Flora { meshes: flora.meshes.clone(), species: flora.species.clone(), ..Default::default() };
         let shared = [&globals.layout, &shadow.layout, &shadow.caster_layout].map(Clone::clone);
         let meshes = (vertices.clone(), indices.clone());
-        let made = gpu.later(move |gpu| {
+        let made = gpu.later("plants, their textures and shaders", move |gpu| {
             let (device, (vertices, indices)) = (&gpu.device, meshes);
             let [globals, lit, shaded] = &shared;
             let module = gpu.shader_parts("forest", &[shadow::WGSL, COMMON, DRAW]);
@@ -293,10 +294,8 @@ impl Forest {
                 || both(|| Pipelines::new(device, &module, &layouts(lit), false), || Pipelines::new(device, &module, &layouts(shaded), true)),
                 || both(|| Cull::new(gpu, &cull_layout), || impostor::Baker::new(gpu, &texture_layout)),
             );
-            let maps = [
-                upload(gpu, &flora.textures.albedo, impostor::ALBEDO),
-                upload(gpu, &flora.textures.detail, impostor::DETAIL),
-            ];
+            let [color, detail] = [&flora.textures.albedo, &flora.textures.detail];
+            let maps = timed("plant textures", || [upload(gpu, color, impostor::ALBEDO), upload(gpu, detail, impostor::DETAIL)]);
             let near = sampler(device, wgpu::AddressMode::Repeat, 8);
             let far = sampler(device, wgpu::AddressMode::ClampToEdge, 1);
             let textures = |atlas: [&wgpu::TextureView; 2]| {
@@ -315,7 +314,7 @@ impl Forest {
             };
             let blank = impostor::blank(gpu);
             let baking = textures([&blank[0], &blank[1]]);
-            let atlas = impostor::bake(gpu, &baker, &subjects, (&vertices, &indices), &baking);
+            let atlas = timed("pictures of far trees", || impostor::bake(gpu, &baker, &subjects, (&vertices, &indices), &baking));
             let textures = textures([&atlas.albedo, &atlas.detail]);
             let texture_bytes = maps[0].1 + maps[1].1 + atlas.bytes;
             if !saved {

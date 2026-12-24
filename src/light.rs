@@ -123,7 +123,7 @@ impl Light {
             if shadowed {
                 layouts.insert(1, shadow.layout.clone());
             }
-            let pipeline = gpu.later(move |gpu| {
+            let pipeline = gpu.later("light shader", move |gpu| {
                 let module = gpu.shader_parts(label, parts);
                 gpu.fullscreen_pipeline(label, &module, &layouts.iter().collect::<Vec<_>>(), format, blend)
             });

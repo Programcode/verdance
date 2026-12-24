@@ -5,6 +5,7 @@
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17,6 +18,42 @@ const BREAK_MS: f64 = 2000.0;
 /// Each bucket holds times up to this many times longer than the one before, from a millisecond to `BREAK_MS`.
 const WIDER: f64 = 1.015;
 const BUCKETS: usize = 512;
+
+/// Parts of the start: what, when it began and when it was done.
+static START: Mutex<Vec<(String, Instant, Instant)>> = Mutex::new(Vec::new());
+/// Seconds under which a part is not worth a line.
+const SHORT: f64 = 0.05;
+
+/// Do a part of the start and note how long it took.
+pub fn timed<T>(name: &str, make: impl FnOnce() -> T) -> T {
+    let began = Instant::now();
+    let made = make();
+    note(name, began);
+    made
+}
+
+/// The same for something that is done now.
+fn note(name: &str, began: Instant) {
+    let took = began.elapsed().as_secs_f64();
+    if took > 0.5 {
+        eprintln!("  {name} {took:.1} s");
+    }
+    if took > SHORT {
+        START.lock().unwrap().push((name.into(), began, Instant::now()));
+    }
+}
+
+/// Note how long the graphics card is busy with what it was handed last. It does one thing after another, so its time begins
+/// when it is done with what it was handed before.
+pub fn note_card(queue: &wgpu::Queue, name: impl Fn() -> String + Send + 'static) {
+    static FREE: Mutex<Option<Instant>> = Mutex::new(None);
+    let handed = Instant::now();
+    queue.on_submitted_work_done(move || {
+        let mut free = FREE.lock().unwrap();
+        note(&name(), free.map_or(handed, |free| free.max(handed)));
+        *free = Some(Instant::now());
+    });
+}
 
 /// Where someone is, such as `("moon", "on foot")`.
 pub type Place = (&'static str, &'static str);
@@ -181,6 +218,11 @@ impl Session {
         }
         write!(out, "\n{:>8} {COLUMNS}  {:>10}  {:<9} mostly\n{}", "until", "drawn", "heat", self.minutes).unwrap();
         write!(out, "\nsize drawn, from\n{}", self.sizes).unwrap();
+        writeln!(out, "\nThe start in parts, many of them side by side. Seconds. Those under {SHORT} are left out.\n{:<34}   from   took", "part").unwrap();
+        for (what, began, done) in &*START.lock().unwrap() {
+            let from = began.saturating_duration_since(self.began).as_secs_f64();
+            writeln!(out, "{what:<34} {from:>6.2} {:>6.2}", (*done - *began).as_secs_f64()).unwrap();
+        }
         out
     }
 

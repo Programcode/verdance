@@ -20,6 +20,7 @@ use crate::post::Post;
 use crate::props::Props;
 use crate::quality::Quality;
 use crate::shadow::Shadow;
+use crate::session::{note_card, timed};
 use crate::ship::voyage::Carry;
 use crate::ship::{self, Berth, Ship};
 use crate::sky::{Haze, Sky, Tables};
@@ -158,6 +159,10 @@ impl Probe {
 const LIT: usize = 7;
 const DARK: usize = 5;
 pub const PARTS: usize = LIT + DARK + 4;
+const NAMES: [&str; PARTS] = [
+    "plants", "birds and drift", "lander", "ship", "props", "moon, ember and rocks", "water", "plants' shadows", "lander's shadow", "ship's shadow",
+    "props' shadows", "rocks' shadows", "smoke", "rain", "light in the air", "ship's frost",
+];
 
 impl Renderer {
     /// `size` and `output` describe the picture handed to `render`.
@@ -468,6 +473,7 @@ impl Renderer {
             }
         }
         gpu.queue.submit([encoder.finish()]);
+        note_card(&gpu.queue, move || format!("first use: {}", NAMES[n]));
     }
 
     fn update_globals(&mut self, gpu: &Gpu, view: &View) {
@@ -607,16 +613,6 @@ fn opaque_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, t: &Targets, clear: bo
         }),
         ..Default::default()
     })
-}
-
-/// Say how long a part of the start took.
-fn timed<T>(name: &str, make: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let made = make();
-    if start.elapsed().as_secs_f32() > 0.5 {
-        eprintln!("  {name} {:.1} s", start.elapsed().as_secs_f32());
-    }
-    made
 }
 
 /// Reversed depth with no far plane: 1 at `NEAR`, 0 at infinity.

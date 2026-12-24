@@ -23,7 +23,7 @@ use crate::input::Input;
 use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
-use crate::session::{Place, Session};
+use crate::session::{Place, Session, note_card, timed};
 use crate::renderer::{PARTS, Probe, Renderer};
 use crate::away_trip;
 use crate::trip::{Script, Sun, Trip};
@@ -74,7 +74,7 @@ impl World {
         watch: Option<Watch>,
     ) -> Self {
         let start = Instant::now();
-        let shared = Arc::new(Planet::new(1));
+        let shared = Arc::new(timed("reading the planet", || Planet::new(1)));
         shaped.store(true, Relaxed);
         let planet_took = start.elapsed();
         let renderer = Renderer::for_orbit(gpu, shared.clone(), size, format);
@@ -347,6 +347,9 @@ impl App {
             free = begun.elapsed().as_secs_f64() * 1e3;
             if ready {
                 self.sent.push_back(renderer.render(&s.gpu, &view, output));
+                if self.rehearsal == Some((0.0, 0)) {
+                    note_card(&s.gpu.queue, || "first real picture".into());
+                }
             }
             if cover > 0.0 {
                 opening.draw(&s.gpu, output, size, 60.0, cover);
@@ -470,7 +473,8 @@ impl ApplicationHandler for App {
         let governor = Governor::new(&Quality::chosen(&gpu));
         let info = gpu.adapter.get_info();
         let hertz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |r| r as f64 / 1e3);
-        let session = Session::new(self.began, &format!("{} ({:?})", info.name, info.backend), hertz);
+        let mut session = Session::new(self.began, &format!("{} ({:?})", info.name, info.backend), hertz);
+        session.reached("window");
         self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now(), governor, session, shown: None });
     }
 

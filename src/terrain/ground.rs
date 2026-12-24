@@ -3,6 +3,7 @@
 use crate::gpu::Gpu;
 use glam::{Vec2, Vec3, vec3};
 use crate::planet::cache;
+use crate::session::timed;
 use rayon::prelude::*;
 
 const N: usize = 512;
@@ -74,12 +75,20 @@ pub fn create(gpu: &Gpu) -> GroundTextures {
 fn painted() -> Vec<u8> {
     let name = cache::name("ground", 1, &[include_str!("ground.rs"), include_str!("../planet/noise.rs")]);
     let long = LAYERS as usize * 2 * 4 * (0..=N.ilog2()).map(|level| (N >> level).pow(2)).sum::<usize>();
-    if let Some((bytes, _)) = cache::find(&name, |bytes| (bytes.len() == long).then(|| bytes.to_vec())) {
+    let sum = |bytes: &[u8]| {
+        let mut sum = flate2::Crc::new();
+        sum.update(bytes);
+        sum.sum().to_le_bytes()
+    };
+    // Nothing if it is damaged or cut short.
+    let whole = |file: &[u8]| file.split_last_chunk::<4>().filter(|(bytes, end)| bytes.len() == long && sum(bytes) == **end).map(|(bytes, _)| bytes.to_vec());
+    if let Some((bytes, _)) = timed("reading the ground textures", || cache::find(&name, whole)) {
         return bytes;
     }
     let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust, crust, rubble];
-    let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
-    let bytes = layers.iter().flatten().flat_map(|(color, shape)| [color, shape]).flat_map(|level| bytemuck::cast_slice(level)).copied().collect::<Vec<u8>>();
+    let layers: Vec<_> = timed("painting the ground textures", || makers.par_iter().map(|make| mips(make())).collect());
+    let mut bytes = layers.iter().flatten().flat_map(|(color, shape)| [color, shape]).flat_map(|level| bytemuck::cast_slice(level)).copied().collect::<Vec<u8>>();
+    bytes.extend(sum(&bytes));
     cache::replace("ground", &name, &bytes);
     bytes
 }

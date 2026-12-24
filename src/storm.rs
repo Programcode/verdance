@@ -160,7 +160,7 @@ impl Rain {
             entries: &[texture_entry(0, wgpu::TextureSampleType::Depth)],
         });
         let groups = [&globals.layout, &layout].map(Clone::clone);
-        let pipeline = gpu.later(move |gpu| {
+        let pipeline = gpu.later("rain shader", move |gpu| {
             let module = gpu.shader("rain", include_str!("shaders/rain.wgsl"));
             gpu.fullscreen_pipeline("rain", &module, &groups.each_ref(), HDR_FORMAT, Some(OVER_BACKGROUND))
         });

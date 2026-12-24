@@ -4,6 +4,7 @@ use wgpu::util::DeviceExt;
 
 use super::{COMMON, DRAW, VERTEX};
 use crate::gpu::{DEPTH_FORMAT, Gpu, texture_entry};
+use crate::session::note_card;
 use crate::shadow;
 
 /// Pixels along one page. A page is 8 x 8 views.
@@ -276,6 +277,7 @@ pub fn bake(
             from = to;
         }
         gpu.queue.submit([encoder.finish()]);
+        note_card(&gpu.queue, || "a picture of a far tree".into());
         // All of them at once would keep the graphics card from anything else for most of a second.
         gpu.breathe(40);
     }
