@@ -508,15 +508,18 @@ pub fn grass(seed: u32) -> Canvas {
         size: Vec2::new(0.5, 1.0),
         aspect: 1.0,
     };
+    // Few long blades and many short ones, some dead, so a card has a ragged top.
     for i in 0..60 {
         let x = rng.signed();
+        let dead = rng.chance(0.14);
+        let color = if dead { Vec3::new(0.150, 0.140, 0.070) } else { blade.color };
         c.leaf(p, &Leaf {
-            base: Vec2::new(0.5 + x * 0.10, -0.01),
-            angle: x * 0.45 + rng.signed() * 0.2,
-            len: rng.range(0.5, 0.98) * (1.0 - x.abs() * 0.25),
-            half: rng.range(0.007, 0.012),
-            curve: x * 0.22 + rng.signed() * 0.1,
-            color: vary(blade.color, &mut rng, 0.25) * mix(0.55, 1.15, i as f32 / 60.0),
+            base: Vec2::new(0.5 + x * 0.24, -0.01),
+            angle: x * 0.32 + rng.signed() * 0.24,
+            len: mix(0.28, 0.98, rng.f().powf(1.5)),
+            half: rng.range(0.007, 0.013),
+            curve: x * 0.18 + rng.signed() * 0.22,
+            color: vary(color, &mut rng, 0.25) * mix(0.55, 1.15, i as f32 / 60.0),
             tilt: Vec2::new(rng.signed(), rng.signed()) * 0.4,
             age: (rng.f() * 1.6 - 0.8).max(0.0),
             seed: rng.u32() >> 8,
