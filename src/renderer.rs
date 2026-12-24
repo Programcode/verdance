@@ -510,7 +510,7 @@ impl Renderer {
         self.globals.view = *view;
         self.globals.frame = Frame {
             view_proj,
-            inv_view_proj: view_proj.inverse(),
+            inv_view_proj: unproject(view.fov_y, w as f32 / h as f32, rotation, jitter),
             prev_view_proj,
             planet_center: (-e).as_vec3(),
             planet_radius: PLANET_RADIUS as f32,
@@ -621,6 +621,16 @@ fn projection(fov_y: f32, aspect: f32) -> Mat4 {
     Mat4::from_cols(Vec4::X * f / aspect, Vec4::Y * f, -Vec4::W, Vec4::Z * NEAR)
 }
 
+/// The inverse of `projection` after turning the world by `rotation` and shifting the picture by `jitter`, put together
+/// from exact parts. Inverting the whole matrix leaves rounding errors about as large as the depth of things hundreds
+/// of kilometres away, and their distance would be wrong by a different amount in every frame.
+fn unproject(fov_y: f32, aspect: f32, rotation: Mat4, jitter: [f32; 2]) -> Mat4 {
+    let f = 1.0 / (fov_y * 0.5).tan();
+    rotation
+        * Mat4::from_cols(Vec4::X * aspect / f, Vec4::Y / f, Vec4::W / NEAR, -Vec4::Z)
+        * Mat4::from_translation(Vec3::new(-jitter[0], -jitter[1], 0.0))
+}
+
 /// Evenly spread points in 0..1.
 fn halton(mut i: u32, base: u32) -> f32 {
     let (mut f, mut r) = (1.0, 0.0);
@@ -649,4 +659,29 @@ pub fn color_pass<'e>(
         })],
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn far_things_keep_their_distance_when_read_back_from_depth() {
+        for step in 0..200 {
+            let turn = Quat::from_euler(glam::EulerRot::YXZ, 0.7 + step as f32 * 1e-3, -1.1 + step as f32 * 7e-4, 0.3);
+            let rotation = Mat4::from_quat(turn);
+            let jitter = [(step % 7) as f32 * 1e-4 - 3e-4, (step % 5) as f32 * 1e-4 - 2e-4];
+            let shift = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0));
+            let there = shift * projection(1.0, 1.6) * rotation.transpose();
+            let back = unproject(1.0, 1.6, rotation, jitter);
+            for away in [10.0, 1e4, 6e5, 3e6, 2e8] {
+                let pos = turn * (Vec3::new(0.3, 0.2, -1.0) * away);
+                let clip = there * pos.extend(1.0);
+                let ndc = clip.truncate() / clip.w;
+                let p = back * ndc.extend(1.0);
+                let error = (p.truncate() / p.w).distance(pos) / away;
+                assert!(error < 1e-4, "{away} m away: wrong by {:.3} %", error * 100.0);
+            }
+        }
+    }
 }

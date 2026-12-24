@@ -243,7 +243,10 @@ pub fn run(args: &[String]) {
     let planet_took = start.elapsed();
     let mut renderer = Renderer::new(&gpu, planet.clone(), o.size, FORMAT);
     eprintln!("Planet ready in {planet_took:.1?}, scene in {:.1?}", start.elapsed() - planet_took);
-    renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
+    // A film shows the clouds as play does. Their way of drawing stills leans on averaging: frame by frame it jumps.
+    if o.samples > 0 {
+        renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
+    }
     let target = Readback::new(&gpu, o.size);
     if let Some(seed) = o.curious {
         return wander(&gpu, Sun::bodies(planet), &mut renderer, &target, &o, seed);
