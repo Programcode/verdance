@@ -184,6 +184,9 @@ fn peaks(p: vec2f, footprint: f32) -> Peaks {
 // Sand beside a river is silt: grey and brown, not beach.
 const SILT: vec3f = vec3f(0.56, 0.64, 0.76);
 
+// By the sea it is shell and quartz, bleached.
+const BEACH: vec3f = vec3f(1.22, 1.36, 1.62);
+
 // The bank between a river and its forest, from how high it lies above the water.
 struct Bank {
     // 1 beside a river at any distance, and 1 where this detail is drawn at all.
@@ -402,6 +405,8 @@ fn fs(in: Out) -> @location(0) vec4f {
             break;
         }
     }
+    // Sand by the sea, as far up as waves and storms reach.
+    let coast = f32(abs(in.height_morph.x - in.rise) < 0.05) * smoothstep(0.25, 0.7, cover.z) * (1.0 - smoothstep(3.0, 5.0, in.rise)) * smoothstep(-14.0, -9.0, in.rise) * (1.0 - smoothstep(15000.0, 40000.0, dist));
     let dry = saturate(1.0 - moisture * 1.9 + uneven * 0.5);
     var g: Matter;
     for (var i = first; i < 12; i++) {
@@ -416,7 +421,7 @@ fn fs(in: Out) -> @location(0) vec4f {
             case 3: { layer.material = MOSS; layer.tint = mossy; }
             case 8: { if on_bank && fringe > ledge { layer.material = ROOTS; layer.period = 5.0; layer.tint = vec3f(0.75, 0.74, 0.70); } else { layer.material = MOSS; layer.tint = mossy; } }
             case 4: { layer.material = STONES; }
-            case 5: { layer.material = SAND; layer.tint = mix(plain, SILT, bar.by); }
+            case 5: { layer.material = SAND; layer.tint = mix(mix(plain, SILT, bar.by), BEACH, coast); }
             case 6: { layer.material = ROCK; layer.period = block; }
             case 7: { layer.material = ROCK; layer.period = min(block * 4.0, 4096.0); layer.turned = true; }
             case 9: { if on_bank { layer.material = CRUST; layer.period = 3.0; layer.tint = vec3f(0.88, 0.91, 0.95); } else { layer.material = CANOPY; layer.period = 128.0; layer.tint = leafy; } }
@@ -561,8 +566,47 @@ fn fs(in: Out) -> @location(0) vec4f {
         g.open = mix(g.open, 1.0, film);
     }
 
+    var mirror = 0.0;
+    if coast > 0.0 && dist < 5000.0 {
+        let inland = in.rise / FORESHORE;
+        let left = surf_left(max(inland, 0.0), s.p.xy);
+        // Damp for as long as the next wave comes in time, darker while water still runs out of it.
+        let ragged = (patchy - 0.5) * 0.9 + (step_wide - 0.5) * 0.35;
+        let reached = 1.0 - smoothstep(0.86, 1.12, in.rise + ragged * 0.22);
+        let soaking = max(exp(-left / 11.0), 0.72 * reached) * coast;
+        // Nothing lies loose where waves have combed it.
+        g.n = normalize(mix(g.n, s.n, soaking * 0.9 * step(0.0, in.rise)));
+        g.color *= mix(vec3f(1.0), vec3f(0.50, 0.50, 0.52), soaking);
+        g.rough = mix(g.rough, 0.42, soaking);
+        mirror = exp(-left / 3.4) * coast * smoothstep(-0.04, 0.02, in.rise);
+        if in.rise < 0.0 && dist < 130.0 {
+            // Light gathered by the waves above plays over the bed.
+            let slide = vec2f(0.31, 0.17) * frame.time;
+            let net = abs(blotches(Spot(s.p + vec3f(slide, 0.0), s.dx, s.dy, s.n, s.eye, s.sun, 0.0), 5.0) - blotches(Spot(s.p.yxz - vec3f(slide, 0.0), s.dx.yxz, s.dy.yxz, s.n, s.eye, s.sun, 0.0), 6.3));
+            g.color *= mix(1.0, 0.72 + 1.5 * pow(1.0 - smoothstep(0.0, 0.16, net), 2.0), smoothstep(0.0, -0.5, in.rise) * (1.0 - smoothstep(1.5, 4.0, -in.rise)) * (1.0 - smoothstep(45.0, 130.0, dist)));
+        } else if in.rise > 0.0 && dist < 160.0 {
+            // What the highest waves carried up and left: weed and twigs in a wandering line, shells below it.
+            let line = in.rise - 1.16 - ragged * 0.34;
+            let older = in.rise - 1.72 - ragged * 0.55;
+            let drift = blotches(s, 1.7);
+            let heap = max(exp(-line * line / 0.0045) * smoothstep(0.36, 0.60, drift), 0.6 * exp(-older * older / 0.012) * smoothstep(0.50, 0.68, drift)) * coast;
+            if heap > 0.02 {
+                let weed = matter(s, LITTER, 1.6);
+                let much = saturate(heap * 1.7 * smoothstep(0.25, 0.65, weed.height + 0.35 * heap));
+                g = blend_matter(g, Matter(weed.color * vec3f(0.62, 0.56, 0.40), weed.n, weed.height, 0.8, weed.open, weed.sunny), much);
+            }
+            let strewn = (1.0 - smoothstep(0.10, 0.62, abs(in.rise - 1.02))) * smoothstep(0.50, 0.72, step_wide * 0.5 + drift * 0.5) * coast;
+            if strewn > 0.02 && dist < 40.0 {
+                let shells = matter(s, STONES, 0.9);
+                let much = saturate(strewn * 1.4 * smoothstep(0.55, 0.8, shells.height)) * (1.0 - smoothstep(20.0, 40.0, dist));
+                g = blend_matter(g, Matter(mix(vec3f(0.62, 0.56, 0.48), shells.color * 2.0, 0.35), shells.n, shells.height, 0.5, shells.open, shells.sunny), much);
+            }
+        }
+        g.rough = mix(g.rough, 0.16, mirror);
+    }
+
     // Wet ground is darker and shinier.
-    let soaked = wet * (1.0 - bar.here) * (1.0 - crown) * (1.0 - snow) * (1.0 - 0.75 * green * (1.0 - bare));
+    let soaked = wet * (1.0 - coast) * (1.0 - bar.here) * (1.0 - crown) * (1.0 - snow) * (1.0 - 0.75 * green * (1.0 - bare));
     g.color *= mix(1.0, 0.55, soaked);
     g.rough = mix(g.rough, 0.24, soaked * 0.85);
 
@@ -609,6 +653,14 @@ fn fs(in: Out) -> @location(0) vec4f {
         let mirrored = normalize(ray + up * max(0.02 - dot(ray, up), 0.0));
         let trees = 1.0 - smoothstep(0.16, 0.46, dot(mirrored, up));
         around = mix(around, mix(sky_radiance(mirrored), sky_irradiance(in.pos, up) * vec3f(0.020, 0.032, 0.016), trees * 0.8), shine);
+    }
+    if mirror > 0.01 {
+        // Sand a wave has just left mirrors the sky.
+        let level = normalize(mix(n, up, 0.7));
+        let nv = saturate(dot(level, v));
+        let ray = reflect(-v, level);
+        let mirrored = normalize(ray + up * max(0.02 - dot(ray, up), 0.0));
+        around = mix(around, sky_radiance(mirrored), (0.03 + 0.97 * pow(1.0 - nv, 5.0)) * 0.85 * mirror);
     }
     let total = direct + around;
     let share = dot(around, vec3f(0.3, 0.6, 0.1)) / max(dot(total, vec3f(0.3, 0.6, 0.1)), 1e-6);

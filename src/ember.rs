@@ -437,6 +437,8 @@ impl Ground for EmberGround {
             forest: smoothstep(-0.35, 0.45, fbm(p, 1_900.0, 3, 0.55, 63)) as f32,
             moisture: here.hot as f32,
             climb: 0.0,
+            salt: 0.0,
+            shoal: 0.0,
         }
     }
     /// The crown's teeth curl in over the throat like fingers closing.

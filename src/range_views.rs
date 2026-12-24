@@ -1,4 +1,4 @@
-//! Still views of the snowy range: a second place to land, for anyone who does not go to the horn.
+//! Still views of the snowy range and of the beach on the horn's coast: the second and third places to land.
 
 use std::sync::Arc;
 
@@ -9,7 +9,10 @@ use crate::planet::{PLANET_RADIUS, Planet};
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
-pub const SHOTS: [&str; 8] = ["range-far", "range-falling", "range-near", "range-landed", "range-lake", "range-belts", "range-woods", "range-meadow"];
+pub const SHOTS: [&str; 13] = [
+    "range-far", "range-falling", "range-near", "range-landed", "range-lake", "range-belts", "range-woods", "range-meadow",
+    "coast-far", "coast-falling", "coast-air", "coast-landed", "coast-surf",
+];
 
 /// Seconds on the trip's clock at which all of them are taken.
 const WHEN: f64 = 105.0;
@@ -89,6 +92,17 @@ impl RangeViews {
         let woods = spot(0.30);
         eyes.push(stand(walk_over(woods, skyline(woods), 9.0)));
         eyes.push((above(shore, 1.7), walk_over(shore, (ahead + 0.45 * water).normalize(), 1_500.0) * (PLANET_RADIUS + planet.height(shore, 0.0) + 170.0)));
+        // Out over the sea and down to the beach, then to the edge of the water.
+        let (beach, stack) = planet.beach();
+        let (out, side) = (tangent(stack, beach), tangent(stack, beach).cross(beach));
+        let off = |ahead: f64, aside: f64| (beach + (out * ahead + side * aside) / PLANET_RADIUS).normalize();
+        eyes.extend([
+            (off(150_000.0, 60_000.0) * (PLANET_RADIUS + 190_000.0), above(beach, 0.0)),
+            (off(17_000.0, -9_000.0) * (PLANET_RADIUS + 26_000.0), above(off(2_500.0, 1_500.0), 0.0)),
+            (off(-260.0, 420.0) * (PLANET_RADIUS + 190.0), above(off(700.0, -120.0), 0.0)),
+            (above(beach, 1.7), above(off(900.0, 260.0), 40.0)),
+            (above(off(20.0, 0.0), 1.7), above(off(150.0, 260.0), -4.0)),
+        ]);
         Self { planet, pass, sun, eyes }
     }
 }
@@ -122,6 +136,6 @@ impl Script for RangeViews {
         eye.angle_between(self.pass) * PLANET_RADIUS
     }
     fn on_foot(&self, time: f64) -> bool {
-        time >= 3.0 && time != 5.0
+        matches!(time as usize, 3 | 4 | 6 | 7 | 11 | 12)
     }
 }

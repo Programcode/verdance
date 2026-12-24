@@ -32,8 +32,8 @@ use tree::{Focus, GROWTH, MAX_LEVEL, MORPH_START, TileId, below_horizon, finest_
 /// Tiles held at once. With their textures this is about 250 MB.
 const SLOTS: usize = COLUMNS * 46;
 const COLUMNS: usize = 33;
-/// Tiles that may also carry a water surface.
-const WATER_SLOTS: usize = 700;
+/// Tiles that may also carry a water surface. Low over the open sea nearly all of them do.
+const WATER_SLOTS: usize = 1100;
 /// Largest mesh quad on screen, in pixels, when a level hands over to the next.
 const QUAD_PIXELS: f64 = 8.0;
 /// How far past its range a level is loaded ahead of time.
@@ -287,7 +287,7 @@ impl Terrain {
             let module = gpu.shader_parts("terrain shadow", &[shadow::CASTER_WGSL, TILE_SHADER, include_str!("shaders/terrain_shadow.wgsl")]);
             pipeline(gpu, "terrain shadow", &module, &caster_groups, None, shadow::caster_depth())
         };
-        let earth = || lit("terrain", &[include_str!("shaders/from_afar.wgsl"), include_str!("shaders/terrain.wgsl")]);
+        let earth = || lit("terrain", &[include_str!("shaders/from_afar.wgsl"), SURF_SHADER, include_str!("shaders/terrain.wgsl")]);
         let dust = || lit("moon ground", &[include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
         let fire = || lit("ember ground", &[include_str!("shaders/ember_light.wgsl"), include_str!("shaders/ember_ground.wgsl")]);
         let ((earth, (dust, fire)), ((shadow_pipeline, rocks), textures)) = both(
@@ -916,6 +916,7 @@ impl Terrain {
 
 pub(crate) const WATER_STRIDE: u64 = size_of::<WaterVertex>() as u64;
 pub(crate) const TILE_SHADER: &str = include_str!("shaders/tile.wgsl");
+pub(crate) const SURF_SHADER: &str = include_str!("shaders/surf.wgsl");
 
 fn pipeline(
     gpu: &Gpu,

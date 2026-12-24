@@ -1199,6 +1199,10 @@ impl Placement {
             return None;
         }
         let s = planet.surface(dir, 0.0);
+        // Nor does anything grow in salt water.
+        if s.water == 0.0 {
+            return None;
+        }
         let depth = s.water - s.height;
         let reeds = depth < 0.5;
         // A mountain brook is too quick for pads, and has room for reeds only here and there.
@@ -1317,9 +1321,9 @@ impl Placement {
                 continue;
             }
             let stone = matches!(r.kind, Kind::Boulder | Kind::Moss | Kind::Carpet);
-            let bare = (1.0 - s.sand) * (1.0 - s.snow);
+            let bare = (1.0 - s.sand) * (1.0 - s.snow) * (1.0 - s.salt);
             let fits = match r.kind {
-                Kind::Boulder => (0.4 + 1.6 * s.rock + 0.5 * s.sand).min(1.6),
+                Kind::Boulder => (0.4 + 1.6 * s.rock + 0.5 * s.sand).min(1.6) * (1.0 - 0.93 * s.salt),
                 Kind::Moss => bare * (0.3 + 0.7 * s.moisture),
                 Kind::Grass => bare * (1.0 - s.rock * 0.9),
                 // The river leaves driftwood on its beaches.
