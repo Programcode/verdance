@@ -7,7 +7,7 @@
 use glam::{DQuat, DVec3};
 
 use crate::body::Bodies;
-use crate::flight::{Ground, MOON, PLANET, Player, World};
+use crate::flight::{MOON, PLANET, Player, World};
 use crate::pilot::{MoonPilot, MoonStage};
 use crate::trip::{Script, Sun};
 use crate::view::View;
@@ -111,9 +111,14 @@ impl Script for MoonTrip {
     }
 
     fn clearance(&self, eye: DVec3) -> f64 {
+        self.bodies.nearest(eye).altitude(eye) - self.ground(eye).2
+    }
+
+    fn ground(&self, eye: DVec3) -> (usize, DVec3, f64) {
         let list = self.bodies.list();
-        let body = &list[if std::ptr::addr_eq(self.bodies.nearest(eye), &*list[MOON]) { MOON } else { PLANET }];
-        body.altitude(eye) - Ground::of(&**body).height(body.up(eye))
+        let body = if list[MOON].altitude(eye) < list[PLANET].altitude(eye) { MOON } else { PLANET };
+        let dir = list[body].up(eye);
+        (body, dir, list[body].height(dir, 0.0))
     }
 
     fn distance(&self, eye: DVec3) -> f64 {
