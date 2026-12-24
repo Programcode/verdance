@@ -12,6 +12,7 @@ const DARK: f32 = 24.0;
 // r: light that gets through, g and b: top and base of the cloud in km, a: optical depth
 @compute @workgroup_size(8, 8, 1)
 fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
+    if id.z > 2u { return; }
     let l = shade[id.z];
     if l.x.w < 0.5 { return; }
     let size = vec2f(textureDimensions(shade_out).xy);
@@ -70,6 +71,10 @@ fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
 // Softens a level once, so that everything lit by it gets smooth edges from a single lookup.
 @compute @workgroup_size(8, 8, 1)
 fn soften_shade(@builtin(global_invocation_id) id: vec3u) {
+    if id.z > 2u {
+        draw_overcast(id.xy);
+        return;
+    }
     if shade[id.z].x.w < 0.5 { return; }
     let last = vec2i(textureDimensions(shade_out).xy) - 1;
     var sum = vec4f(0.0);
@@ -80,4 +85,33 @@ fn soften_shade(@builtin(global_invocation_id) id: vec3u) {
         }
     }
     textureStore(shade_out, vec2i(id.xy), i32(id.z), sum / 16.0);
+}
+
+// How much of the sky overhead is cloud: the widest level, averaged over what someone below sees of it.
+// r: share covered, g: light that comes down through it, scattered, b and a: its top and base in km
+fn draw_overcast(id: vec2u) {
+    let l = shade[2];
+    if l.x.w < 0.5 { return; }
+    let size = vec2f(textureDimensions(shade_out).xy);
+    let last = vec2i(size) - 1;
+    // The sun's slant squeezes the ground along y, see `prepare` in clouds.rs.
+    let slant = clamp((l.center.w - 2500.0) / l.center.z - l.center.z / (2.0 * frame.planet_radius), 0.05, 1.0);
+    // Texels in a step of 2600 m along the ground, no less than one.
+    let step = max(2600.0 * vec2f(1.0, slant) / (l.center.zw * 2.0) * size, vec2f(1.0));
+    var sum = vec4f(0.0);
+    var all = 0.0;
+    var clouds = 1e-4;
+    for (var y = -3; y <= 3; y++) {
+        for (var x = -3; x <= 3; x++) {
+            let near = exp(-0.16 * f32(x * x + y * y));
+            let at = clamp(vec2i(vec2f(id) + vec2f(f32(x), f32(y)) * step), vec2i(0), last);
+            let s = textureLoad(shade_raw, at, 2, 0);
+            let cover = 1.0 - exp(-1.4 * s.a);
+            all += near;
+            clouds += near * cover;
+            // Two streams, one up and one down.
+            sum += near * vec4f(cover, 1.0 / (1.2 + 0.045 * s.a), cover * s.g, cover * s.b);
+        }
+    }
+    textureStore(shade_out, vec2i(id), 3, vec4f(sum.xy / all, sum.zw / clouds));
 }

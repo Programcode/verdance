@@ -125,7 +125,7 @@ impl CloudShade {
     fn texture(gpu: &Gpu, label: &str) -> wgpu::TextureView {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: SHADE, height: SHADE, depth_or_array_layers: LEVELS as u32 },
+            size: wgpu::Extent3d { width: SHADE, height: SHADE, depth_or_array_layers: LEVELS as u32 + 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -465,10 +465,11 @@ impl Clouds {
         let mut pass = begin(encoder, "cloud shade");
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &self.field_group, &[]);
+        // The layer after the levels tells how overcast it is.
         for (pipeline, group) in &self.shade_steps {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(2, group, &[]);
-            pass.dispatch_workgroups(SHADE.div_ceil(8), SHADE.div_ceil(8), LEVELS as u32);
+            pass.dispatch_workgroups(SHADE.div_ceil(8), SHADE.div_ceil(8), LEVELS as u32 + 1);
         }
     }
 

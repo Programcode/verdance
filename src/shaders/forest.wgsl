@@ -228,7 +228,7 @@ fn shade(s: Surface, pos: vec3f, sun_reaches: f32) -> vec4f {
     let leaf = s.albedo * vec3f(1.05, 1.35, 0.5) * s.through * glow;
     // Shaded leaves pass on light too, from the sky behind them and from sunlit leaves around.
     let passed = vec3f(0.9, 1.3, 0.35) * s.through;
-    let sky = sky_irradiance(pos, s.normal) * open * (1.0 + passed);
+    let sky = sky_light(pos, s.normal) * open * (1.0 + passed);
     // Sunlit plants and ground around light each other up from below.
     let around = s.albedo * frame.sun_illuminance * sun_transmittance(pos) * vec3f(0.028, 0.036, 0.014)
         * (0.65 - 0.35 * dot(s.normal, up)) * (0.25 + 0.75 * open + 2.5 * passed) * saturate(dot(up, sun_dir) + 0.1);

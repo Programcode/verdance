@@ -72,7 +72,7 @@ fn bird_fs(in: BirdOut) -> @location(0) vec4f {
     let sun = frame.sun_illuminance * sun_transmittance(in.pos) * shadow_fast(in.pos) * cloud_shadow(in.pos);
     let glow = pow(in.color, vec3f(0.75)) * vec3f(1.3, 0.95, 0.6) * in.thin * max(-facing, 0.0);
     let direct = (in.color * max(facing, 0.0) + glow) * sun;
-    let sky = in.color * sky_irradiance(in.pos, n);
+    let sky = in.color * sky_light(in.pos, n);
     return vec4f((direct + sky) / 3.14159, luminance(sky) / max(luminance(direct + sky), 1e-6));
 }
 
@@ -181,13 +181,13 @@ fn drift_fs(in: DriftOut) -> @location(0) vec4f {
         let color = mix(vec3f(0.16, 0.17, 0.03), vec3f(0.32, 0.10, 0.02), in.info.z) * (1.0 + 0.4 * rib);
         let n = select(in.normal, -in.normal, dot(in.normal, in.center) > 0.0);
         let facing = dot(n, frame.sun_dir);
-        let light = color * sun * (max(facing, 0.0) + 0.7 * max(-facing, 0.0)) + color * sky_irradiance(in.center, n) * 0.6;
+        let light = color * sun * (max(facing, 0.0) + 0.7 * max(-facing, 0.0)) + color * sky_light(in.center, n) * 0.6;
         return vec4f(light / 3.14159, 1.0) * in.info.y;
     }
     // Dust and down scatter light forward, so they show against the sun and vanish in shade.
     let r = dot(in.uv, in.uv);
     let shape = saturate(1.0 - r);
     let ahead = 0.22 + 3.2 * pow(saturate(mu * 0.5 + 0.5), 7.0);
-    let light = sun * vec3f(0.9, 0.84, 0.72) * ahead * 0.7 + sky_irradiance(in.center, frame.eye_up) * 0.02;
+    let light = sun * vec3f(0.9, 0.84, 0.72) * ahead * 0.7 + sky_light(in.center, frame.eye_up) * 0.02;
     return vec4f(light / 3.14159, 0.6) * shape * in.info.y;
 }

@@ -273,7 +273,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
 
     let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, up) * cloud_shadow(in.pos);
-    let sky = sky_irradiance(in.pos, up);
+    let sky = sky_light(in.pos, up);
     let loss = mix(RIVER_LOSS, SEA_LOSS, sea);
     let high = 1.0 - 0.35 * smoothstep(13.7, 16.0, log(max(frame.eye_height, 1.0)));
     // Stirred-up sand turns the shallows pale green.

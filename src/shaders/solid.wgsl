@@ -20,11 +20,11 @@ fn solid_light(pos: vec3f, n: vec3f, v: vec3f, color: vec3f, rough: f32, metal: 
 
     let mirror = reflect(-v, n);
     let rim = f0 + (max(vec3f(1.0 - rough), f0) - f0) * pow(max(1.0 - nv, 0.0), 5.0);
-    let around = open * (color * (1.0 - metal) * sky_irradiance(pos, n) + rim * sky_irradiance(pos, mirror)) / 3.14159 * sky
+    let around = open * (color * (1.0 - metal) * sky_light(pos, n) + rim * sky_light(pos, mirror)) / 3.14159 * sky
         + color * (1.0 - metal) / 3.14159 * lamps;
     // Glass and clean paint mirror the sky itself.
     let above = smoothstep(-0.05, 0.1, dot(mirror, up));
-    let shine = rim * (sky_radiance(mirror) - sky_irradiance(pos, mirror) / 3.14159) * above * (1.0 - smoothstep(0.05, 0.35, rough)) * sky;
+    let shine = rim * (sky_radiance(mirror) - sky_light(pos, mirror) / 3.14159) * above * (1.0 - smoothstep(0.05, 0.35, rough)) * sky;
     let total = direct + around + shine + given;
     let luma = vec3f(0.3, 0.6, 0.1);
     return vec4f(total, dot(around, luma) / max(dot(total, luma), 1e-6));

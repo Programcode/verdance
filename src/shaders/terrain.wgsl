@@ -700,7 +700,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // No leaves hang over frozen ground. Only the lander shades it, close by.
     var open_sky = 1.0;
     if frozen < 1.0 || dist < 25.0 { open_sky = sky_open(in.pos); }
-    var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * open_sky + glow_light(in.pos, n) + night_from_afar(up, n)) * open;
+    var around = g.color / 3.14159 * (sky_light(in.pos, n) * open_sky + glow_light(in.pos, n) + night_from_afar(up, n)) * open;
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);
         around += sky_radiance(reflect(-v, up)) * shine * river;
@@ -712,7 +712,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         let ray = reflect(-v, n);
         let mirrored = normalize(ray + up * max(0.02 - dot(ray, up), 0.0));
         let trees = 1.0 - smoothstep(0.16, 0.46, dot(mirrored, up));
-        around = mix(around, mix(sky_radiance(mirrored), sky_irradiance(in.pos, up) * vec3f(0.020, 0.032, 0.016), trees * 0.8), shine);
+        around = mix(around, mix(sky_radiance(mirrored), sky_light(in.pos, up) * vec3f(0.020, 0.032, 0.016), trees * 0.8), shine);
     }
     if mirror > 0.01 {
         // Sand a wave has just left mirrors the sky.
