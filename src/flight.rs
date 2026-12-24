@@ -1137,7 +1137,6 @@ impl Player {
 
     /// What a held button would pick right now.
     fn look_for_place(&self, bodies: &Bodies, ground: &Ground) -> Option<Aim> {
-        let sees = |place: Place| self.sights.iter().any(|s| s.place == place);
         if self.body == SHIP {
             let eye = self.own_eye().position;
             let off = |s: &&Sight| self.look.angle_between(s.at - eye) - self.reach(bodies, s.place, eye);
@@ -1186,7 +1185,7 @@ impl Player {
             let to = other.center() - self.center - eye;
             let reach = (other.radius() / to.length()).asin() + 0.02;
             if i != self.body
-                && sees(Place::of_world(i))
+                && self.sees(Place::of_world(i))
                 && self.look.dot(to.normalize()) > reach.cos()
                 && ray_to_sphere(eye, self.look, radius).is_none()
             {
@@ -1569,6 +1568,11 @@ impl Player {
     pub fn unvisited(&self) -> impl Iterator<Item = &Sight> {
         let free = matches!(self.mode, Mode::Fly) && self.course.is_none();
         self.sights.iter().filter(move |s| free && self.is_new(s.place) && s.place != Place::Home)
+    }
+
+    /// Whether a place is in sight from here.
+    pub fn sees(&self, place: Place) -> bool {
+        self.sights.iter().any(|s| s.place == place)
     }
 
     pub fn has_been(&self, place: Place) -> bool {

@@ -446,6 +446,7 @@ impl Script for ShipTrip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::places::Place;
     use crate::flight::{Aim, test_bodies};
 
     /// From the jungle to the window, by hand: into the bay, down on the pad, and on foot through both doors.
@@ -1215,9 +1216,14 @@ mod tests {
 
     /// Up, look for the light, hold the button, and in through the gate until the player stands on the deck.
     fn back_to_the_ship(p: &mut Player, world: &World) {
-        for _ in 0..240 {
+        // Up until its light comes over the horizon.
+        let mut climbed = 0.0;
+        while climbed < 8.0 || !p.sees(Place::Ship) {
             p.step(world, &Controls { climb: 1.0, ..Default::default() }, DT);
+            climbed += DT;
+            assert!(climbed < 90.0, "the ship never rises");
         }
+        println!("in sight after {climbed:.0} s of climbing");
         let light = p.ship().now.map_or(world.bodies.ship.berth.position, |now| now.position);
         choose(p, world, true, |p| (light - p.eye().position).normalize());
         let mut time = 0.0;
