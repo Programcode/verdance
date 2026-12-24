@@ -2,6 +2,8 @@ struct Vertex {
     @location(0) pos_wet: vec4f,
     @location(1) coarse: vec3f,
     @location(2) grid: vec2u,
+    // Metres of still sea over the ground, here and on the parent.
+    @location(3) depth: vec2f,
 };
 
 struct Out {
@@ -13,16 +15,27 @@ struct Out {
     @location(4) whole: vec2f,
     // Fades out where the ground takes over drawing the river.
     @location(5) shown: f32,
+    // Metres of still sea over the ground, negative ashore, thousands on rivers.
+    @location(6) depth: f32,
 };
 
 @vertex
 fn vs(v: Vertex, tile: Tile) -> Out {
     let p = place(tile, v.pos_wet.xyz, v.coarse);
     var out: Out;
-    out.clip = frame.view_proj * vec4f(p.pos, 1.0);
-    out.pos = p.pos;
     out.wet = v.pos_wet.w;
     out.place = tile.corner_range.xy + vec2f(v.grid) / QUADS * tile.offset_size.w;
+    out.depth = mix(v.depth.x, v.depth.y, p.morph);
+    var pos = p.pos;
+    if out.depth < SURF_DEEP {
+        let dist = length(pos);
+        let sea = surf(out.depth, out.place);
+        // Further out it is only shaded, and ashore it keeps clear of the ground by more than a rounding error.
+        let lift = select(sea.level * (1.0 - smoothstep(900.0, 1800.0, dist)), sea.level + 0.0004 * dist * step(0.0, sea.inside), out.depth < 0.0);
+        pos += up_at(pos) * lift;
+    }
+    out.clip = frame.view_proj * vec4f(pos, 1.0);
+    out.pos = pos;
     out.face = tile_face(tile.ids);
     out.whole = (vec2f(tile.ids.zw) + vec2f(v.grid) / QUADS) * tile.offset_size.w;
     let first = select(RIVER_LEVEL, PUDDLE_LEVEL, v.pos_wet.w > 1.5);
@@ -45,6 +58,9 @@ const SEA_LOSS: vec3f = vec3f(0.34, 0.075, 0.045);
 const SEA_BACK: vec3f = vec3f(0.0025, 0.011, 0.018);
 const RIVER_LOSS: vec3f = vec3f(0.85, 0.48, 0.60);
 const RIVER_BACK: vec3f = vec3f(0.0035, 0.0100, 0.0070);
+
+// Deeper than this, waves do not feel the ground.
+const SURF_DEEP: f32 = 30.0;
 
 struct Waves {
     slope: vec2f,
@@ -118,6 +134,34 @@ fn mirror(pos: vec3f, dir: vec3f, noise: f32) -> Mirror {
     return Mirror(vec3f(0.0), 0.0);
 }
 
+// White water, and light coming through the back of a wave.
+fn whiten(color: vec3f, in: Out, shore: Surf, fall: vec2f, thick: f32, dx: vec2f, dy: vec2f, sunlight: vec3f, sky: vec3f, v: vec3f, down: f32) -> vec3f {
+    let e = shore.since;
+    let seaward = fall / max(length(fall), 1e-5);
+    // Foam rides on its wave.
+    let at = in.place + seaward * e * surf_pace(shore.off) * 0.8;
+    let k = vec2f(1.0 / 3.1, 1.0 / 11.0);
+    let fine = textureSampleGrad(ground_color, ripple_sampler, at * k.x, SNOW, dx * k.x, dy * k.x).a;
+    let wide = textureSampleGrad(ground_color, ripple_sampler, (at.yx + 5.0) * k.y, SNOW, dx.yx * k.y, dy.yx * k.y).a;
+    let lace = fine * 0.55 + wide * 0.45;
+    // Solid on the face, torn into streaks behind it.
+    let face = smoothstep(-0.55, -0.15, e) * (1.0 - smoothstep(0.25, 1.3, e));
+    let trail = select(0.0, exp(-e * 0.55), e > 0.0) + 0.16;
+    var foam = shore.broken * max(face * smoothstep(0.30, 0.44, lace + 0.12 * face), smoothstep(0.66 - 0.36 * trail, 0.84 - 0.36 * trail, lace) * 0.85);
+    // The tongue of water on the sand carries its foam at the tip and leaves the rest in a net.
+    let tip = 1.0 - smoothstep(0.15, 0.9 + 1.6 * wide, shore.inside);
+    let net = smoothstep(0.50, 0.66, lace) * (1.0 - smoothstep(3.0, 14.0, shore.inside)) * 0.7;
+    let ashore = 1.0 - smoothstep(-2.0, 5.0, shore.off);
+    foam = max(foam, ashore * max(tip * smoothstep(0.30, 0.45, lace + 0.1), net));
+    // Round rocks the sea never rests.
+    let ring = (1.0 - smoothstep(0.2, 1.8 + 0.8 * shore.tall, thick)) * smoothstep(0.35, 0.9, in.depth);
+    foam = max(foam, ring * smoothstep(0.40, 0.58, lace + 0.10 * sin(frame.time * 0.9 + shore.off)));
+    // Thin crests glow when the sun stands behind them.
+    let through = pow(saturate(dot(-v, frame.sun_dir) * 0.6 + 0.4), 3.0) * smoothstep(0.25, 0.7, shore.tall) * smoothstep(-0.9, -0.1, e) * (1.0 - smoothstep(0.1, 1.2, e));
+    let glow = vec3f(0.05, 0.20, 0.15) * sunlight * through * 0.35;
+    return mix(color + glow, vec3f(0.86, 0.88, 0.88) / PI * (sunlight * (down * 0.8 + 0.22) + sky), saturate(foam));
+}
+
 @fragment
 fn fs(in: Out) -> @location(0) vec4f {
     let dx = dpdx(in.place);
@@ -125,15 +169,26 @@ fn fs(in: Out) -> @location(0) vec4f {
     if in.wet < 0.02 {
         discard;
     }
+    // Which way the ground falls under the sea.
+    let depth_x = dpdx(in.depth);
+    let depth_y = dpdy(in.depth);
     let puddle = saturate(in.wet - 1.0);
     let dist = length(in.pos);
+    let surfing = in.depth < SURF_DEEP && dist < 6000.0;
+    var shore: Surf;
+    if surfing {
+        shore = surf(in.depth, in.place);
+        if in.depth < 0.0 && shore.inside <= 0.0 {
+            discard;
+        }
+    }
     let v = -in.pos / dist;
     let up = up_at(in.pos);
     let altitude = length(in.pos - frame.planet_center) - frame.planet_radius;
     // Seen from hundreds of kilometres up, the mesh is so coarse that its flat squares dip metres below the round sea
     // and only their corners would count as sea. From the moon's distance none of it shows.
     let dip = 1.0e-11 * dist * dist * (1.0 - smoothstep(4.0e6, 6.0e6, dist));
-    let sea = (1.0 - smoothstep(1.5, 4.0, abs(altitude) - dip)) * (1.0 - puddle);
+    let sea = max((1.0 - smoothstep(1.5, 4.0, abs(altitude) - dip)) * (1.0 - puddle), f32(surfing));
 
     let eu = normalize(face_u(in.face) - up * dot(face_u(in.face), up));
     let ev = normalize(face_v(in.face) - up * dot(face_v(in.face), up));
@@ -141,6 +196,18 @@ fn fs(in: Out) -> @location(0) vec4f {
     var w = waves(in.place, dx, dy, sea, wind);
     w.slope *= 1.0 - 0.8 * puddle;
     w.hidden *= 1.0 - 0.95 * puddle;
+    var fall = vec2f(0.0);
+    if surfing {
+        let area = dx.x * dy.y - dx.y * dy.x;
+        fall = vec2f(depth_x * dy.y - depth_y * dx.y, depth_y * dx.x - depth_x * dy.x) / select(area, 1e-9, abs(area) < 1e-9);
+        // Slope of the wave itself, never finer than a pixel.
+        let step = max(0.02, 0.7 * max(abs(depth_x), abs(depth_y)));
+        let rise = (surf(in.depth + step, in.place).level - shore.level) / step;
+        let steep = fall * rise;
+        // The bay is sheltered: small waves are smaller here, and gone where the water is only a film.
+        w.slope = w.slope * mix(0.12, 0.75, smoothstep(0.0, 60.0, shore.off)) + steep * min(1.0, 0.9 / max(length(steep), 1e-3)) * (1.0 - smoothstep(2500.0, 6000.0, dist));
+        w.hidden *= mix(0.1, 1.0, smoothstep(0.0, 40.0, shore.off));
+    }
     let n = normalize(up - (eu * w.slope.x + ev * w.slope.y));
 
     // What lies under the surface, seen through it.
@@ -198,6 +265,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     let sun = sunlight * min(glint * facing * 0.25 / max(nv, 0.15), 400.0) * step(0.0, dot(up, frame.sun_dir));
 
     var color = mix(body, reflected, fresnel) + sun;
+    if surfing && shore.off < 420.0 {
+        color = whiten(color, in, shore, fall, thick, dx, dy, sunlight, sky, v, down);
+    }
     // Leaves drift on still water, thickest by the bank.
     let near = 1.0 - smoothstep(60.0, 160.0, dist);
     // No trees stand by the lakes high in the mountains.

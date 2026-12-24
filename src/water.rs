@@ -4,7 +4,7 @@
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both, texture_entry};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Shadow};
-use crate::terrain::{TILE_ATTRIBUTES, TILE_SHADER, TILE_STRIDE, Terrain, WATER_STRIDE};
+use crate::terrain::{SURF_SHADER, TILE_ATTRIBUTES, TILE_SHADER, TILE_STRIDE, Terrain, WATER_STRIDE};
 
 pub struct Water {
     pipeline: wgpu::RenderPipeline,
@@ -53,7 +53,7 @@ impl Water {
             ],
         });
         let make = || {
-            let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, include_str!("shaders/water.wgsl")]);
+            let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, SURF_SHADER, include_str!("shaders/water.wgsl")]);
             let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("water"),
                 bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
@@ -70,7 +70,7 @@ impl Water {
                         Some(wgpu::VertexBufferLayout {
                             array_stride: WATER_STRIDE,
                             step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Uint16x2],
+                            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Uint16x2, 3 => Float32x2],
                         }),
                         Some(wgpu::VertexBufferLayout {
                             array_stride: TILE_STRIDE,
