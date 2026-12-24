@@ -81,6 +81,8 @@ A capture waits for terrain and plants to finish loading unless `--live-streamin
 
 `flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code. It keeps its positions relative to the nearest body (`src/body.rs`) and changes over halfway between them, far from anything that could show it. Speed follows the distance to the nearest ground. Near a body the view is held level. In space it floats free and settles level again on the way down.
 
+On foot, a program can move the player from outside: `player.throw(velocity)` sends them through the air, in metres per second in planet space, and `player.pull` scales how fast they come down (1 is normal, less glides). Trees and steep ground stop them on the way.
+
 ## Ownership
 
 | Files | Area |

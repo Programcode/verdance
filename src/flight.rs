@@ -18,6 +18,10 @@ const COCKPIT: f64 = 2.6;
 const SKIDS: f64 = 1.9;
 /// Steepest ground the lander rests on, as rise over run.
 const LANDABLE: f64 = 0.42;
+/// Steepest ground anyone walks up, as rise over run.
+const STEEP: f64 = 1.5;
+/// Deepest water anyone walks into.
+const WADE: f64 = 1.0;
 const EYE: f64 = 1.68;
 /// How close the middle of a body gets to a tree.
 const BODY: f64 = 0.45;
@@ -205,6 +209,10 @@ struct Walker {
     spring_up: f64,
     /// Vertical speed while in the air.
     fall: Option<f64>,
+    /// In the air by `Player::throw`: sideways speed lasts until landing.
+    thrown: bool,
+    /// Thrown into deep water and not out of it yet.
+    sunk: bool,
     dip: DVec2,
     steps: u32,
 }
@@ -249,6 +257,8 @@ pub struct Player {
     /// Whether this landing has already been walked.
     walked: bool,
     blocked: Option<Hint>,
+    /// How strongly a walker in the air is pulled down. 1 is normal, less glides, 0 floats.
+    pub pull: f64,
 }
 
 impl Player {
@@ -288,6 +298,7 @@ impl Player {
             clock: 0.0,
             walked: false,
             blocked: None,
+            pull: 1.0,
         }
     }
 
@@ -317,6 +328,20 @@ impl Player {
         p.look = look.normalize();
         p.mode = Mode::Walk(Walker::standing(&ground, dir));
         p
+    }
+
+    /// Send a walker through the air at `velocity`, metres per second in planet space.
+    /// Works from the ground and in mid-air, and does nothing unless on foot.
+    pub fn throw(&mut self, velocity: DVec3) {
+        let Mode::Walk(w) = &mut self.mode else { return };
+        let up = w.feet.normalize();
+        let rise = velocity.dot(up);
+        w.velocity = velocity - up * rise;
+        w.fall = Some(rise);
+        w.thrown = true;
+        // In the air the eye follows the feet, on the ground the hips. Ease from one to the other.
+        w.dip.x += w.ride - w.feet.length();
+        w.ride = w.feet.length();
     }
 
     pub fn step(&mut self, world: &World, controls: &Controls, dt: f64) {
@@ -436,7 +461,7 @@ impl Player {
             }
             Mode::Walk(mut walker) => {
                 let before = walker.feet.normalize();
-                walker.step(ground, c, self.look, jump, dt);
+                walker.step(ground, c, self.look, jump, self.pull, dt);
                 self.look = carry(self.look, before, walker.feet.normalize());
                 self.turn(c.look, walker.feet.normalize());
                 self.mode = if pressed && self.near_door(&walker) {
@@ -969,12 +994,14 @@ impl Walker {
             left: false,
             spring_up: 0.0,
             fall: None,
+            thrown: false,
+            sunk: false,
             dip: DVec2::ZERO,
             steps: 0,
         }
     }
 
-    fn step(&mut self, ground: &Ground, c: &Controls, look: DVec3, jump: bool, dt: f64) {
+    fn step(&mut self, ground: &Ground, c: &Controls, look: DVec3, jump: bool, pull: f64, dt: f64) {
         let up = self.feet.normalize();
         let ahead = tangent(look, up);
         let right = ahead.cross(up);
@@ -983,15 +1010,21 @@ impl Walker {
         wish *= 1.0 - 0.3 * smooth(-wish.dot(ahead));
 
         let going = self.velocity.length();
-        if wish.length() > 0.01 {
-            let along = wish.normalize();
+        let grade = |along: DVec3| {
             let at = |d: f64| ground.height(ground.over(up, along, d));
-            let grade = (at(0.7) - at(-0.3)) / 1.0;
+            (at(0.7) - at(-0.3)) / 1.0
+        };
+        if self.thrown {
+            wish *= if c.fast { 5.2 } else { 2.3 };
+        } else if wish.length() > 0.01 {
+            let along = wish.normalize();
+            let grade = grade(along);
             // People slow on climbs and on steep drops, and are quickest just downhill.
             let ease = (-2.6 * (grade + 0.05).abs()).exp() / 0.88;
             wish *= if c.fast { 5.2 } else { 2.3 } * ease.clamp(0.12, 1.1);
-            // Too steep to stand: no further that way.
-            if grade > 1.5 || ground.depth(ground.over(up, along, 0.8)).max(0.0) > 1.0 {
+            self.sunk = self.sunk && ground.depth(up) > WADE;
+            // Too steep to stand, or too deep to wade: no further that way. Whoever was thrown in may walk out.
+            if grade > STEEP || (!self.sunk && ground.depth(ground.over(up, along, 0.8)) > WADE) {
                 wish = DVec3::ZERO;
             }
         }
@@ -1006,24 +1039,40 @@ impl Walker {
             (false, false) => 0.16,
             (false, true) => 0.35,
         };
-        self.velocity = self.velocity.lerp(wish, 1.0 - (-dt / grip).exp());
+        if self.thrown {
+            // Steering bends the path but never adds more than walking speed.
+            let most = going.max(wish.length());
+            self.velocity = (self.velocity + wish * 0.6 * dt).clamp_length_max(most);
+        } else {
+            self.velocity = self.velocity.lerp(wish, 1.0 - (-dt / grip).exp());
+        }
 
         let before = self.feet;
         let mut moved = before + self.velocity * dt;
         for t in ground.trunks {
             let gap = moved - t.base;
+            if self.thrown && gap.dot(up) > t.height as f64 {
+                continue;
+            }
             let gap = gap - up * gap.dot(up);
             let touch = t.radius as f64 + BODY;
             if gap.length() < touch {
                 // Slide round the bark instead of stopping dead.
                 let out = gap.normalize_or(ahead);
-                moved += out * (touch - gap.length());
+                // Quicker than anyone runs, but no leap for someone who came down on top.
+                moved += out * (touch - gap.length()).min(8.0 * dt);
                 self.velocity -= out * self.velocity.dot(out).min(0.0);
             }
         }
-        let dir = moved.normalize();
+        let mut dir = moved.normalize();
+        let mut solid = ground.radius() + ground.height(dir);
+        if self.thrown && before.length() < solid && grade(self.velocity.normalize_or(ahead)) > STEEP {
+            // Into a wall: drop down its face.
+            self.velocity = DVec3::ZERO;
+            dir = up;
+            solid = ground.radius() + ground.height(dir);
+        }
         self.velocity = carry(self.velocity, up, dir);
-        let solid = ground.radius() + ground.height(dir);
         let speed = self.velocity.length();
 
         if jump && light {
@@ -1042,11 +1091,18 @@ impl Walker {
             self.steps += 1;
         }
         if let Some(v) = self.fall {
-            let v = v - self.gravity * dt;
+            let v = v - self.gravity * pull * dt;
             let r = before.length() + v * dt;
             if r <= solid {
                 self.fall = None;
-                self.dip.y = v * if light { 0.4 } else { 0.55 };
+                if self.thrown {
+                    // Nobody touches down faster than they can run.
+                    self.thrown = false;
+                    self.sunk = ground.depth(dir) > WADE;
+                    self.velocity = self.velocity.clamp_length_max(5.2);
+                }
+                // Knees bend only so far.
+                self.dip.y = v.max(-30.0) * if light { 0.4 } else { 0.55 };
                 (self.ride, self.from, self.to) = (solid, solid, solid);
                 self.phase = 0.0;
                 self.feet = dir * solid;
@@ -1311,6 +1367,124 @@ mod tests {
         }
         let past = (p.eye().position - base).dot(ahead);
         assert!(past > 2.0, "stuck on the tree at {past}");
+    }
+
+    /// Up and ahead from the landing, on the planet or the moon.
+    fn standing_on(body: usize) -> (Player, DVec3, DVec3) {
+        let bodies = test_bodies();
+        let planet = test_planet();
+        let (up, ahead) = match body {
+            PLANET => (planet.site().landing, tangent(planet.site().landmark, planet.site().landing)),
+            _ => (bodies.moon.landing(), tangent(DVec3::Y, bodies.moon.landing())),
+        };
+        let mut p = Player::on_foot(planet, up, ahead);
+        let list = bodies.list();
+        p.body = body;
+        p.center = list[body].center();
+        p.mode = Mode::Walk(Walker::standing(&Ground::of(&*list[body]), up));
+        (p, up, ahead)
+    }
+
+    /// Steps until the walker is down again: seconds, metres along `ahead`, and the highest the eye went.
+    fn until_down(p: &mut Player, world: &World, c: &Controls, ahead: DVec3) -> (f64, f64, f64) {
+        let (start, up) = (p.eye().position, p.up());
+        let (mut time, mut top) = (0.0, 0.0_f64);
+        while matches!(&p.mode, Mode::Walk(w) if w.fall.is_some()) {
+            p.step(world, c, DT);
+            time += DT;
+            top = top.max((p.eye().position - start).dot(up));
+            assert!(time < 60.0, "never came down");
+        }
+        (time, (p.eye().position - start).dot(ahead), top)
+    }
+
+    #[test]
+    fn thrown_along_an_arc() {
+        let level = |_: usize, _: DVec3| Some(10.0);
+        for (body, gravity) in [(PLANET, 9.8), (MOON, 1.62)] {
+            let (mut p, up, ahead) = standing_on(body);
+            let world = World { drawn: Some(&level), ..World::of(test_bodies()) };
+            p.step(&world, &Controls::default(), DT);
+            p.throw(up * 14.0 + ahead * 9.0);
+            let (time, far, top) = until_down(&mut p, &world, &Controls::default(), ahead);
+            let expected = 2.0 * 14.0 / gravity;
+            println!("body {body}: {time:.1} s, {far:.1} m along, {top:.1} m up");
+            assert!((time / expected - 1.0).abs() < 0.05, "{time} s in the air, not {expected}");
+            assert!((far / (expected * 9.0) - 1.0).abs() < 0.05, "{far} m along");
+            assert!((top / (14.0 * 14.0 / 2.0 / gravity) - 1.0).abs() < 0.05, "{top} m up");
+            for _ in 0..60 {
+                p.step(&world, &Controls::default(), DT);
+            }
+            let list = world.bodies.list();
+            let ground = Ground { drawn: Some(&|_| Some(10.0)), ..Ground::of(&*list[body]) };
+            assert!(p.foot_gap(&ground).unwrap().abs() < 0.01);
+            assert!((p.clearance(&ground) - EYE).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn less_pull_glides_further() {
+        let (mut p, up, ahead) = standing_on(PLANET);
+        let level = |_: usize, _: DVec3| Some(10.0);
+        let world = World { drawn: Some(&level), ..World::of(test_bodies()) };
+        p.step(&world, &Controls::default(), DT);
+        p.pull = 0.25;
+        p.throw(up * 7.0 + ahead * 9.0);
+        let (time, far, _) = until_down(&mut p, &world, &Controls::default(), ahead);
+        assert!((5.4..6.0).contains(&time), "{time} s");
+        assert!((49.0..54.0).contains(&far), "{far} m");
+    }
+
+    #[test]
+    fn walls_and_trees_stop_a_thrown_walker() {
+        let (mut p, up, ahead) = standing_on(PLANET);
+        let floor = |_: usize, _: DVec3| Some(10.0);
+        let wall = |_: usize, dir: DVec3| Some(if dir.dot(ahead) * PLANET_RADIUS > 12.0 { 60.0 } else { 10.0 });
+        let throw = up * 14.0 + ahead * 9.0;
+        let world = World { drawn: Some(&wall), ..World::of(test_bodies()) };
+        p.step(&world, &Controls::default(), DT);
+        p.throw(throw);
+        let push = Controls { travel: dvec2(0.0, 1.0), ..Default::default() };
+        let (_, far, top) = until_down(&mut p, &world, &push, ahead);
+        assert!((11.0..12.1).contains(&far) && top < 11.0, "through the wall to {far} m, {top} m up");
+
+        let base = walk_over(up, ahead, 12.0) * (PLANET_RADIUS + 10.0);
+        for (height, wanted) in [(40.0, 9.0..11.0), (3.0, 24.0..27.0)] {
+            let trunks = [Trunk { base, radius: 1.2, height }];
+            let world = World { bodies: test_bodies(), drawn: Some(&floor), trunks: &trunks };
+            let (mut p, ..) = standing_on(PLANET);
+            p.step(&world, &Controls::default(), DT);
+            p.throw(throw);
+            let (_, far, _) = until_down(&mut p, &world, &Controls::default(), ahead);
+            assert!(wanted.contains(&far), "{far} m past a tree {height} m high");
+        }
+    }
+
+    /// Thrown into a river, there is a way out again.
+    #[test]
+    fn walks_out_of_deep_water() {
+        let planet = test_planet();
+        let ground = Ground::of(planet);
+        let home = planet.site().landing;
+        let (a, b) = (home.any_orthonormal_vector(), home.cross(home.any_orthonormal_vector()));
+        let deep = (0..4_000)
+            .map(|i| {
+                let turn = i as f64 * 2.399_963;
+                ground.over(home, a * turn.cos() + b * turn.sin(), 5.0 * (i as f64).sqrt())
+            })
+            .find(|dir| (1.5..4.0).contains(&ground.depth(*dir)))
+            .expect("no water near the landing");
+        let world = World::of(test_bodies());
+        let mut p = Player::on_foot(planet, deep, home);
+        p.throw(deep * 2.0);
+        for _ in 0..1_800 {
+            p.look = tangent(home, p.up());
+            p.step(&world, &Controls { travel: dvec2(0.0, 1.0), ..Default::default() }, DT);
+            if ground.depth(p.up()) < 0.5 {
+                return;
+            }
+        }
+        panic!("still {} m under water", ground.depth(p.up()));
     }
 
     /// Full stick into whatever is ahead, from high to low, must never go under.

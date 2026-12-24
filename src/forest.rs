@@ -136,8 +136,11 @@ pub struct Trees {
 impl Trees {
     pub fn follow(&mut self, forest: &Forest, eye: DVec3) {
         if self.asked.distance(eye) > 4.0 {
-            let low = eye.length() - PLANET_RADIUS - forest.planet.height(eye.normalize(), 100.0) < 200.0;
-            self.near = if low { forest.trunks_near(eye, 12.0) } else { Vec::new() };
+            let dir = eye.normalize();
+            let low = eye.length() - PLANET_RADIUS - forest.planet.height(dir, 100.0) < 200.0;
+            // Measured along the ground, so someone high in the air still meets the trees they pass.
+            let below = dir * (PLANET_RADIUS + forest.planet.height(dir, 0.0));
+            self.near = if low { forest.trunks_near(below, 12.0) } else { Vec::new() };
             self.asked = eye;
         }
     }
