@@ -82,6 +82,12 @@ impl AwayTrip {
         Self { bodies, sun, moments }
     }
 
+    /// The moments before and after, and how far it is from one to the other.
+    fn around(&self, time: f64) -> (&Moment, &Moment, f64) {
+        let i = ((time / TICK) as usize).min(self.moments.len() - 2);
+        (&self.moments[i], &self.moments[i + 1], time / TICK - i as f64)
+    }
+
     fn at(&self, time: f64) -> &Moment {
         &self.moments[((time / TICK) as usize).min(self.moments.len() - 1)]
     }
@@ -113,8 +119,7 @@ impl Script for AwayTrip {
 
     fn view(&self, time: f64) -> View {
         let time = time.clamp(0.0, self.duration());
-        let i = ((time / TICK) as usize).min(self.moments.len() - 2);
-        let (a, b, t) = (&self.moments[i], &self.moments[i + 1], time / TICK - i as f64);
+        let (a, b, t) = self.around(time);
         View {
             eye: a.eye.lerp(b.eye, t),
             rotation: a.rotation.slerp(b.rotation, t),
@@ -125,7 +130,9 @@ impl Script for AwayTrip {
     }
 
     fn lander(&self, time: f64) -> Option<(DVec3, DQuat)> {
-        Some(self.at(time).lander)
+        // Between the same two moments as the eye. In flight it would otherwise trail behind and show in front of the camera.
+        let (a, b, t) = self.around(time.clamp(0.0, self.duration()));
+        Some((a.lander.0.lerp(b.lander.0, t), a.lander.1.slerp(b.lander.1, t)))
     }
 
     fn chapter(&self, time: f64) -> &'static str {

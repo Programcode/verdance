@@ -35,7 +35,13 @@ fn fs(in: Out) -> @location(0) vec4f {
     // From space the sky's picture stretches the relief so mountains show. So does this, until you come close.
     let far = smoothstep(0.15, 2.0, dist / frame.moon.w);
     let lie = lie_of(in, up, slope * mix(1.0, 1.6, far));
-    let s = spot_of(in, up, v, lie);
+    var s = spot_of(in, up, v, lie);
+    // Away from the middle of the picture both sides of a pixel run off into the distance, and textures would be read as if
+    // it were wide too. Turned so one runs along it and the other across, they are read as sharp as they can be.
+    let turn = 0.5 * atan2(2.0 * dot(s.dx, s.dy), dot(s.dx, s.dx) - dot(s.dy, s.dy) + 1e-20);
+    let along = s.dx * cos(turn) + s.dy * sin(turn);
+    s.dy = s.dy * cos(turn) - s.dx * sin(turn);
+    s.dx = along;
 
     var albedo = moon_albedo(cover.z, cover.w, cover.y);
 
@@ -55,8 +61,10 @@ fn fs(in: Out) -> @location(0) vec4f {
         // From the air the ground's own craters end at a few pixels. Smaller ones come from a pattern that is the same at
         // every size. Coming down, one size gives way to the next, and for most pixels one is enough.
         let across = vec2f(length(s.dx), length(s.dy));
-        let pixel = pow(min(across.x, across.y), 0.35) * pow(max(across.x, across.y), 0.65);
-        let octave = max(log2(pixel * 260.0) * 0.5, 2.0);
+        // At a shallow angle a pixel is long and narrow. Sized for its width, or craters would smear along the horizon.
+        let pixel = min(across.x, across.y);
+        let long = max(across.x, across.y) / pixel;
+        let octave = max(log2(pixel * 256.0) * 0.5, 2.0);
         let trade = smoothstep(0.36, 0.64, fract(octave));
         let whole = (vec2f(in.ids.zw) + in.uv) * in.corner_size.z;
         let size = i32(floor(octave));
@@ -67,8 +75,8 @@ fn fs(in: Out) -> @location(0) vec4f {
         // Two faces of the cube don't share a pattern, so it ends just before their edge.
         let face = in.corner_size.z * exp2(f32(tile_level(in.ids)));
         let edge = min(min(whole.x, whole.y), face - max(whole.x, whole.y));
-        // Lava is younger than the highlands and has been hit less.
-        let hit = 1.15 * mix(1.0, 0.75, cover.z) * smoothstep(0.02, 0.16, dot(v, up)) * smoothstep(0.0, 40.0, edge / pixel);
+        // Lava is younger than the highlands and has been hit less. Long pixels average many craters, which fades them.
+        let hit = 1.35 * min(pow(long, 0.5), 2.8) * mix(1.0, 0.75, cover.z) * smoothstep(0.005, 0.04, dot(v, up)) * smoothstep(0.0, 40.0, edge / pixel);
         g.n = normalize(mix(g.n, s.n + (hits.n - s.n) * hit, 1.0 - near));
         grain = mix(grain, 2.0 * brightness(hits.color), 1.0 - near);
         g.open = mix(g.open, hits.open, 1.0 - near);

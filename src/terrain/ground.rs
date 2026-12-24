@@ -459,7 +459,7 @@ fn rubble() -> Patch {
     let mut p = Patch::new(3.0, |p| {
         let swell = fbm(p, 4, 6, 141);
         let lumps = fbm(p, 21, 4, 142);
-        (swell * 0.018 + lumps * 0.012, Vec3::splat(0.5 + 0.10 * swell + 0.12 * lumps), 0.95)
+        (swell * 0.012 + lumps * 0.004, Vec3::splat(0.5 + 0.10 * swell + 0.05 * lumps), 0.95)
     });
     // Oldest first, so young ones cut into old ones.
     let count = 2600;
