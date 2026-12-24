@@ -216,7 +216,7 @@ impl Forest {
             for v in &species.variants {
                 let tree = matches!(species.kind, Kind::Canopy | Kind::Midstorey | Kind::TreeFern);
                 let lods: Vec<_> = v.lods.iter().take(LODS).collect();
-                let middle = if species.kind == Kind::Vine { -v.height * 0.5 } else { v.height * 0.5 };
+                let middle = if matches!(species.kind, Kind::Vine | Kind::Beard) { -v.height * 0.5 } else { v.height * 0.5 };
                 let reach = near_reach(&flora, lods[0].mesh, middle);
                 shapes.push(Shape {
                     until: [0, 1, 2].map(|i| lods[i].until),
