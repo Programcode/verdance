@@ -363,8 +363,7 @@ impl Skin {
     /// what hangs there lags behind, metres.
     pub fn bend(&self, pose: &[Bone], drag: &[Vec3], shine: &Shine, out: &mut Vec<Vertex>) {
         let moves: Vec<Affine3A> = self.rest.iter().zip(pose).map(|(r, p)| r.carry(p)).collect();
-        out.clear();
-        out.extend(self.points.iter().map(|p| {
+        self.points.par_iter().with_min_len(2000).map(|p| {
             let (mut pos, mut normal) = (Vec3::ZERO, Vec3::ZERO);
             for (bone, share) in p.hold.iter().filter(|h| h.1 > 0.0) {
                 pos += moves[*bone].transform_point3(p.vertex.pos) * *share;
@@ -376,7 +375,7 @@ impl Skin {
             }
             let glow = if p.vertex.glow > 0.0 { p.vertex.glow * shine.at(p.along) } else { 0.0 };
             Vertex { pos, normal: normal.normalize_or(Vec3::Y), glow, ..p.vertex }
-        }));
+        }).collect_into_vec(out);
     }
 }
 
