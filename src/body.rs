@@ -30,6 +30,10 @@ pub trait Ground: Send + Sync {
     fn carved(&self, _dir: DVec3) -> f64 {
         0.0
     }
+    /// The other way round: whose ground leans over to `dir` at this height. None where nothing leans.
+    fn leaning(&self, _dir: DVec3, _height: f64) -> Option<DVec3> {
+        None
+    }
     /// Without air there is also no water, weather or life.
     fn has_air(&self) -> bool;
     /// Direction of the place made for landing.

@@ -37,6 +37,9 @@ const TEETH: [(f64, f64, f64, f64); 7] = [
     (-258.0, 8_600.0, 960.0, 150.0),
     (-303.0, 2_600.0, 460.0, 330.0),
 ];
+/// Metres up where the teeth start to lean, and the most they close over the throat.
+const CURL: f64 = 1_300.0;
+const CLOSED: f64 = 0.8;
 /// Rifts that run out from the lake when seen from space, a star with the eye in it: degrees round and metres long.
 const RIFTS: [(f64, f64); 6] = [(39.0, 210e3), (84.0, 130e3), (133.0, 330e3), (188.0, 170e3), (237.0, 290e3), (298.0, 240e3)];
 /// Where fire runs over the rim of the crown and down to the lake: degrees round, like the teeth.
@@ -310,6 +313,11 @@ fn slab(p: DVec2, seed: u32) -> f64 {
     top * gap - 0.9 * (1.0 - gap)
 }
 
+/// How far the teeth of the crown lean in at a height, metres.
+fn curl(height: f64) -> f64 {
+    1_500.0 * ((height - CURL).max(0.0) / 5_600.0).powf(1.9)
+}
+
 fn walk(dir: DVec3, heading: DVec3, metres: f64) -> DVec3 {
     (dir + heading * (metres / RADIUS)).normalize()
 }
@@ -355,11 +363,23 @@ impl Ground for EmberGround {
     fn overhang(&self, dir: DVec3, height: f64) -> DVec3 {
         let from = (dir - self.lake) * RADIUS;
         let away = from.length();
-        if height < 1_300.0 || !(1.0..ISLAND).contains(&away) {
+        if height < CURL || !(1.0..ISLAND).contains(&away) {
             return DVec3::ZERO;
         }
         let inward = -from.reject_from(dir) / away;
-        inward * (1_500.0 * ((height - 1_300.0) / 5_600.0).powf(1.9)).min(away * 0.8)
+        inward * curl(height).min(away * CLOSED)
+    }
+    fn leaning(&self, dir: DVec3, height: f64) -> Option<DVec3> {
+        let away = dir.distance(self.lake) * RADIUS;
+        if !(1.0..ISLAND).contains(&away) {
+            return None;
+        }
+        // Shifted rock stands a little further from the centre than it is high.
+        let flat = RADIUS / (RADIUS + height);
+        let shift = curl(height).min(away * CLOSED / (1.0 - CLOSED));
+        let shift = curl(height - shift * shift / (2.0 * RADIUS)) * flat;
+        let own = (away + shift).min(away / (1.0 - CLOSED * flat));
+        Some(walk(self.lake, dir.reject_from(self.lake).normalize(), own))
     }
     fn has_air(&self) -> bool {
         false
@@ -452,6 +472,22 @@ mod tests {
         assert!((20.0..34.0).contains(&crown), "the crown stands {crown} degrees up");
         let sun = up(crate::trip::Sun::new(&bodies.planet).at(240.0));
         assert!((-8.0..-2.0).contains(&sun), "the sun stands {sun} degrees up");
+    }
+
+    /// What stops you is the rock you see, also where it hangs over.
+    #[test]
+    fn leaning_undoes_the_overhang() {
+        let ground = &*test_bodies().ember;
+        for i in 0..2_000 {
+            let (s, c) = (i as f64 * 2.4).sin_cos();
+            let dir = walk(ground.lake, ground.onward * c + ground.right * s, 2.0 * i as f64);
+            let height = 9_000.0 * (i as f64 * 0.618).fract();
+            let drawn = dir * (RADIUS + height) + ground.overhang(dir, height);
+            if let Some(back) = ground.leaning(drawn.normalize(), drawn.length() - RADIUS) {
+                let off = back.distance(dir) * RADIUS;
+                assert!(off < 0.5, "{off} m off, {i} at {height}");
+            }
+        }
     }
 
     #[test]

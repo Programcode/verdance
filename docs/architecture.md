@@ -33,7 +33,7 @@ The snowy range is the second place made for landing (`src/planet/peaks.rs`). It
 
 `body::Bodies` lists everything there is to land on, and `Ground` is what each one can say about itself: height, surface, gravity, where to land and what to face there. Tiles, flight and collision go through that list. Its order is also the order of the ground pipelines in `src/terrain.rs`. The planet comes first, then the moon (`src/moon_ground.rs`), then a small burning world 75,000 km out (`src/ember.rs`).
 
-The moon is painted by the sky from far away and only becomes tiles from nine radii. The burning world is tiles from any distance: its six coarsest are always loaded and are drawn when they are in view, so the point of light in the jungle's sky is the world itself. It has no air. What hangs over it is smoke with a pass of its own (`src/smoke.rs`), which does not run anywhere else. Its light comes from the lake of fire (`ember_glow` in `atmosphere.wgsl`), and the sun is down where you land.
+The moon is painted by the sky from far away and only becomes tiles from nine radii. The burning world is tiles from any distance: its six coarsest are always loaded and are drawn when they are in view, so the point of light in the jungle's sky is the world itself. It has no air. What hangs over it is smoke with a pass of its own (`src/smoke.rs`), which does not run anywhere else. Its light comes from the lake of fire (`ember_glow` in `atmosphere.wgsl`), and the sun is down where you land. The teeth of its crown lean: `overhang` bends them for drawing and `leaning` is the way back, so the rock you see is the rock that stops you.
 
 ## Precision
 
