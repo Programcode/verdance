@@ -1,7 +1,9 @@
 //! Whatever lives in the forest and can be heard: callers with a voice and a place of their own, and small things that sing
 //! in the leaves. They are made up. Nobody has seen most of them.
 //!
-//! Each caller keeps its voice, answers its own kind, moves now and then, and never says anything twice in quite the same way.
+//! Each caller has a phrase of its own that it keeps to, a little different every time, and moves on now and then. Lengths,
+//! slurs, wavering and overtones follow what measuring recordings of forest birds shows: nearly pure whistles with overtones
+//! 35 to 50 decibels down, pitch that wavers by a few tenths of a percent, notes that swell unevenly, and an echo from the trees.
 
 use std::f32::consts::TAU;
 
@@ -22,16 +24,18 @@ const NOTES: usize = 18;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    /// Long pure notes that tremble towards the end.
+    /// A long level note, then a few that tremble. Low in the undergrowth.
     Whistler,
-    /// Many short notes, falling and slowing down.
+    /// Two or three slow notes that sink.
+    Sinker,
+    /// A run of short notes that quicken or slow down.
     Runner,
-    /// Low, round and patient.
+    /// Low and round: two short, one long, one after it.
     Cooer,
     /// Tiny and quick, high up.
     Chipper,
-    /// A few notes of a tune.
-    Fluter,
+    /// Goes on for a while in short slurs, no two next to each other alike.
+    Slurrer,
     /// By the water, once the sun is low.
     Popper,
     /// One of the great winged animals, far off.
@@ -39,10 +43,9 @@ enum Kind {
 }
 
 /// Who lives here.
-const CAST: [Kind; 22] = [
-    Kind::Whistler, Kind::Whistler, Kind::Runner, Kind::Runner, Kind::Cooer, Kind::Cooer, Kind::Cooer, Kind::Chipper, Kind::Chipper,
-    Kind::Chipper, Kind::Chipper, Kind::Chipper, Kind::Fluter, Kind::Fluter, Kind::Fluter, Kind::Fluter, Kind::Runner, Kind::Whistler, Kind::Cooer,
-    Kind::Popper, Kind::Popper, Kind::Giant,
+const CAST: [Kind; 16] = [
+    Kind::Whistler, Kind::Whistler, Kind::Sinker, Kind::Sinker, Kind::Sinker, Kind::Runner, Kind::Runner, Kind::Cooer, Kind::Cooer,
+    Kind::Chipper, Kind::Chipper, Kind::Slurrer, Kind::Slurrer, Kind::Popper, Kind::Popper, Kind::Giant,
 ];
 
 struct Caller {
@@ -50,8 +53,12 @@ struct Caller {
     /// Metres east and north on the same map as `State::at`, and above the listener.
     place: [f32; 2],
     up: f32,
-    /// Its own pitch.
+    /// Its own pitch, and what its phrase is made from.
     tune: f32,
+    phrase: u32,
+    /// How often it will still say it before a longer rest.
+    again: u32,
+    waver: [Wander; 3],
     /// Seconds until it calls, and into the call.
     wait: f32,
     time: f32,
@@ -65,16 +72,16 @@ struct Caller {
     head: Head,
 }
 
-/// Steps of a scale without any sour pair, as factors.
-const SCALE: [f32; 7] = [1.0, 9.0 / 8.0, 5.0 / 4.0, 3.0 / 2.0, 5.0 / 3.0, 2.0, 9.0 / 4.0];
-
 impl Caller {
     fn new(kind: Kind, rng: &mut Rng) -> Self {
         let mut caller = Self {
             kind,
             place: [0.0; 2],
             up: 0.0,
-            tune: rng.between(-0.14, 0.14).exp(),
+            tune: rng.between(-0.10, 0.10).exp(),
+            phrase: (rng.unit() * 1e6) as u32,
+            again: 0,
+            waver: std::array::from_fn(|_| Wander::new(rng)),
             wait: rng.between(0.0, 14.0),
             time: 0.0,
             notes: Default::default(),
@@ -94,94 +101,110 @@ impl Caller {
     fn settle(&mut self, at: [f32; 2], rng: &mut Rng) {
         let (near, far, up) = match self.kind {
             Kind::Giant => (350.0, 900.0, 120.0),
-            Kind::Whistler => (45.0, 190.0, 2.0),
-            Kind::Cooer => (35.0, 150.0, 22.0),
-            Kind::Runner => (22.0, 110.0, 4.0),
+            Kind::Whistler => (60.0, 240.0, 1.0),
+            Kind::Sinker => (40.0, 170.0, 2.0),
+            Kind::Cooer => (50.0, 200.0, 24.0),
+            Kind::Runner => (35.0, 150.0, 5.0),
             Kind::Popper => (14.0, 70.0, 0.0),
-            Kind::Chipper => (12.0, 60.0, 16.0),
-            Kind::Fluter => (30.0, 120.0, 18.0),
+            Kind::Chipper => (22.0, 90.0, 18.0),
+            Kind::Slurrer => (45.0, 180.0, 20.0),
         };
         let (way, away) = (rng.unit() * TAU, mix(near, far, rng.unit().sqrt()));
         self.place = [at[0] + way.sin() * away, at[1] + way.cos() * away];
         self.up = up * rng.between(0.5, 1.3);
     }
 
-    /// Think of something to say, and when to say the next thing.
+    /// Say its phrase again, almost as before, and settle when to say it next.
     fn compose(&mut self, rng: &mut Rng) {
         self.count = 0;
         self.now = 0;
         self.time = 0.0;
-        let tune = self.tune * rng.between(0.985, 1.015);
+        // What makes the phrase its own comes out the same every time.
+        let own = &mut Rng::new(self.phrase);
+        let tune = self.tune * rng.between(0.994, 1.006);
+        let pace = rng.between(0.96, 1.05);
         let mut at = 0.0;
         let mut say = |notes: &mut [Note; NOTES], long: f32, hz: [f32; 3], loud: f32, gap: f32| {
             if self.count < NOTES {
-                notes[self.count] = Note { at, long, hz: hz.map(|f| f * tune), loud };
+                notes[self.count] = Note { at, long: long * pace, hz: hz.map(|f| f * tune), loud };
                 self.count += 1;
-                at += long + gap;
+                at += (long + gap) * pace;
             }
         };
         let n = &mut self.notes;
-        let wait = match self.kind {
+        // Seconds to the next time in the same bout, how often in a bout, and seconds between bouts.
+        let (soon, times, later) = match self.kind {
             Kind::Whistler => {
-                let count = 1 + (rng.unit() * 3.0) as usize;
-                for i in 0..count {
-                    let hz = 1_180.0 * [1.0, 1.06, 1.0][i];
-                    say(n, rng.between(0.75, 1.25), [hz * 0.985, hz, hz * 0.99], [0.8, 1.0, 0.9][i], rng.between(0.25, 0.5));
+                let hz = 1_190.0;
+                say(n, own.between(0.8, 1.2), [hz * 0.985, hz, hz * 1.004], 0.9, own.between(0.12, 0.3));
+                let step = own.between(1.0, 1.07);
+                for _ in 0..1 + (own.unit() * 2.0) as usize {
+                    say(n, own.between(0.5, 0.95), [hz * step * 0.99, hz * step, hz * step * 0.995], 1.0, own.between(0.10, 0.25));
                 }
-                (14.0, 48.0)
+                ([7.0, 13.0], 3.0, [35.0, 90.0])
+            }
+            Kind::Sinker => {
+                let hz = own.between(1_900.0, 2_450.0);
+                let gap = own.between(0.6, 0.95);
+                say(n, 0.165, [hz * 1.02, hz, hz * 0.975], 0.8, gap);
+                if own.unit() < 0.5 {
+                    say(n, 0.20, [hz * 1.02, hz * 0.99, hz * 0.95], 0.9, gap);
+                }
+                say(n, 0.335, [hz * 1.02, hz * 0.985, hz * 0.885], 1.0, 0.0);
+                ([6.0, 9.5], 5.0, [25.0, 80.0])
             }
             Kind::Runner => {
-                let count = 7 + (rng.unit() * 9.0) as usize;
+                let count = 7 + (own.unit() * 6.0) as usize;
+                let (from, to) = (own.between(1_850.0, 2_200.0), own.between(1_750.0, 2_550.0));
+                let (first, last) = if to > from { (0.17, 0.07) } else { (0.08, 0.17) };
                 for i in 0..count {
-                    let t = i as f32 / count as f32;
-                    let hz = mix(2_350.0, 1_620.0, t.powf(0.8));
-                    say(n, mix(0.055, 0.10, t), [hz * 0.94, hz * 1.04, hz * 0.90], smooth(-0.15, 0.35, t) * mix(1.0, 0.55, t), mix(0.055, 0.14, t * t) * rng.between(0.94, 1.06));
+                    let t = i as f32 / (count - 1) as f32;
+                    let hz = mix(from, to, t) * rng.between(0.993, 1.007);
+                    say(n, 0.075, [hz * 0.965, hz * 1.02, hz * 0.955], smooth(-0.3, 0.45, t) * mix(1.0, 0.75, t) * rng.between(0.8, 1.0), mix(first, last, t) * rng.between(0.96, 1.04));
                 }
-                (11.0, 38.0)
+                ([9.0, 16.0], 3.0, [30.0, 95.0])
             }
             Kind::Cooer => {
-                let count = 3 + (rng.unit() * 5.0) as usize;
-                for i in 0..count {
-                    let hz = 520.0 * mix(1.0, 0.93, i as f32 / count as f32);
-                    say(n, rng.between(0.19, 0.25), [hz * 0.93, hz * 1.04, hz * 0.94], if i == 0 { 0.6 } else { 1.0 }, rng.between(0.32, 0.38));
+                let hz = 640.0;
+                if own.unit() < 0.6 {
+                    say(n, 0.08, [hz * 0.93, hz * 1.03, hz * 1.02], 0.5, own.between(0.14, 0.2));
                 }
-                (18.0, 60.0)
+                say(n, 0.075, [hz * 0.86, hz * 1.07, hz * 1.05], 0.6, own.between(0.16, 0.24));
+                say(n, own.between(0.22, 0.34), [hz * 0.95, hz, hz * 0.91], 1.0, 0.11);
+                say(n, 0.14, [hz * 0.90, hz * 0.895, hz * 0.87], 0.4, 0.0);
+                ([2.7, 3.6], 5.0, [30.0, 90.0])
             }
             Kind::Chipper => {
-                for _ in 0..2 + (rng.unit() * 4.0) as usize {
-                    let hz = 4_100.0 * rng.between(0.88, 1.12);
-                    say(n, rng.between(0.035, 0.075), [hz * 1.22, hz, hz * rng.between(0.74, 1.05)], rng.between(0.5, 1.0), rng.between(0.05, 0.16));
+                let hz = own.between(3_300.0, 4_300.0);
+                for _ in 0..1 + (rng.unit() * 2.0) as usize {
+                    say(n, 0.045, [hz * 1.16, hz * 1.05, hz * 0.84], rng.between(0.5, 1.0), rng.between(0.11, 0.3));
                 }
-                (4.0, 19.0)
+                ([1.0, 4.0], 5.0, [15.0, 50.0])
             }
-            Kind::Fluter => {
-                let count = 3 + (rng.unit() * 4.0) as usize;
-                let mut step = (rng.unit() * 4.0) as usize;
-                for i in 0..count {
-                    let hz = 1_330.0 * SCALE[step];
-                    let last = i + 1 == count;
-                    let slide = rng.between(0.97, 1.03);
-                    say(n, if last { rng.between(0.4, 0.7) } else { rng.between(0.12, 0.30) }, [hz * slide, hz, hz * if last { 0.97 } else { 1.0 }], rng.between(0.65, 1.0), rng.between(0.04, 0.12));
-                    step = (step as i32 + [-2, -1, 1, 2, 3][(rng.unit() * 5.0) as usize]).clamp(0, 6) as usize;
+            Kind::Slurrer => {
+                for _ in 0..6 + (rng.unit() * 8.0) as usize {
+                    // A few slurs of its own, in any order.
+                    let pick = &mut Rng::new(self.phrase.wrapping_add(1 + (rng.unit() * 5.0) as u32 * 977));
+                    let hz = pick.between(1_620.0, 1_980.0);
+                    say(n, pick.between(0.17, 0.36), [hz * pick.between(0.93, 1.09), hz, hz * pick.between(0.93, 1.07)], pick.between(0.55, 1.0), rng.between(0.34, 0.55));
                 }
-                (9.0, 34.0)
+                ([1.5, 5.0], 3.0, [40.0, 110.0])
             }
             Kind::Popper => {
-                for _ in 0..1 + (rng.unit() * 3.0) as usize {
-                    say(n, 0.075, [780.0, 1_010.0, 1_240.0], rng.between(0.6, 1.0), rng.between(0.16, 0.24));
+                for _ in 0..1 + (rng.unit() * 2.0) as usize {
+                    say(n, 0.07, [820.0, 990.0, 1_160.0], rng.between(0.6, 1.0), rng.between(0.17, 0.26));
                 }
-                (1.2, 7.0)
+                ([1.4, 4.5], 8.0, [10.0, 40.0])
             }
             Kind::Giant => {
-                let long = rng.between(1.5, 2.6);
-                say(n, long, [390.0, 520.0, 300.0], 1.0, rng.between(0.3, 0.8));
-                if rng.unit() < 0.4 {
-                    say(n, long * 0.8, [360.0, 470.0, 280.0], 0.6, 0.0);
-                }
-                (32.0, 95.0)
+                let long = rng.between(1.7, 2.7);
+                say(n, long, [310.0, 372.0, 238.0], 1.0, 0.0);
+                ([9.0, 16.0], 1.6, [70.0, 170.0])
             }
         };
-        self.wait = rng.between(wait.0, wait.1);
+        self.again = if self.again == 0 { (rng.unit() * times) as u32 + 1 } else { self.again - 1 };
+        let [a, b] = if self.again == 0 { later } else { soon };
+        self.wait = rng.between(a, b);
     }
 
     fn next(&mut self, s: &State, ear: &Listening, rng: &mut Rng, out: &mut Ears, echo: &mut Ears) {
@@ -198,8 +221,8 @@ impl Caller {
             if self.wait > 0.0 {
                 return;
             }
-            // Now and then one flies on.
-            if rng.unit() < 0.3 {
+            // Between bouts one may fly on.
+            if self.again == 0 && rng.unit() < 0.4 {
                 self.settle(s.at, rng);
             }
             self.compose(rng);
@@ -214,28 +237,35 @@ impl Caller {
         let t = t.clamp(0.0, 1.0);
         let awake = match self.kind {
             Kind::Popper => smooth(0.45, 0.05, s.sun) * smooth(140.0, 30.0, s.shore),
-            Kind::Chipper | Kind::Runner | Kind::Fluter => smooth(-0.10, 0.08, s.sun),
+            Kind::Chipper | Kind::Runner | Kind::Sinker | Kind::Slurrer => smooth(-0.10, 0.08, s.sun),
             _ => smooth(-0.35, 0.05, s.sun) * 0.8 + 0.2,
         };
         let (own, [second, third], tremble, reach) = match self.kind {
-            Kind::Whistler => (0.11, [0.03, 0.01], 0.45, 60.0),
-            Kind::Runner => (0.075, [0.06, 0.02], 0.0, 40.0),
-            Kind::Cooer => (0.085, [0.16, 0.05], 0.0, 50.0),
-            Kind::Chipper => (0.036, [0.02, 0.0], 0.0, 25.0),
-            Kind::Fluter => (0.088, [0.09, 0.03], 0.12, 40.0),
-            Kind::Popper => (0.05, [0.12, 0.0], 0.0, 25.0),
-            Kind::Giant => (0.42, [0.42, 0.22], 0.10, 110.0),
+            Kind::Whistler => (0.075, [0.012, 0.010], 0.5, 60.0),
+            Kind::Sinker => (0.062, [0.009, 0.004], 0.0, 50.0),
+            Kind::Runner => (0.050, [0.012, 0.006], 0.0, 45.0),
+            Kind::Cooer => (0.085, [0.020, 0.010], 0.0, 60.0),
+            Kind::Chipper => (0.026, [0.010, 0.0], 0.0, 30.0),
+            Kind::Slurrer => (0.048, [0.008, 0.010], 0.0, 50.0),
+            Kind::Popper => (0.032, [0.05, 0.0], 0.0, 25.0),
+            Kind::Giant => (0.13, [0.16, 0.05], 0.12, 110.0),
         };
         let up = self.up - s.above;
         let away = flat.hypot(up).max(6.0);
         // Never a hard edge: every note swells and fades.
-        let swell = (t.powf(0.7) * std::f32::consts::PI).sin().max(0.0).powf(1.3);
-        self.tremble = (self.tremble + dt * 11.0 * self.tune) % 1.0;
+        // Loudest a little after the middle, and never quite even.
+        let swell = (t.powf(1.15) * std::f32::consts::PI).sin().max(0.0).powf(0.9);
+        let mut waver = |i: usize, rate: f32| self.waver[i].on(dt * rate, rng);
+        let uneven = [waver(0, 38.0), waver(1, 17.0), waver(2, 2.6)];
+        self.tremble = (self.tremble + dt * 7.6 * self.tune * (1.0 + 0.3 * uneven[2])) % 1.0;
         let tremble = 1.0 - tremble * smooth(0.25, 0.7, t) * (0.5 + 0.5 * (self.tremble * TAU).sin());
-        let loud = own * awake * swell * tremble * note.loud * reach / (away + reach * 0.4) * if self.kind == Kind::Giant { smooth(0.0, 0.5, ear.life) } else { ear.life };
+        // Air on the move between the trees lets far voices come and go.
+        let air = 1.0 + 0.17 * uneven[1] + 0.45 * uneven[2] * smooth(25.0, 140.0, away);
+        let loud = 1.4 * own * awake * swell * tremble * air.max(0.1) * note.loud * reach / (away + reach * 0.4) * if self.kind == Kind::Giant { smooth(0.0, 0.5, ear.life) } else { ear.life };
         let [a, b, c] = note.hz.map(f32::ln);
-        // Through all three points.
-        let hz = if t < 0.5 { mix(a, b, smooth(0.0, 1.0, t * 2.0)) } else { mix(b, c, smooth(0.0, 1.0, t * 2.0 - 1.0)) }.exp();
+        // Quickly to the second point, slowly on to the third, wavering.
+        let hz = if t < 0.35 { mix(a, b, (t / 0.35 * std::f32::consts::FRAC_PI_2).sin()) } else { mix(b, c, smooth(0.2, 1.05, t)) };
+        let hz = (hz + 0.0042 * uneven[0]).exp();
         let step = hz / ear.rate;
         let mut sound = [0.0; BLOCK];
         // Leaves take the top off whatever comes from far away.
@@ -250,9 +280,9 @@ impl Caller {
         let turn = east.atan2(north) - s.heading;
         let level = flat / away;
         // From far off more of it comes by way of the trees.
-        let direct = mix(1.0, 0.45, smooth(20.0, 160.0, away));
+        let direct = mix(0.9, 0.32, smooth(20.0, 150.0, away));
         self.head.place(&sound, turn.sin() * level, turn.cos() * level, direct, out, ear.rate);
-        let sent = 0.10 + 0.55 * smooth(10.0, 160.0, away);
+        let sent = 0.16 + 0.62 * smooth(10.0, 150.0, away);
         for i in 0..BLOCK {
             echo.left[i] += sound[i] * sent;
             echo.right[i] += sound[i] * sent;
@@ -275,6 +305,9 @@ struct Singer {
     sings: bool,
     awake: f32,
     phase: f32,
+    /// How hard it sings this chirp.
+    force: f32,
+    waver: Wander,
     loud: Level,
     head: Head,
 }
@@ -284,7 +317,7 @@ impl Singer {
         let on_and_on = i % 3 == 0;
         Self {
             way: rng.unit() * TAU,
-            away: rng.between(6.0, 45.0),
+            away: rng.between(14.0, 60.0),
             hz: if on_and_on { rng.between(2_500.0, 3_300.0) } else { rng.between(3_300.0, 4_700.0) },
             pulse: if on_and_on { rng.between(38.0, 56.0) } else { rng.between(24.0, 36.0) },
             each: 3 + (rng.unit() * 3.0) as u32,
@@ -294,26 +327,29 @@ impl Singer {
             sings: rng.unit() < 0.6,
             awake: 0.0,
             phase: 0.0,
+            force: 1.0,
+            waver: Wander::new(rng),
             loud: Level::default(),
             head: Head::default(),
         }
     }
 
-    fn next(&mut self, s: &State, ear: &Listening, rng: &mut Rng, out: &mut Ears) {
+    fn next(&mut self, s: &State, ear: &Listening, rng: &mut Rng, out: &mut Ears, echo: &mut Ears) {
         self.turn -= ear.dt;
         if self.turn < 0.0 {
             self.sings = !self.sings;
             self.turn = if self.sings { rng.between(8.0, 50.0) } else { rng.between(4.0, 26.0) };
             if self.sings && self.awake < 0.01 {
                 self.way = rng.unit() * TAU;
-                self.away = rng.between(6.0, 45.0);
+                self.away = rng.between(14.0, 60.0);
             }
         }
         self.awake += (self.sings as u32 as f32 - self.awake) * (ear.dt / 1.4).min(1.0);
         self.time += ear.dt;
         let every = if self.every > 0.0 { self.every } else { f32::MAX };
         if self.time > every {
-            self.time -= every * rng.between(0.96, 1.04);
+            self.time -= every * rng.between(0.93, 1.08);
+            self.force = rng.between(0.55, 1.0);
         }
         let n = self.time * self.pulse;
         let t = n.fract();
@@ -321,10 +357,11 @@ impl Singer {
         let beat = on * smooth(0.0, 0.25, t) * smooth(0.75, 0.35, t);
         // More of them as the light goes, and softer by day.
         let dusk = mix(0.35, 1.0, smooth(0.5, 0.0, s.sun));
-        // Those that never pause are further off, and come and go.
-        let own = if self.every == 0.0 { 0.011 * (1.0 + 0.5 * (self.time * 0.41 + self.way).sin()) } else { 0.034 };
+        // Those that never pause come and go.
+        let waver = self.waver.on(ear.dt * 0.8, rng);
+        let own = if self.every == 0.0 { 0.014 * (1.0 + 0.7 * waver) } else { 0.050 * self.force };
         let loud = own * self.awake * beat * dusk * ear.small * 9.0 / (self.away + 5.0);
-        let step = self.hz * (1.0 + 0.004 * (self.time * 0.9 + self.way).sin()) / ear.rate;
+        let step = self.hz * (1.0 + 0.006 * waver) / ear.rate;
         let mut sound = [0.0; BLOCK];
         let phase = &mut self.phase;
         self.loud.over(loud, |i, g| {
@@ -332,7 +369,11 @@ impl Singer {
             sound[i] = (*phase * TAU).sin() * g;
         });
         let turn = self.way - s.heading;
-        self.head.place(&sound, turn.sin(), turn.cos(), 1.0, out, ear.rate);
+        self.head.place(&sound, turn.sin(), turn.cos(), 0.8, out, ear.rate);
+        for i in 0..BLOCK {
+            echo.left[i] += sound[i] * 0.35;
+            echo.right[i] += sound[i] * 0.35;
+        }
     }
 }
 
@@ -414,7 +455,7 @@ impl Creatures {
     pub fn new() -> Self {
         let mut rng = Rng::new(77);
         let callers = CAST.iter().map(|k| Caller::new(*k, &mut rng)).collect();
-        let singers = (0..9).map(|i| Singer::new(i, &mut rng)).collect();
+        let singers = (0..6).map(|i| Singer::new(i, &mut rng)).collect();
         let buzzers = (0..2).map(|_| Buzzer::new(&mut rng)).collect();
         let many_swell = [Wander::new(&mut rng), Wander::new(&mut rng)];
         Self { rng, many: Default::default(), many_loud: Default::default(), many_swell, callers, singers, buzzers }
@@ -440,7 +481,7 @@ impl Creatures {
             c.next(s, &ear, &mut self.rng, out, echo);
         }
         for c in &mut self.singers {
-            c.next(s, &ear, &mut self.rng, out);
+            c.next(s, &ear, &mut self.rng, out, echo);
         }
         for c in &mut self.buzzers {
             c.next(s, &ear, &mut self.rng, out, echo);

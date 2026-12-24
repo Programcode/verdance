@@ -130,15 +130,46 @@ struct Engine {
     wash: [Filter; 2],
     wash_loud: [Level; 2],
     drift: [Wander; 2],
+    /// Each harmonic of each fan comes and goes on its own.
+    breath: [[Wander; HARMONICS]; 2],
+    flutter: [Wander; 2],
+}
+
+const HARMONICS: usize = 6;
+
+/// Air moving in ducts and a floor that gives with it: noise with a pitch, which wanders, swells and thins out by itself.
+/// A tone that stood still would sound like the hum of the mains.
+struct Drone {
+    ears: [Filter; 2],
+    both: Filter,
+    loud: Level,
+    drift: [Wander; 2],
+}
+
+impl Drone {
+    /// `loud` is about how loud a steady tone would have to be to match it. `q` says how clear its pitch is.
+    fn next(&mut self, hz: f32, q: f32, loud: f32, rng: &mut Rng, rate: f32, out: &mut Ears) {
+        let dt = BLOCK as f32 / rate;
+        let (bend, swell) = (self.drift[0].on(dt * 0.17, rng), self.drift[1].on(dt * 0.29, rng));
+        let hz = hz * (1.0 + 0.045 * bend);
+        let tuning = Tuning::new(hz, q, rate);
+        // Sharper filters let less noise through.
+        let fair = 1.22 * (rate * q / (std::f32::consts::PI * hz)).sqrt();
+        let (ears, both) = (&mut self.ears, &mut self.both);
+        self.loud.over(loud * fair * (1.0 + 0.45 * swell), |i, g| {
+            let middle = both.band(rng.white(), &tuning);
+            out.left[i] += (0.8 * middle + 0.6 * ears[0].band(rng.white(), &tuning)) * g;
+            out.right[i] += (0.8 * middle + 0.6 * ears[1].band(rng.white(), &tuning)) * g;
+        });
+    }
 }
 
 /// Being inside something: pumps, vents and a floor that hums.
 struct Hum {
-    phase: [f32; 6],
+    drones: [Drone; 6],
     drift: [Wander; 3],
     vent: [[Filter; 2]; 2],
     loud: [Level; 2],
-    tones: Level,
     creak: [Ring; 3],
     wait: f32,
 }
@@ -186,6 +217,7 @@ pub struct Mixer {
     lift_loud: Level,
     lift_phase: f32,
     lift_way: f32,
+    lift_drift: [Wander; 2],
     lift_joint: Ring,
     walls: [[Soft; 2]; 2],
     woods: Echo,
@@ -206,16 +238,17 @@ impl Mixer {
             howl: Default::default(), howl_loud: Default::default(), bend: [w(), w(), w()],
         };
         let rush = Rush { shake: [w(), w(), w()], low: Default::default(), body: Default::default(), hiss: Default::default(), levels: Default::default(), hull: Default::default() };
-        let engine = Engine { speed: 0.0, phase: [0.0, 0.4], loud: Default::default(), wash: Default::default(), wash_loud: Default::default(), drift: [w(), w()] };
-        let hum = Hum { phase: [0.0; 6], drift: [w(), w(), w()], vent: Default::default(), loud: Default::default(), tones: Level::default(), creak: Default::default(), wait: 20.0 };
+        let engine = Engine { speed: 0.0, phase: [0.0, 0.4], loud: Default::default(), wash: Default::default(), wash_loud: Default::default(), drift: [w(), w()], breath: std::array::from_fn(|_| std::array::from_fn(|_| w())), flutter: [w(), w()] };
+        let drones = std::array::from_fn(|_| Drone { ears: Default::default(), both: Filter::default(), loud: Level::default(), drift: [w(), w()] });
+        let hum = Hum { drones, drift: [w(), w(), w()], vent: Default::default(), loud: Default::default(), creak: Default::default(), wait: 20.0 };
         let water = Water { brook: Bubbles::new(), lap: Bubbles::new(), bed: Default::default(), bed_loud: Default::default(), swell: [w(), w()], time: 0.0, every: 3.0, strength: 0.5 };
         let shores = std::array::from_fn(|_| Shore { roar: Default::default(), wash: Default::default(), loud: Default::default(), head: Head::default() });
-        let fire_swell = [w(), w()];
+        let (fire_swell, lift_drift) = ([w(), w()], [w(), w()]);
         Self {
             rate, now: State::default(), fresh: true, on: Level::default(), creatures: Creatures::new(), wind, rush, engine, hum, water, shores,
             feet: Feet::new(), craft: Craft::new(), thunder: Thunder::new(), drops: Drops::default(),
             fire: Default::default(), fire_loud: Default::default(), fire_swell,
-            lift: Default::default(), lift_loud: Level::default(), lift_phase: 0.0, lift_way: 0.0, lift_joint: Ring::default(),
+            lift: Default::default(), lift_loud: Level::default(), lift_phase: 0.0, lift_way: 0.0, lift_drift, lift_joint: Ring::default(),
             walls: Default::default(),
             woods: Echo::new([23.0, 91.0], 1.5, 2_600.0, rate),
             halls: Echo::new([37.0, 190.0], 4.2, 1_900.0, rate),
@@ -356,7 +389,7 @@ impl Mixer {
             // Leaves only speak up once they move, and then quickly.
             let blown = gust.powf(1.25) * flutter * s.air * high;
             let near = smooth(120.0, 25.0, s.above);
-            let leaves = [0.046 * blown * s.trees * mix(0.5, 1.0, near), 0.027 * blown * s.trees * near];
+            let leaves = [0.037 * blown * s.trees * mix(0.5, 1.0, near), 0.021 * blown * s.trees * near];
             let tunings = [Tuning::new(mix(620.0, 980.0, gust.min(1.0)), 0.5, self.rate), Tuning::new(mix(2_500.0, 3_900.0, gust.min(1.0)), 0.55, self.rate)];
             let past = 0.60 * gust.powf(1.7) * s.air * high * mix(1.0, 0.22, s.trees) * flutter;
             let deep = Tuning::new(70.0 + 130.0 * gust.min(1.5), 0.6, self.rate);
@@ -382,7 +415,7 @@ impl Mixer {
         let dt = BLOCK as f32 / self.rate;
         let (w, rng) = (&mut self.rush, &mut self.rng);
         // Leaves room for the rain on the hull.
-        let r = s.rush.clamp(0.0, 1.0) * (1.0 - 0.22 * s.rain);
+        let r = s.rush.clamp(0.0, 1.0) * (1.0 - 0.42 * s.rain);
         let shakes = [w.shake[0].on(dt * 1.1, rng), w.shake[1].on(dt * 4.7, rng), w.shake[2].on(dt * 9.0, rng)];
         let closed = 1.0 - s.out;
         for ear in 0..2 {
@@ -423,11 +456,13 @@ impl Mixer {
         let closed = 1.0 - s.out;
         let mut sound = [[0.0f32; BLOCK]; 2];
         for (fan, sound) in sound.iter_mut().enumerate() {
-            let drift = e.drift[fan].on(dt * 0.6, rng);
-            let hz = (34.0 + 62.0 * v.powf(0.8)) * [1.0, 1.007][fan] * (1.0 + 0.006 * drift);
+            let drift = e.drift[fan].on(dt * 0.33, rng);
+            let flutter = e.flutter[fan].on(dt * 9.0, rng);
+            let breath: [f32; HARMONICS] = std::array::from_fn(|k| 1.0 + 0.6 * e.breath[fan][k].on(dt * (0.4 + 0.23 * k as f32), rng));
+            let hz = (34.0 + 62.0 * v.powf(0.8)) * [1.0, 1.007][fan] * (1.0 + 0.028 * drift + 0.003 * flutter);
             let step = hz / self.rate;
             // Without air nothing but the frame carries it here.
-            let loud = 0.10 * turning * (0.22 + 0.78 * v) * closed * mix(0.16, 1.0, s.air.powf(0.4));
+            let loud = 0.082 * turning * (0.22 + 0.78 * v) * closed * mix(0.16, 1.0, s.air.powf(0.4));
             // Brighter the harder they work.
             let bright = mix(0.42, 0.66, v);
             let phase = &mut e.phase[fan];
@@ -436,11 +471,11 @@ impl Mixer {
                 let p = *phase * TAU;
                 // Six harmonics from one sine and one cosine.
                 let (s1, c1) = p.sin_cos();
-                let (mut a, mut b, mut x, mut g2) = (s1, c1, s1, 1.0);
-                for _ in 0..5 {
+                let (mut a, mut b, mut x, mut g2) = (s1, c1, s1 * breath[0], 1.0);
+                for more in &breath[1..] {
                     (a, b) = (a * c1 + b * s1, b * c1 - a * s1);
                     g2 *= bright;
-                    x += a * g2;
+                    x += a * g2 * more;
                 }
                 sound[i] = x * g;
             });
@@ -463,21 +498,18 @@ impl Mixer {
         let suit = s.out * (1.0 - s.air) * (1.0 - s.room);
         let ship = s.room;
         let drift: [f32; 3] = std::array::from_fn(|i| h.drift[i].on(dt * [0.09, 0.13, 0.21][i], rng));
-        let tones = [
-            (58.0, 0.0075 * cabin), (116.3, 0.0040 * cabin), (174.8, 0.0016 * cabin + 0.0014 * suit),
-            (36.5 + 9.0 * s.thrust, ship * (0.030 + 0.075 * s.thrust)), (55.1 + 13.0 * s.thrust, ship * (0.020 + 0.045 * s.thrust)), (73.4 + 18.0 * s.thrust, ship * (0.007 + 0.028 * s.thrust)),
+        // Pitch, how clear it is, and how loud.
+        let drones = [
+            (47.0, 7.0, 0.0080 * cabin),
+            (83.0, 11.0, 0.0050 * cabin),
+            (137.0, 13.0, 0.0022 * cabin + 0.0013 * suit),
+            (36.5 + 9.0 * s.thrust, 9.0, ship * (0.032 + 0.058 * s.thrust)),
+            (57.0 + 14.0 * s.thrust, 10.0, ship * (0.021 + 0.040 * s.thrust)),
+            (91.0 + 24.0 * s.thrust, 9.0, ship * (0.008 + 0.030 * s.thrust)),
         ];
-        let steps: [f32; 6] = std::array::from_fn(|k| tones[k].0 * (1.0 + 0.004 * drift[k % 3]) / self.rate);
-        let phase = &mut h.phase;
-        h.tones.over(1.0, |i, g| {
-            let mut x = 0.0;
-            for k in 0..6 {
-                phase[k] = (phase[k] + steps[k]) % 1.0;
-                x += (phase[k] * TAU).sin() * tones[k].1 * (1.0 + 0.35 * drift[(k + 1) % 3]);
-            }
-            out.left[i] += x * g;
-            out.right[i] += x * g;
-        });
+        for (drone, (hz, q, loud)) in h.drones.iter_mut().zip(drones) {
+            drone.next(hz, q, loud, rng, self.rate, out);
+        }
         let vent = 0.019 * cabin + 0.010 * suit + ship * (0.030 + 0.03 * s.hall + 0.17 * s.thrust) * (1.0 + 0.2 * drift[0]);
         let tuning = [Tuning::new(mix(340.0, 190.0, ship) * (1.0 + 0.08 * drift[1]), 0.6, self.rate), Tuning::new(mix(900.0, 620.0, s.hall * ship), 0.6, self.rate)];
         for ear in 0..2 {
@@ -608,6 +640,8 @@ impl Mixer {
         let step = (mix(41.0, 52.0, s.car) + speed * mix(9.5, 3.6, s.car)) / self.rate;
         let tuning = Tuning::new(180.0 + 22.0 * speed, 0.7, self.rate);
         let phase = &mut self.lift_phase;
+        let hunt = 1.0 + 0.03 * self.lift_drift[0].on(dt * 0.8, &mut self.rng) + 0.004 * self.lift_drift[1].on(dt * 6.0, &mut self.rng);
+        let step = step * hunt;
         let (filters, rng) = (&mut self.lift, &mut self.rng);
         self.lift_loud.over(smooth(0.0, 5.0, speed) * 0.036 + 0.0008 * speed, |i, g| {
             *phase = (*phase + step) % 1.0;
@@ -616,8 +650,8 @@ impl Mixer {
             let white = rng.white();
             let a = filters[0].band(white, &tuning);
             let b = filters[1].band(-white, &tuning);
-            out.left[i] += (x * 0.5 + a * 0.9) * g;
-            out.right[i] += (x * 0.5 + b * 0.9) * g;
+            out.left[i] += (x * 0.36 + a * 1.2) * g;
+            out.right[i] += (x * 0.36 + b * 1.2) * g;
         });
         self.lift_way += speed * dt;
         if self.lift_way > 9.0 {

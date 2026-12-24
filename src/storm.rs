@@ -392,7 +392,7 @@ impl Script for StormTrip {
 
     /// It ends standing on the grass.
     fn stance(&self, time: f64) -> Stance {
-        let down = (104.8..LANDED).contains(&time);
+        let down = (104.8..=LANDED).contains(&time);
         Stance { aloft: !down, out: if down { smooth(105.0, 107.0, time) } else { 0.0 }, ..Default::default() }
     }
 }

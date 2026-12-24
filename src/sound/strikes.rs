@@ -112,10 +112,10 @@ impl Feet {
         // What gives way under a foot: leaves crackle, sand sighs, snow creaks, rock scrapes.
         let kinds: [(f32, f32, f32, f32, f32); 4] = [
             // How much of it, its pitch, how sharply, how broken up into single cracks, how loud.
-            (g.litter, 2_100.0, 0.7, 0.93, 0.17),
-            (g.sand + 0.6 * g.dust, 1_500.0, 0.6, 0.35, 0.085),
+            (g.litter, 2_100.0, 0.7, 0.93, 0.12),
+            (g.sand + 0.6 * g.dust, 1_500.0, 0.6, 0.35, 0.065),
             (g.snow, 1_050.0, 1.5, 0.80, 0.17),
-            (g.rock + g.crust + 0.25 * g.metal, 3_000.0, 0.8, 0.90, 0.085),
+            (g.rock + g.crust + 0.25 * g.metal, 3_000.0, 0.8, 0.90, 0.065),
         ];
         let mut wet = 0.0;
         for step in self.steps.iter_mut().filter(|s| s.time < 0.6 && s.loud > 0.0) {
