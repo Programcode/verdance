@@ -43,7 +43,7 @@ fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
         for (var at = (floor(start / dt) - jitter) * dt; at > end && out.a < DARK; at -= dt) {
             let p = q + sun * (mid + at);
             let h = height_at(p);
-            let w = weather_at(p);
+            let w = weather_at(p, blur);
             let cover = envelope(w, h);
             if cover <= 0.0 { continue; }
             steepness = clamp(dot(sun, up_at(p)), 0.1, 1.0);

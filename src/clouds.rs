@@ -20,6 +20,8 @@ const BIG_NOISE: u32 = 128;
 const FINE_NOISE: u32 = 64;
 const GLOBE: u32 = 1024;
 const SITE_MAP: u32 = 2048;
+/// The winds that wind up the world's weather. Smooth, so a small map will do.
+const FLOW: u32 = 384;
 /// Half width of the fine weather map around the landmark.
 const SITE_REACH: f64 = 560_000.0;
 const SHADE: u32 = 256;
@@ -64,6 +66,13 @@ impl Quality {
     }
 }
 
+/// How much of the picture the far layer makes up, at `height` metres. The march fades out
+/// between the two heights and is not run beyond them.
+fn far_share(height: f64) -> f32 {
+    let x = ((height - 3.0e6) / 4.0e6).clamp(0.0, 1.0);
+    (x * x * (3.0 - 2.0 * x)) as f32
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Field {
@@ -76,6 +85,7 @@ struct Field {
     shift: Vec4,
     wind: Vec4,
     high: Vec4,
+    far: Vec4,
 }
 
 #[repr(C)]
@@ -181,6 +191,8 @@ pub struct Clouds {
     /// Where each level of the shadow map was last drawn: middle, then half widths, along the axes.
     shade_at: [DVec4; LEVELS],
     shade_axes: ShadeAxes,
+    /// Whether the last frame was marched, or seen from too far for that.
+    marched: bool,
     /// Counts drawn frames since the picture last had to start over.
     age: u32,
 }
@@ -212,12 +224,12 @@ impl Clouds {
         let field = uniform(gpu, "cloud field", size_of::<Field>());
         let field_entries = [
             entry(0, drawing, uniform_type()),
-            entry(1, compute, texture_type(wgpu::TextureViewDimension::Cube)),
-            entry(2, compute, texture_type(wgpu::TextureViewDimension::D2)),
-            entry(3, compute, texture_type(wgpu::TextureViewDimension::D3)),
+            entry(1, drawing, texture_type(wgpu::TextureViewDimension::Cube)),
+            entry(2, drawing, texture_type(wgpu::TextureViewDimension::D2)),
+            entry(3, drawing, texture_type(wgpu::TextureViewDimension::D3)),
             entry(7, compute, texture_type(wgpu::TextureViewDimension::D3)),
-            entry(8, compute, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            entry(9, compute, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(8, drawing, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(9, drawing, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
         ];
         use wgpu::BindingResource::{Sampler, TextureView};
         let bound = |binding, resource| wgpu::BindGroupEntry { binding, resource };
@@ -291,7 +303,7 @@ impl Clouds {
         let trace = || pipeline("cloud trace", include_str!("shaders/clouds_trace.wgsl"), "trace", &seen_layout, &trace_layout);
         let blend = || pipeline("cloud blend", include_str!("shaders/clouds_blend.wgsl"), "blend_frames", &seen_layout, &blend_layout);
         let over = || {
-            let module = gpu.shader_parts("cloud over", &[FIELD, include_str!("shaders/clouds_over.wgsl")]);
+            let module = gpu.shader_parts("cloud over", &[FIELD, SHADOW_WGSL, include_str!("shaders/clouds_over.wgsl")]);
             let groups = [&globals.layout, &seen_layout, &over_layout];
             gpu.fullscreen_pipeline("cloud over", &module, &groups, HDR_FORMAT, Some(OVER_BACKGROUND))
         };
@@ -322,6 +334,7 @@ impl Clouds {
             sized,
             shade_at: [DVec4::ZERO; LEVELS],
             shade_axes: ShadeAxes::default(),
+            marched: false,
             age: 0,
         }
     }
@@ -369,19 +382,27 @@ impl Clouds {
         // Revisit every pixel of the pattern in turn, corners first.
         let n = if budget.pattern == 2 { [(0, 0), (1, 1), (1, 0), (0, 1)][self.age as usize % 4] } else { (0, 0) };
         let reuse = self.quality != Quality::Still && self.age > 0;
+        // Last frame's clouds are only there to build on if they were marched.
+        let blend = reuse && self.marched;
         let pixel = 2.0 * (view.fov_y * 0.5).tan() / globals.frame.size[1] * budget.scale as f32;
         let still = self.quality == Quality::Still;
         let shift = |step: f32| if still { (self.age as f32 * step + 0.5).fract() - 0.5 } else { 0.0 };
+        let height = view.eye.length() - PLANET_RADIUS;
+        let far = far_share(height);
+        let fray = ((height - 600_000.0) / 120_000.0).clamp(0.0, 1.0) as f32;
+        // From high up the clouds are flat, and further out the far layer takes over: fewer steps will do.
+        let steps = (budget.steps as f32 * (1.0 - fray * 0.16) * (1.0 - far * 0.5)) as u32;
         let field = Field {
             site: up.as_vec3().extend(SITE_REACH as f32),
             east: east.as_vec3().extend(0.0),
             north: north.as_vec3().extend(0.0),
             noise,
-            steps: [budget.steps, budget.light_steps, budget.scale, budget.pattern],
-            pick: Vec4::new(n.0 as f32, n.1 as f32, reuse as u32 as f32, pixel),
+            steps: [steps, budget.light_steps, budget.scale, budget.pattern],
+            pick: Vec4::new(n.0 as f32, n.1 as f32, blend as u32 as f32, pixel),
             shift: Vec4::new(shift(0.754_877_67), shift(0.569_840_3), 0.0, 0.0),
             wind: wind.as_vec3().extend(STRETCH as f32),
             high: (high - high.floor()).as_vec3().extend((1.0 / HIGH_TILE) as f32),
+            far: Vec4::new(far, fray, 0.0, 0.0),
         };
         gpu.queue.write_buffer(&self.field, 0, bytemuck::bytes_of(&field));
 
@@ -398,7 +419,6 @@ impl Clouds {
             self.shade_axes = ShadeAxes { sun, up: overhead, x, y: sun.cross(x) };
         }
         let ShadeAxes { sun, x, y, .. } = self.shade_axes;
-        let height = view.eye.length() - PLANET_RADIUS;
         let forward = view.forward();
         let b = forward.dot(view.eye);
         let disc = b * b - (view.eye.length_squared() - PLANET_RADIUS * PLANET_RADIUS);
@@ -447,7 +467,10 @@ impl Clouds {
     pub fn draw(&mut self, _gpu: &Gpu, globals: &Globals, targets: &Targets, encoder: &mut wgpu::CommandEncoder) {
         let s = &self.sized;
         let turn = self.age as usize % 2;
-        {
+        // Far out one look at the map per pixel replaces the march.
+        let far = far_share(globals.view.eye.length() - PLANET_RADIUS);
+        self.marched = far < 1.0;
+        if self.marched {
             let mut pass = begin(encoder, "clouds");
             pass.set_bind_group(0, &globals.bind_group, &[]);
             pass.set_bind_group(1, &self.seen_group, &[]);
@@ -673,57 +696,129 @@ fn fill_noise(gpu: &Gpu, size: u32, kind: u32) -> wgpu::TextureView {
     texture.create_view(&Default::default())
 }
 
-/// The whole globe as a cube map, and a finer map around the landmark.
+/// The whole globe as a cube map, and a finer map around the landmark, both with smaller copies for far views.
 fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureView) {
-    use wgpu::BindingResource::TextureView;
+    use wgpu::BindingResource::{Sampler, TextureView};
+    use wgpu::TextureViewDimension::{Cube, D2, D2Array};
     let compute = wgpu::ShaderStages::COMPUTE;
-    let array = wgpu::TextureViewDimension::D2Array;
     let module = plain_shader(gpu, "weather", include_str!("shaders/clouds_weather.wgsl"));
-    let layout = layout(
+    let sampled = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+    let flow_layout = layout(
+        gpu,
+        "weather flow",
+        &[entry(0, compute, uniform_type()), entry(2, compute, storage_type(Format::Rgba16Float, D2Array))],
+    );
+    let paint_layout = layout(
         gpu,
         "weather",
-        &[entry(0, compute, uniform_type()), entry(1, compute, storage_type(Format::Rgba8Unorm, array))],
+        &[
+            entry(0, compute, uniform_type()),
+            entry(1, compute, storage_type(Format::Rgba8Unorm, D2Array)),
+            entry(3, compute, texture_type(Cube)),
+            entry(4, compute, sampled),
+        ],
     );
-    let pipeline = compute_pipeline(gpu, "weather", &module, "paint_weather", &[&layout]);
+    let shrink_layout = layout(
+        gpu,
+        "shrink weather",
+        &[entry(1, compute, storage_type(Format::Rgba8Unorm, D2Array)), entry(5, compute, texture_type(D2Array))],
+    );
+    let flow_pipeline = compute_pipeline(gpu, "weather flow", &module, "paint_flow", &[&flow_layout]);
+    let paint_pipeline = compute_pipeline(gpu, "weather", &module, "paint_weather", &[&paint_layout]);
+    let shrink_pipeline = compute_pipeline(gpu, "shrink weather", &module, "shrink_weather", &[&shrink_layout]);
+    let bind = |layout: &wgpu::BindGroupLayout, entries: &[(u32, wgpu::BindingResource<'_>)]| {
+        let entries: Vec<_> =
+            entries.iter().map(|(binding, r)| wgpu::BindGroupEntry { binding: *binding, resource: r.clone() }).collect();
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("weather"), layout, entries: &entries })
+    };
+
     let (east, north, up) = east_north_up(site.landmark);
     // The way down leads from beyond the landing spot towards the landmark.
     let back = site.landing - site.landmark;
     let along = DVec2::new(back.dot(east), back.dot(north)).normalize_or(DVec2::NEG_Y);
-    let paint = |size: u32, layers: u32, view: wgpu::TextureViewDimension| {
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("weather"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: Format::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let make = |dimension| {
-            texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() })
-        };
-        let settings = uniform(gpu, "weather", 64);
+    let settings = [0.0f32, 1.0].map(|fine| {
+        let buffer = uniform(gpu, "weather", 64);
         let values = [
             up.as_vec3().extend(0.0),
             east.as_vec3().extend((back.length() * PLANET_RADIUS / 1000.0) as f32),
             north.as_vec3().extend(SITE_REACH as f32),
-            Vec4::new((layers == 1) as u32 as f32, PLANET_RADIUS as f32, along.x as f32, along.y as f32),
+            Vec4::new(fine, PLANET_RADIUS as f32, along.x as f32, along.y as f32),
         ];
-        gpu.queue.write_buffer(&settings, 0, bytemuck::cast_slice(&values));
-        let bind = group(gpu, &layout, &[settings.as_entire_binding(), TextureView(&make(array))]);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = begin(&mut encoder, "weather");
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), layers);
-        }
-        gpu.queue.submit([encoder.finish()]);
-        make(view)
+        gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&values));
+        buffer
+    });
+    let make = |size: u32, layers: u32, mips: u32, format| {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("weather"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
     };
-    (paint(GLOBE, 6, wgpu::TextureViewDimension::Cube), paint(SITE_MAP, 1, wgpu::TextureViewDimension::D2))
+    let level = |texture: &wgpu::Texture, i: u32| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(D2Array),
+            base_mip_level: i,
+            mip_level_count: Some(1),
+            ..Default::default()
+        })
+    };
+    let whole = |texture: &wgpu::Texture, dimension| {
+        texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() })
+    };
+    let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("weather flow"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let flow = make(FLOW, 6, 1, Format::Rgba16Float);
+    {
+        let mut pass = begin(&mut encoder, "weather flow");
+        pass.set_pipeline(&flow_pipeline);
+        let group =
+            bind(&flow_layout, &[(0, settings[0].as_entire_binding()), (2, TextureView(&level(&flow, 0)))]);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(FLOW.div_ceil(8), FLOW.div_ceil(8), 6);
+    }
+    let maps = [(GLOBE, 6), (SITE_MAP, 1)].map(|(size, layers)| {
+        let mips = size.ilog2() + 1;
+        let texture = make(size, layers, mips, Format::Rgba8Unorm);
+        let mut pass = begin(&mut encoder, "weather");
+        pass.set_pipeline(&paint_pipeline);
+        let group = bind(
+            &paint_layout,
+            &[
+                (0, settings[(layers == 1) as usize].as_entire_binding()),
+                (1, TextureView(&level(&texture, 0))),
+                (3, TextureView(&whole(&flow, Cube))),
+                (4, Sampler(&sampler)),
+            ],
+        );
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), layers);
+        pass.set_pipeline(&shrink_pipeline);
+        for i in 1..mips {
+            let group = bind(
+                &shrink_layout,
+                &[(1, TextureView(&level(&texture, i))), (5, TextureView(&level(&texture, i - 1)))],
+            );
+            pass.set_bind_group(0, &group, &[]);
+            let n = (size >> i).max(1).div_ceil(8);
+            pass.dispatch_workgroups(n, n, layers);
+        }
+        drop(pass);
+        texture
+    });
+    gpu.queue.submit([encoder.finish()]);
+    (whole(&maps[0], Cube), whole(&maps[1], D2))
 }
 
 /// Void and cluster: hand out ranks so that each new point lands in the emptiest spot.

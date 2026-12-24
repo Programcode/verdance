@@ -7,30 +7,6 @@
 // Metres to the middle of the cloud
 @group(2) @binding(3) var distance_out: texture_storage_2d<r32float, write>;
 
-const SHADED_SIDES: f32 = 1.2;
-
-fn cloud_lobe(mu: f32, g: f32) -> f32 {
-    let k = 1.0 + g * g - 2.0 * g * mu;
-    return (1.0 - g * g) / (12.566 * k * sqrt(k));
-}
-
-// Sunlight scattered towards the eye after crossing `depth` of cloud. Each round
-// stands for light bounced more often: dimmer, deeper-reaching, less directional.
-fn scattered(depth: f32, mu: f32) -> f32 {
-    var sum = 0.0;
-    var gain = 1.0;
-    var reach = 1.0;
-    var g = 1.0;
-    for (var i = 0; i < 4; i++) {
-        let phase = mix(cloud_lobe(mu, -0.18 * g), cloud_lobe(mu, 0.8 * g), 0.62);
-        sum += gain * phase * exp(-depth * reach);
-        gain *= 0.8;
-        reach *= 0.32;
-        g *= 0.45;
-    }
-    return sum;
-}
-
 fn depth_to_sun(p: vec3f, h: f32, w: vec4f, d: f32, blur: f32, jitter: f32) -> f32 {
     var sum = 0.0;
     var start = 0.0;
@@ -47,7 +23,7 @@ fn depth_to_sun(p: vec3f, h: f32, w: vec4f, d: f32, blur: f32, jitter: f32) -> f
         let hq = height_at(q);
         if hq > CLOUD_TOP { break; }
         var wq = w;
-        if at > 400.0 { wq = weather_at(q); }
+        if at > 400.0 { wq = weather_at(q, blur); }
         let cover = envelope(wq, hq);
         if cover > 0.0 {
             let l = layer_of(wq);
@@ -69,7 +45,7 @@ fn high_cloud(ray: vec3f, limit: f32) -> vec2f {
     let t = select(c.y, c.x, c.x > 0.0);
     if t <= 0.0 || t > limit { return vec2f(0.0); }
     let p = ray * t;
-    let w = weather_at(p);
+    let w = weather_at(p, t * field.pick.w);
     if w.b < 0.03 { return vec2f(0.0); }
     // Squeezing the noise's coordinates along the wind draws it out into streaks.
     let along = field.wind.xyz;
@@ -145,7 +121,8 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
             i += 1.0;
             let p = ray * t;
             let h = height_at(p);
-            let w = weather_at(p);
+            let blur = max(t * field.pick.w, 0.2);
+            let w = weather_at(p, blur);
             let cover = envelope(w, h);
             if cover <= 0.0 {
                 skipping = t >= hit;
@@ -161,7 +138,6 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
                 t -= dt * (1.6 - jitter);
                 continue;
             }
-            let blur = max(t * field.pick.w, 0.2);
             steepness = clamp(abs(dot(ray, up_at(p))), 0.1, 1.0);
             let l = layer_of(w);
             let y = (h - l.base) / (l.top - l.base);
