@@ -565,6 +565,20 @@ mod tests {
         assert!((60.0..62.5).contains(&furthest));
     }
 
+    /// Down beside the ship and on and on: there is nothing there to stand on until the ship is far behind.
+    #[test]
+    fn nobody_lands_on_nothing() {
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        let berth = &bodies.ship.berth;
+        let mut p = Player::flying(bodies, berth.outside(dvec3(900.0, 200.0, 300.0)), berth.rotation * DVec3::X);
+        for _ in 0..3_600 {
+            p.step(&world, &Controls { climb: -1.0, fast: true, ..Default::default() }, DT);
+            assert!(!p.parked(), "stands on nothing at {:.0}", berth.inside(p.eye().position));
+        }
+        assert!(p.body() != SHIP);
+    }
+
     /// Straight at the ship from every side with the stick held down: slowed, stopped and never inside.
     #[test]
     fn nobody_flies_through_the_hull() {

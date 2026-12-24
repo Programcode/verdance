@@ -11,8 +11,8 @@ use crate::planet::{PLANET_RADIUS, Surface};
 
 /// Within this distance the ship is what counts as near, metres.
 const REACH: f64 = 15_000.0;
-/// Height of a missing deck. Far down, but not so far that sums lose the millimetres.
-const NOTHING: f64 = -5_000.0;
+/// Height of a missing deck. So far down that the ship no longer counts there, or the lander would set down on it.
+const NOTHING: f64 = -50_000.0;
 /// A floor this much above the feet is still a step up and not a wall.
 const STEP: f64 = 0.5;
 
