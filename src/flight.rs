@@ -814,7 +814,8 @@ impl Player {
                 (f.left, f.stuck) = (left, 0.0);
             }
             self.blocked = Some(f.why);
-            self.ferry = if f.stuck > 2.5 { self.find_ferry(ground, up, f.why, f.alone, f.tried + 1) } else { Some(f) };
+            // Right above the spot it should only be a moment.
+            self.ferry = if f.stuck > if left < 1.0 { 1.2 } else { 2.5 } { self.find_ferry(ground, up, f.why, f.alone, f.tried + 1) } else { Some(f) };
             // Low over the ground, and down at the end.
             let height = if left > 5.0 { 2.0 + left * 0.01 } else { 0.0 };
             wanted = tangent(f.to, up) * (left * 0.35).clamp(1.2, 35.0 + left * 0.015) + up * ((height - above) * 1.5).clamp(-40.0, 6.0);
@@ -963,8 +964,12 @@ impl Player {
         let (a, b) = (up.any_orthonormal_vector(), up.cross(up.any_orthonormal_vector()));
         let good = |dir: &DVec3| {
             let level = |reach| ground_normal(ground, *dir, reach).dot(*dir) > 0.93;
-            let stands = *dir * (ground.radius() + ground.height(*dir));
-            ground.depth(*dir) < 0.3 && level(SKIDS) && level(4.0) && !beside_wall(ground, *dir) && ground.keep_off(stands).distance(stands) < 0.01
+            // Room to come down a step beside it, too.
+            let free = |dir: DVec3| {
+                let stands = dir * (ground.radius() + ground.height(dir));
+                ground.keep_off(stands).distance(stands) < 0.01
+            };
+            ground.depth(*dir) < 0.3 && level(SKIDS) && level(4.0) && !beside_wall(ground, *dir) && free(*dir) && [a, -a, b, -b].iter().all(|way| free(ground.over(*dir, *way, 0.8)))
         };
         let spots = (0..312).map(|i| {
             let turn = i as f64 * 2.399_963;
