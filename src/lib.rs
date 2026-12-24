@@ -1,6 +1,7 @@
 //! Verdance: one continuous planet, from orbit to the forest floor.
 //! See docs/architecture.md for how the pieces fit.
 
+pub mod anywhere;
 pub mod app;
 pub mod away_trip;
 pub mod bench;
