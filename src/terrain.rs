@@ -20,7 +20,7 @@ use glam::{DVec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use rayon::prelude::*;
 
 use crate::body::Ground;
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both};
 use crate::planet::Planet;
 use crate::renderer::Globals;
 use crate::shadow::{self, Cascade, Shadow};
@@ -216,7 +216,6 @@ impl Terrain {
         let relief = atlas("tile slopes", RELIEF, wgpu::TextureFormat::Rg16Float);
         let cover = atlas("tile cover", COVER, wgpu::TextureFormat::Rgba8Unorm);
         let extra = atlas("tile extra", COVER, wgpu::TextureFormat::Rgba8Unorm);
-        let textures = ground::create(gpu);
         let clamp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("tile"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -262,6 +261,29 @@ impl Terrain {
                 sampler(6),
             ],
         });
+        let greater = wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        };
+        let groups = [Some(&globals.layout), Some(&shadow.layout), Some(&ground_layout)];
+        let caster_groups = [Some(&globals.layout), Some(&shadow.caster_layout)];
+        let lit = |label, own: &[&str]| {
+            let module = gpu.shader_parts(label, &[&[shadow::WGSL, TILE_SHADER, include_str!("shaders/ground.wgsl")], own].concat());
+            pipeline(gpu, label, &module, &groups, Some("fs"), greater.clone())
+        };
+        let casting = || {
+            let module = gpu.shader_parts("terrain shadow", &[shadow::CASTER_WGSL, TILE_SHADER, include_str!("shaders/terrain_shadow.wgsl")]);
+            pipeline(gpu, "terrain shadow", &module, &caster_groups, None, shadow::caster_depth())
+        };
+        let earth = || lit("terrain", &[include_str!("shaders/terrain.wgsl")]);
+        let dust = || lit("moon ground", &[include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
+        let ((pipeline, dust_pipeline), ((shadow_pipeline, rocks), textures)) = both(
+            || both(earth, dust),
+            || both(|| both(casting, || rocks::Rocks::new(gpu, &groups, &caster_groups)), || ground::create(gpu)),
+        );
         let views = [&relief, &cover, &extra].map(|t| t.create_view(&Default::default()));
         let ground = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ground"),
@@ -276,28 +298,6 @@ impl Terrain {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&repeat) },
             ],
         });
-        let common = include_str!("shaders/ground.wgsl");
-        let module = gpu.shader_parts("terrain", &[shadow::WGSL, TILE_SHADER, common, include_str!("shaders/terrain.wgsl")]);
-        let dust = gpu.shader_parts("moon ground", &[shadow::WGSL, TILE_SHADER, common, include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
-        let greater = wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        };
-        let groups = [Some(&globals.layout), Some(&shadow.layout), Some(&ground_layout)];
-        let dust_pipeline = pipeline(gpu, "moon ground", &dust, &groups, Some("fs"), greater.clone());
-        let pipeline = pipeline(gpu, "terrain", &module, &groups, Some("fs"), greater);
-        let casting = gpu.shader_parts(
-            "terrain shadow",
-            &[shadow::CASTER_WGSL, TILE_SHADER, include_str!("shaders/terrain_shadow.wgsl")],
-        );
-        let caster_groups = [Some(&globals.layout), Some(&shadow.caster_layout)];
-        let rocks = rocks::Rocks::new(gpu, &groups, &caster_groups);
-        let shadow_pipeline =
-            self::pipeline(gpu, "terrain shadow", &casting, &caster_groups, None, shadow::caster_depth());
-
         let buffer = |label, size: usize, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),

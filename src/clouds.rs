@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, DVec4, Vec4};
 use wgpu::TextureFormat as Format;
 
-use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
+use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, both, texture_entry};
 use crate::planet::{PLANET_RADIUS, Site, east_north_up};
 use crate::renderer::{Globals, Targets, color_pass};
 
@@ -188,11 +188,11 @@ pub struct Clouds {
 impl Clouds {
     pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shade: CloudShade, site: &Site) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
-        let both = compute | wgpu::ShaderStages::FRAGMENT;
-        let (globe, near) = paint_weather(gpu, site);
-        let big = fill_noise(gpu, BIG_NOISE, 0);
-        let fine = fill_noise(gpu, FINE_NOISE, 1);
-        let blue = blue_noise(gpu);
+        let drawing = compute | wgpu::ShaderStages::FRAGMENT;
+        let (((globe, near), big), (fine, blue)) = both(
+            || both(|| paint_weather(gpu, site), || fill_noise(gpu, BIG_NOISE, 0)),
+            || both(|| fill_noise(gpu, FINE_NOISE, 1), || blue_noise(gpu)),
+        );
 
         let sampler = |address, label| {
             gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -211,7 +211,7 @@ impl Clouds {
 
         let field = uniform(gpu, "cloud field", size_of::<Field>());
         let field_entries = [
-            entry(0, both, uniform_type()),
+            entry(0, drawing, uniform_type()),
             entry(1, compute, texture_type(wgpu::TextureViewDimension::Cube)),
             entry(2, compute, texture_type(wgpu::TextureViewDimension::D2)),
             entry(3, compute, texture_type(wgpu::TextureViewDimension::D3)),
@@ -287,21 +287,19 @@ impl Clouds {
             compute_pipeline(gpu, label, &module, entry, &[&globals.layout, field, last])
         };
         let shade_source = include_str!("shaders/clouds_shade.wgsl");
-        let shade_steps = [
-            (pipeline("cloud shade", shade_source, "draw_shade", &field_layout, &shade_layout), shade_group),
-            (pipeline("cloud shade soften", shade_source, "soften_shade", &field_layout, &soften_layout), soften_group),
-        ];
-        let trace_pipeline = pipeline("cloud trace", include_str!("shaders/clouds_trace.wgsl"), "trace", &seen_layout, &trace_layout);
-        let blend_pipeline =
-            pipeline("cloud blend", include_str!("shaders/clouds_blend.wgsl"), "blend_frames", &seen_layout, &blend_layout);
-        let over = gpu.shader_parts("cloud over", &[FIELD, include_str!("shaders/clouds_over.wgsl")]);
-        let over_pipeline = gpu.fullscreen_pipeline(
-            "cloud over",
-            &over,
-            &[&globals.layout, &seen_layout, &over_layout],
-            HDR_FORMAT,
-            Some(OVER_BACKGROUND),
+        let shading = |entry, last| pipeline("cloud shade", shade_source, entry, &field_layout, last);
+        let trace = || pipeline("cloud trace", include_str!("shaders/clouds_trace.wgsl"), "trace", &seen_layout, &trace_layout);
+        let blend = || pipeline("cloud blend", include_str!("shaders/clouds_blend.wgsl"), "blend_frames", &seen_layout, &blend_layout);
+        let over = || {
+            let module = gpu.shader_parts("cloud over", &[FIELD, include_str!("shaders/clouds_over.wgsl")]);
+            let groups = [&globals.layout, &seen_layout, &over_layout];
+            gpu.fullscreen_pipeline("cloud over", &module, &groups, HDR_FORMAT, Some(OVER_BACKGROUND))
+        };
+        let ((shade_pipeline, soften_pipeline), (trace_pipeline, (blend_pipeline, over_pipeline))) = both(
+            || both(|| shading("draw_shade", &shade_layout), || shading("soften_shade", &soften_layout)),
+            || both(trace, || both(blend, over)),
         );
+        let shade_steps = [(shade_pipeline, shade_group), (soften_pipeline, soften_group)];
 
         let quality = Quality::Medium;
         let sized = Sized::new(gpu, targets, &quality.budget(), &trace_layout, &blend_layout, &over_layout, &blue);

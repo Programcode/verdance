@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
@@ -220,10 +220,15 @@ impl App {
                 time: self.time,
             }
         };
-        if !self.settled {
-            // Nobody is waiting at the controls of a tour, so it starts complete.
-            let patience = if self.tour.is_some() { 90.0 } else { SETTLE_SECONDS };
+        // Nobody is waiting at the controls of a tour, so it starts complete.
+        let patience = if self.tour.is_some() { 90.0 } else { SETTLE_SECONDS };
+        // Behind the opening there is nothing to draw yet, so load as much as fits in a frame.
+        let start = Instant::now();
+        while !self.settled && start.elapsed() < Duration::from_millis(12) {
             self.settled = world.renderer.stream(&s.gpu, &view) || self.waited > patience;
+            if !self.settled {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         let hints = self.tour.is_none() && self.time > FADE_SECONDS;
         if hints {
@@ -232,9 +237,11 @@ impl App {
             s.hud.note(&s.gpu, None, size, dt);
         }
         let cover = 1.0 - (self.time / FADE_SECONDS).min(1.0);
-        let (hud, opening, renderer) = (&s.hud, &s.opening, &mut world.renderer);
+        let (hud, opening, renderer, ready) = (&s.hud, &s.opening, &mut world.renderer, self.settled);
         present(&s.surface, &s.gpu, &s.config, |output| {
-            renderer.render(&s.gpu, &view, output);
+            if ready {
+                renderer.render(&s.gpu, &view, output);
+            }
             if cover > 0.0 {
                 opening.draw(&s.gpu, output, size, 60.0, cover);
             }

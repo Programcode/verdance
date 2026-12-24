@@ -3,7 +3,7 @@
 //! `Tables` lives in the shared bind group so every pass can ask how the sun
 //! and sky light a point. `Sky` fills the tables and draws air, sun and stars.
 
-use crate::gpu::{ATMOSPHERE, GLOBALS, Gpu, HDR_FORMAT, OVER_BACKGROUND, texture_entry};
+use crate::gpu::{ATMOSPHERE, GLOBALS, Gpu, HDR_FORMAT, OVER_BACKGROUND, both, texture_entry};
 use crate::planet::Planet;
 use crate::renderer::{Globals, Targets, color_pass};
 use crate::shadow::{self, Shadow};
@@ -178,15 +178,19 @@ impl Sky {
             let groups = [group(0, &shared), group(1, &own)];
             Fill { pipeline, groups, dispatch: (size[0].div_ceil(8), size[1].div_ceil(8)) }
         };
-        let fixed = [
-            fill("transmittance", &[], false, (1, &t.transmittance), TRANSMITTANCE),
-            fill("bounce", &[1, 2], false, (1, &bounce), BOUNCE),
-            fill("irradiance", &[1, 2], true, (2, &t.irradiance), IRRADIANCE),
-        ];
-        let moving = [
-            fill("sky", &[1, 2], true, (2, &t.sky), SKY),
-            fill("air", &[1, 2], true, (3, &t.air), AIR),
-        ];
+        let fixed = || {
+            let (first, bounce) = both(
+                || fill("transmittance", &[], false, (1, &t.transmittance), TRANSMITTANCE),
+                || fill("bounce", &[1, 2], false, (1, &bounce), BOUNCE),
+            );
+            [first, bounce, fill("irradiance", &[1, 2], true, (2, &t.irradiance), IRRADIANCE)]
+        };
+        let moving = || {
+            both(
+                || fill("sky", &[1, 2], true, (2, &t.sky), SKY),
+                || fill("air", &[1, 2], true, (3, &t.air), AIR),
+            )
+        };
 
         let layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky"),
@@ -209,7 +213,9 @@ impl Sky {
         // The image's alpha belongs to ambient occlusion.
         blend.alpha.src_factor = wgpu::BlendFactor::Zero;
         blend.alpha.dst_factor = wgpu::BlendFactor::One;
-        let pipeline = gpu.fullscreen_pipeline("sky", &module, &[&globals.layout, &shadow.layout, &layout], HDR_FORMAT, Some(blend));
+        let draw = || gpu.fullscreen_pipeline("sky", &module, &[&globals.layout, &shadow.layout, &layout], HDR_FORMAT, Some(blend));
+        let ((fixed, (sky, air)), pipeline) = both(|| both(fixed, moving), draw);
+        let moving = [sky, air];
         let bind_group = Self::bind(gpu, &layout, targets);
         Self { fixed, moving, filled_for: None, #[cfg(test)] bounce, pipeline, layout, bind_group }
     }

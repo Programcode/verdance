@@ -15,6 +15,15 @@ pub fn instance() -> wgpu::Instance {
     wgpu::Instance::new(about)
 }
 
+/// Do two things at once. For whatever waits on the graphics driver, which takes a while over each shader.
+pub fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|threads| {
+        let a = threads.spawn(a);
+        let b = b();
+        (a.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), b)
+    })
+}
+
 pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,

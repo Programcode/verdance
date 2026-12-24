@@ -1,7 +1,7 @@
 //! Rivers, ponds and the sea. Surfaces come with the terrain tiles, so they share their levels and
 //! blending. Drawn over a copy of the scene, which supplies the bed below and nearby reflections.
 
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, texture_entry};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both, texture_entry};
 use crate::renderer::{Globals, Targets};
 use crate::shadow::{self, Shadow};
 use crate::terrain::{TILE_ATTRIBUTES, TILE_SHADER, TILE_STRIDE, Terrain, WATER_STRIDE};
@@ -23,7 +23,8 @@ struct Scene {
 }
 
 impl Water {
-    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shadow: &Shadow, terrain: &Terrain) -> Self {
+    /// What takes a while and needs no ground yet.
+    pub fn begin(gpu: &Gpu, globals: &Globals, shadow: &Shadow) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline, wgpu::TextureView) {
         let filtered = wgpu::TextureSampleType::Float { filterable: true };
         let sampler = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -51,50 +52,57 @@ impl Water {
                 },
             ],
         });
-        let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, include_str!("shaders/water.wgsl")]);
-        let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("water"),
-            bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
-            ..Default::default()
-        });
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("water"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: WATER_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Uint16x2],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: TILE_STRIDE,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &TILE_ATTRIBUTES,
-                    }),
-                ],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(HDR_FORMAT.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = || {
+            let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, include_str!("shaders/water.wgsl")]);
+            let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("water"),
+                bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],
+                ..Default::default()
+            });
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("water"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: WATER_STRIDE,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x3, 2 => Uint16x2],
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: TILE_STRIDE,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &TILE_ATTRIBUTES,
+                        }),
+                    ],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(HDR_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (ripples, pipeline) = both(|| ripples(gpu), make);
+        (layout, pipeline, ripples)
+    }
+
+    pub fn new(gpu: &Gpu, targets: &Targets, terrain: &Terrain, (layout, pipeline, ripples): (wgpu::BindGroupLayout, wgpu::RenderPipeline, wgpu::TextureView)) -> Self {
         let repeat = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("ripples"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -111,7 +119,6 @@ impl Water {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let ripples = ripples(gpu);
         let materials = terrain.materials.clone();
         let scene = Scene::new(gpu, &layout, &ripples, &materials, &repeat, &clamp, targets);
         Self { pipeline, layout, ripples, materials, repeat, clamp, scene }

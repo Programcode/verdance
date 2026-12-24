@@ -8,7 +8,7 @@ use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
 
 use crate::clouds::{CloudShade, Clouds};
 use crate::forest::Forest;
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both};
 use crate::lander::Lander;
 use crate::life::Life;
 use crate::light::Light;
@@ -147,9 +147,9 @@ impl Renderer {
         let (clouds, terrain, lander, props, forest, sky, life, light, post) = std::thread::scope(|threads| {
             let clouds = threads.spawn(|| timed("clouds", || Clouds::new(gpu, g, t, shade, planet.site())));
             let terrain = threads.spawn(|| timed("terrain", || {
-                let mut terrain = Terrain::new(gpu, g, s, planet.clone());
+                let (mut terrain, water) = both(|| Terrain::new(gpu, g, s, planet.clone()), || Water::begin(gpu, g, s));
                 terrain.add(gpu, crate::trip::Sun::bodies(planet.clone()).moon);
-                let water = Water::new(gpu, g, t, s, &terrain);
+                let water = Water::new(gpu, t, &terrain, water);
                 (terrain, water)
             }));
             let lander = threads.spawn(|| timed("lander", || Lander::new(gpu, g, s)));
@@ -214,7 +214,7 @@ impl Renderer {
         self.previous = None;
         self.post.cut = true;
         self.clouds.start_over();
-        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        // No wait: the graphics card gets on with it while the first view loads.
     }
 
     pub fn resize(&mut self, gpu: &Gpu, size: (u32, u32)) {
