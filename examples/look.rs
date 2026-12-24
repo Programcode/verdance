@@ -3,7 +3,7 @@
 //!
 //! Metres ahead (towards the summit) and right of the landing, and above the ground there. Degrees
 //! right of the summit, and up. BARE=1 leaves the plants out, which is much quicker. MOON=1 stands on the
-//! moon instead, where ahead is towards the planet. ROCK=1 then walks up to the nearest large boulder.
+//! moon instead, where ahead is towards the planet, and EMBER=1 by the lake of fire. ROCK=1 then walks up to the nearest large boulder.
 
 use std::sync::Arc;
 
@@ -29,9 +29,9 @@ fn main() {
     let time = trip::shot_time("landing").unwrap();
     let sun_dir = Trip::new(&planet).view(time).sun_dir;
     let bodies = Sun::bodies(planet.clone());
-    let on_moon = std::env::var_os("MOON").is_some();
-    let body: &dyn Ground = if on_moon { &*bodies.moon } else { &*bodies.planet };
-    let toward = if on_moon { body.up(bodies.planet.center()) } else { body.landmark() };
+    let on = |name| std::env::var_os(name).is_some();
+    let body: &dyn Ground = if on("MOON") { &*bodies.moon } else if on("EMBER") { &*bodies.ember } else { &*bodies.planet };
+    let toward = body.facing().normalize();
     for spot in spots {
         let (name, numbers) = spot.split_once('=').expect("NAME=AHEAD,RIGHT,HEIGHT,YAW,PITCH");
         let n: Vec<f64> = numbers.split(',').map(|v| v.parse().expect("a number")).collect();

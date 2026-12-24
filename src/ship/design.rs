@@ -1367,6 +1367,12 @@ fn solids(b: &mut Build) {
     }
 }
 
+/// What keeps people in the bay, however high they jump.
+pub fn rail() -> Solid {
+    let (low, high) = (vec3(SIDE - 1.6, -1.0, -MOUTH - 1.0), vec3(SIDE + 20.0, LINTEL, MOUTH + 1.0));
+    Solid { low: low.as_dvec3(), high: high.as_dvec3() }
+}
+
 /// Glass, which light passes and people do not.
 pub fn glass() -> Solid {
     let (low, high) = (vec3(GALLERY_HIGH.x - 0.65, 0.0, WINDOW[0]), vec3(SIDE, WINDOW[3], WINDOW[2]));

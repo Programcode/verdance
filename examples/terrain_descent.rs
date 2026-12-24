@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use verdance::gpu::Gpu;
-use verdance::moon_trip::MoonTrip;
+use verdance::away_trip::AwayTrip;
 use verdance::planet::Planet;
 use verdance::renderer::Renderer;
 use verdance::trip::{Script, Sun, Trip};
@@ -31,7 +31,7 @@ fn main() {
     let bodies = Sun::bodies(planet.clone());
     let on_moon = std::env::var_os("MOON").is_some();
     let trip: Box<dyn Script> =
-        if on_moon { Box::new(MoonTrip::new(bodies.clone())) } else { Box::new(Trip::through(&planet, &scene.forest.placement)) };
+        if on_moon { Box::new(AwayTrip::new(bodies.clone(), verdance::flight::MOON)) } else { Box::new(Trip::through(&planet, &scene.forest.placement)) };
     // The same flight, carried over to the other place to land.
     let range = std::env::var_os("RANGE").is_some().then(|| {
         let (home, pass) = (planet.site().landing, planet.pass().0);
@@ -111,8 +111,9 @@ fn main() {
     println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once, worst share of ground drawn too coarse: {coarse:.2}", seconds * 30.0 - RUN_UP as f64);
     let terrain = &scene.terrain;
     let body = &bodies.list()[on_moon as usize];
-    if let Some(drawn) = terrain.drawn_height_on(on_moon as usize, body.landing()) {
-        println!("drawn ground is {:+.3} m from the real one at the landing spot", drawn - body.height(body.landing(), 0.0));
+    let spot = if range.is_some() { planet.pass().0 } else { body.landing() };
+    if let Some(drawn) = terrain.drawn_height_on(on_moon as usize, spot) {
+        println!("drawn ground is {:+.3} m from the real one at the landing spot", drawn - body.height(spot, 0.0));
     }
     println!("{}", serde_json::to_string_pretty(&terrain.stats).unwrap());
 }

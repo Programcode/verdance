@@ -1,4 +1,4 @@
-//! The scripted moon trip: up from the jungle, across, a walk in grey dust, and home.
+//! The scripted trips to other bodies: up from the jungle, across, a walk on strange ground, and home.
 //!
 //! A stand-in player flies it once through the real controls and the result is
 //! kept, so what the pictures show is what a player gets. The same planet always
@@ -7,12 +7,33 @@
 use glam::{DQuat, DVec3};
 
 use crate::body::Bodies;
-use crate::flight::{MOON, PLANET, Player, World};
-use crate::pilot::{MoonPilot, MoonStage};
+use crate::flight::{EMBER, MOON, PLANET, Player, SHIP, World};
+use crate::pilot::{AwayPilot, AwayStage};
+use crate::ship_trip::{self, ShipTrip};
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
-pub const SHOTS: [&str; 5] = ["moonrise", "crossing", "moonfall", "moonland", "lookback"];
+/// On the way to the moon, then to the burning world.
+pub const MOON_SHOTS: [&str; 5] = ["moonrise", "crossing", "moonfall", "moonland", "lookback"];
+pub const EMBER_SHOTS: [&str; 4] = ["emberfar", "emberfall", "emberland", "emberback"];
+
+/// Where a named shot belongs, by place in `Bodies::list`. None for shots of the planet trip.
+pub fn body_of(shot: &str) -> Option<usize> {
+    [MOON, EMBER, SHIP].into_iter().find(|body| shots(*body).contains(&shot))
+}
+
+pub fn shots(body: usize) -> &'static [&'static str] {
+    match body {
+        EMBER => &EMBER_SHOTS,
+        SHIP => &ship_trip::SHOTS,
+        _ => &MOON_SHOTS,
+    }
+}
+
+/// The trip to the body with this place in `Bodies::list`.
+pub fn script(bodies: Bodies, to: usize) -> Box<dyn Script> {
+    if to == SHIP { Box::new(ShipTrip::new(bodies)) } else { Box::new(AwayTrip::new(bodies, to)) }
+}
 
 const TICK: f64 = 1.0 / 60.0;
 
@@ -21,24 +42,25 @@ struct Moment {
     rotation: DQuat,
     fov_y: f64,
     lander: (DVec3, DQuat),
-    stage: MoonStage,
+    stage: AwayStage,
     body: usize,
     on_foot: bool,
 }
 
-pub struct MoonTrip {
+pub struct AwayTrip {
     bodies: Bodies,
     sun: Sun,
     moments: Vec<Moment>,
 }
 
-impl MoonTrip {
-    pub fn new(bodies: Bodies) -> Self {
+impl AwayTrip {
+    /// To the body with this place in `Bodies::list`.
+    pub fn new(bodies: Bodies, to: usize) -> Self {
         let world = World::of(&bodies);
         let mut player = Player::at_rest(&bodies.planet);
-        let mut pilot = MoonPilot::default();
+        let mut pilot = AwayPilot::bound_for(to);
         let mut moments = Vec::new();
-        while pilot.stage != MoonStage::Done && moments.len() < 60 * 900 {
+        while pilot.stage != AwayStage::Done && moments.len() < 60 * 900 {
             let controls = pilot.controls(&player, &bodies, TICK);
             player.step(&world, &controls, TICK);
             let eye = player.eye();
@@ -61,14 +83,14 @@ impl MoonTrip {
     }
 }
 
-impl Script for MoonTrip {
+impl Script for AwayTrip {
     fn duration(&self) -> f64 {
         (self.moments.len() - 1) as f64 * TICK
     }
 
     /// When each shot is best framed, in seconds.
     fn shot_time(&self, name: &str) -> Option<f64> {
-        use MoonStage::*;
+        use AwayStage::*;
         let list = self.bodies.list();
         let height = |m: &Moment| list[m.body].altitude(m.eye);
         let first = |test: &dyn Fn(&Moment) -> bool| self.moments.iter().position(test).map(|i| i as f64 * TICK);
@@ -77,7 +99,10 @@ impl Script for MoonTrip {
             "crossing" => first(&|m| m.stage == Cross && height(m) > 1.15e7),
             "moonfall" => first(&|m| m.stage == Cross && m.body == MOON && height(m) < 90_000.0),
             "moonland" => first(&|m| m.stage == Regard).map(|t| t + 5.5),
-            "lookback" => first(&|m| m.stage == LookBack).map(|t| t + 8.0),
+            "lookback" | "emberback" => first(&|m| m.stage == LookBack).map(|t| t + 8.0),
+            "emberfar" => first(&|m| m.stage == Cross && m.body == EMBER && height(m) < 6.6e5),
+            "emberfall" => first(&|m| m.stage == Cross && m.body == EMBER && height(m) < 42_000.0),
+            "emberland" => first(&|m| m.stage == Regard).map(|t| t + 5.5),
             _ => None,
         }
     }
@@ -100,12 +125,12 @@ impl Script for MoonTrip {
     }
 
     fn chapter(&self, time: f64) -> &'static str {
-        use MoonStage::*;
+        use AwayStage::*;
         match self.at(time).stage {
-            Wait | LiftOff | FindMoon => "leaving",
+            Wait | LiftOff | FindWorld => "leaving",
             Cross => "crossing",
-            LookAround | StepOut | GetIn | LeaveMoon | FindHome => "on the moon",
-            Stroll | Regard | Lope | LookBack | Return => "moon walk",
+            LookAround | StepOut | GetIn | Leave | FindHome => "there",
+            Stroll | Regard | Lope | LookBack | Return => "walk",
             ComeHome | Rest | Done => "home",
         }
     }
@@ -116,7 +141,7 @@ impl Script for MoonTrip {
 
     fn ground(&self, eye: DVec3) -> (usize, DVec3, f64) {
         let list = self.bodies.list();
-        let body = if list[MOON].altitude(eye) < list[PLANET].altitude(eye) { MOON } else { PLANET };
+        let body = (PLANET..list.len()).min_by(|a, b| list[*a].away(eye).total_cmp(&list[*b].away(eye))).unwrap_or(PLANET);
         let dir = list[body].up(eye);
         (body, dir, list[body].height(dir, 0.0))
     }

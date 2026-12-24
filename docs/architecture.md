@@ -29,6 +29,12 @@ Big shapes come from grids that rivers have cut: the globe at 10 km a cell, the 
 
 The snowy range is the second place made for landing (`src/planet/peaks.rs`). Its land is lifted while rivers cut it until the two keep pace, which is what makes ridges branch. Then ice widens the high valleys and leaves lakes behind dams of rock, and rubble gathers under the faces. Gullies too small for the grid are worked out per point and run straight down the slope they lie on. `Planet::pass` is a high saddle in the morning sun with room to land, chosen for its view, and `Planet::lakes` lists the lakes. `Planet::carved` says where mountains have ridges of their own. Everywhere else, and from space, `terrain.wgsl` paints them.
 
+## Other bodies
+
+`body::Bodies` lists everything there is to land on, and `Ground` is what each one can say about itself: height, surface, gravity, where to land and what to face there. Tiles, flight and collision go through that list. Its order is also the order of the ground pipelines in `src/terrain.rs`. The planet comes first, then the moon (`src/moon_ground.rs`), then a small burning world 75,000 km out (`src/ember.rs`).
+
+The moon is painted by the sky from far away and only becomes tiles from nine radii. The burning world is tiles from any distance: its six coarsest are always loaded and are drawn when they are in view, so the point of light in the jungle's sky is the world itself. It has no air. What hangs over it is smoke with a pass of its own (`src/smoke.rs`), which does not run anywhere else. Its light comes from the lake of fire (`ember_glow` in `atmosphere.wgsl`), and the sun is down where you land.
+
 ## Precision
 
 The GPU never sees world coordinates. Every object is uploaded as f32 relative to its own f64 origin, plus `(origin - camera) as f32` each frame. Shaders work in camera-relative space with world axes: the eye is at 0. Depth is reversed-Z with an infinite far plane (`Depth32Float`, clear 0, compare `Greater`).
@@ -43,7 +49,7 @@ The GPU never sees world coordinates. Every object is uploaded as f32 relative t
 4. `water`
 5. `sky`: atmosphere and haze over the opaque image, using depth
 6. `clouds`
-7. `light.draw`: mist near the ground, lit through the shadow maps
+7. `light.draw`: mist near the ground, lit through the shadow maps, and `smoke` near the burning world
 8. `post`: temporal antialiasing, bloom, exposure, tone map, to the surface or a capture texture
 
 Every pass is a plain struct with `new(&Gpu, &Globals, ...)`, an optional `update(...)`, and `draw(...)`. No render graph, no trait hierarchy.
@@ -58,7 +64,7 @@ All light uses one scale: linear HDR where the sun at the top of the atmosphere 
 
 ## Your own objects
 
-A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on both bodies. All instances of a mesh in view go in one draw call, and an empty list costs next to nothing. `examples/props.rs` is a complete program.
+A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on every body. All instances of a mesh in view go in one draw call, and an empty list costs next to nothing. `examples/props.rs` is a complete program.
 
 ## The ship
 
@@ -73,11 +79,10 @@ Lamps and the planet's light inside are worked out once, per corner of the shape
 ```
 cargo run --release                          fly it
 cargo run --release -- tour                  watch the trip in a window, then print real frame times
-cargo run --release -- tour --moon           the same for the trip to the moon and back
-cargo run --release -- tour --ship           the same for the trip to the ship
+cargo run --release -- tour --moon           the same for the trip to the moon and back, or --ember, or --ship
 cargo run --release -- capture --out DIR     fly the scripted trip without a window and write PNGs
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
-      --moon                                 the moon trip instead: planet to moon and back
+      --moon, --ember                        the trip to the moon, or to the burning world, and back
       --ship                                 the trip to the ship, flown by hand, in and up to its window
       --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake
       --at SECONDS, --from S --to S          one moment, or part of the trip
@@ -88,7 +93,7 @@ cargo run --release -- compare A B --out DIR what changed between two capture fo
 
 The scripted trip has a fixed clock, so the same frame number is always the same camera, sun and wind. Named shots: `orbit`, `break` (the ridge through the clouds), `descent`, `approach`, `landing`, `canopy` (looking up beside the ridge), `walk`, `takeoff`. The camera is placed from the landing and the landmark, so it follows the site when the planet changes.
 
-The moon trip (`src/moon_trip.rs`) is recorded once at start from a stand-in player pressing the real controls, so it shows what a player gets. Named shots: `moonrise`, `crossing`, `moonfall`, `moonland`, `lookback`.
+The trips to other bodies (`src/away_trip.rs`) are recorded once at start from a stand-in player pressing the real controls, so they show what a player gets. Named shots: `moonrise`, `crossing`, `moonfall`, `moonland`, `lookback`, and `emberfar`, `emberfall`, `emberland`, `emberback`.
 
 A capture waits for terrain and plants to finish loading unless `--live-streaming` is given, which keeps loading on the clock to expose stalls and popping. It writes `metrics.json` beside the frames, including any camera jump, and `sheet.png` with frames from the whole run.
 
@@ -130,6 +135,7 @@ Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walkin
 | `src/forest.rs`, `shaders/forest*.wgsl` | forest: placing and drawing plants |
 | `src/life.rs`, `shaders/life.wgsl` | life: flocks, and motes, leaves and fireflies near the eye |
 | `src/shadow.rs`, `src/light.rs`, `src/post.rs` and their shaders, `shaders/solid.wgsl` | light |
-| `src/flight.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/moon_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
+| `src/flight.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/away_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
+| `src/ember.rs`, `src/smoke.rs`, `shaders/ember*.wgsl`, `shaders/smoke.wgsl` | the burning world |
 | `src/ship/`, `src/ship_trip.rs`, `shaders/ship*.wgsl` | ship |
 | `src/gpu.rs`, `src/renderer.rs`, `src/props.rs`, `shaders/props*.wgsl`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |

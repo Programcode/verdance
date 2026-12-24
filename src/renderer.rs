@@ -6,7 +6,9 @@ use std::time::Instant;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
 
+use crate::body::Ground;
 use crate::clouds::{CloudShade, Clouds};
+use crate::flight::SHIP;
 use crate::forest::Forest;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both};
 use crate::lander::Lander;
@@ -20,6 +22,7 @@ use crate::quality::Quality;
 use crate::shadow::Shadow;
 use crate::ship::{Berth, Ship};
 use crate::sky::{Haze, Sky, Tables};
+use crate::smoke::Smoke;
 use crate::terrain::Terrain;
 use crate::trip::Sun;
 use crate::view::View;
@@ -49,6 +52,8 @@ pub struct Frame {
     pub jitter: [f32; 2],
     pub haze: [f32; 4],
     pub moon: [f32; 4],
+    pub ember: [f32; 4],
+    pub fire: [f32; 4],
 }
 
 /// The frame uniform and air tables, bound as group 0 by every pipeline.
@@ -58,6 +63,8 @@ pub struct Globals {
     pub view: View,
     pub haze: Haze,
     pub moon: Moon,
+    /// The burning world and its lake: planet space, and radius.
+    pub ember: [(DVec3, f64); 2],
     pub air: Tables,
     pub buffer: wgpu::Buffer,
     pub layout: wgpu::BindGroupLayout,
@@ -94,6 +101,7 @@ pub struct Renderer {
     pub clouds: Clouds,
     pub life: Life,
     pub light: Light,
+    pub smoke: Smoke,
     pub post: Post,
     /// One pixel, for `keep_at_hand`.
     corner: Targets,
@@ -146,11 +154,13 @@ impl Renderer {
         let shadow = Shadow::new(gpu, &quality, &shade);
         let (g, t, s) = (&globals, &targets, &shadow);
         // Most of the wait is for the graphics driver to translate shaders, one thread each.
-        let (clouds, terrain, lander, ship, props, forest, sky, life, light, post) = std::thread::scope(|threads| {
+        let (clouds, terrain, lander, ship, props, forest, sky, life, light, smoke, post) = std::thread::scope(|threads| {
             let clouds = threads.spawn(|| timed("clouds", || Clouds::new(gpu, g, t, shade, planet.site())));
             let terrain = threads.spawn(|| timed("terrain", || {
                 let (mut terrain, water) = both(|| Terrain::new(gpu, g, s, planet.clone()), || Water::begin(gpu, g, s));
-                terrain.add(gpu, crate::trip::Sun::bodies(planet.clone()).moon);
+                for body in &Sun::bodies(planet.clone()).list()[1..SHIP] {
+                    terrain.add(gpu, body.clone());
+                }
                 let water = Water::new(gpu, t, &terrain, water);
                 (terrain, water)
             }));
@@ -163,11 +173,12 @@ impl Renderer {
             let sky = threads.spawn(|| timed("sky", || Sky::new(gpu, g, t, s)));
             let life = threads.spawn(|| timed("life", || Life::new(gpu, g, s, &planet)));
             let light = threads.spawn(|| timed("light", || Light::new(gpu, g, t, s, quality)));
+            let smoke = threads.spawn(|| timed("smoke", || Smoke::new(gpu, g, t)));
             let post = threads.spawn(|| timed("post", || Post::new(gpu, g, t, (quality.picture_size(size), size), output)));
             macro_rules! join {
                 ($($part:ident),*) => { ($($part.join().expect("a part of the scene could not be made")),*) };
             }
-            join!(clouds, terrain, lander, ship, props, forest, sky, life, light, post)
+            join!(clouds, terrain, lander, ship, props, forest, sky, life, light, smoke, post)
         });
         let (terrain, water) = terrain;
         let mut new = Self {
@@ -182,6 +193,7 @@ impl Renderer {
             clouds,
             life,
             light,
+            smoke,
             post,
             shadow,
             globals,
@@ -252,6 +264,7 @@ impl Renderer {
         self.sky.resize(gpu, t);
         self.clouds.resize(gpu, t);
         self.light.resize(gpu, t);
+        self.smoke.resize(gpu, t);
         self.post.resize(gpu, t, (self.quality.picture_size(size), size));
     }
 
@@ -362,6 +375,7 @@ impl Renderer {
         self.clouds.draw(gpu, g, t, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "clouds");
         self.light.draw(g, t, &self.shadow, &mut encoder);
+        self.smoke.draw(g, t, ground, &mut encoder);
         self.life.draw_drift(g, t, &self.shadow, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "mist");
         self.post.draw(gpu, g, &mut encoder, output, |e, part| Probe::gpu(&mut probe, gpu, e, part));
@@ -404,6 +418,7 @@ impl Renderer {
         self.previous = Some((*view, still));
         let wrap = |v: f64| v.rem_euclid(4096.0);
         let e = view.eye;
+        let relative = |(at, wide): (DVec3, f64)| (at - e).as_vec3().extend(wide as f32).to_array();
         self.globals.view = *view;
         self.globals.frame = Frame {
             view_proj,
@@ -423,6 +438,8 @@ impl Renderer {
             jitter,
             haze: self.globals.haze.uniform(),
             moon: self.globals.moon.uniform(e),
+            ember: relative(self.globals.ember[0]),
+            fire: relative(self.globals.ember[1]),
         };
         gpu.queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&self.globals.frame));
     }
@@ -430,6 +447,7 @@ impl Renderer {
 
 impl Globals {
     pub fn new(gpu: &Gpu, planet: &Planet) -> Self {
+        let ember = Sun::ember(planet);
         let air = Tables::new(gpu);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
@@ -472,6 +490,7 @@ impl Globals {
             view,
             haze: Haze::for_planet(planet),
             moon: Moon::new(planet),
+            ember: [(ember.center(), ember.radius()), (ember.fire(), crate::ember::LAKE)],
             air,
             buffer,
             layout,

@@ -9,7 +9,7 @@ use glam::{DVec3, Quat, Vec3};
 use super::tree::{self, TileId, finest_level};
 use super::{TILE_SHADER, shadow};
 use crate::body::Ground;
-use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
+use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both};
 
 /// Metres around the eye that have rocks.
 const REACH: f64 = 260.0;
@@ -39,7 +39,10 @@ struct Instance {
 }
 
 pub struct Rocks {
-    pipeline: wgpu::RenderPipeline,
+    /// Lit as on the moon, and as on the burning world.
+    pipelines: [wgpu::RenderPipeline; 2],
+    /// Which of them to draw with.
+    lit: usize,
     shadow_pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -57,14 +60,10 @@ pub struct Rocks {
 impl Rocks {
     /// `groups` are the layouts the ground is drawn with, `caster` those of its shadows.
     pub fn new(gpu: &Gpu, groups: &[Option<&wgpu::BindGroupLayout>], caster: &[Option<&wgpu::BindGroupLayout>]) -> Self {
-        let lit = gpu.shader_parts("rocks", &[
-            shadow::WGSL,
-            TILE_SHADER,
-            include_str!("../shaders/ground.wgsl"),
-            include_str!("../shaders/moon_light.wgsl"),
-            include_str!("../shaders/rocks.wgsl"),
-            include_str!("../shaders/rocks_lit.wgsl"),
-        ]);
+        let lit = |light: &str| {
+            let shared = [shadow::WGSL, TILE_SHADER, include_str!("../shaders/ground.wgsl"), light];
+            gpu.shader_parts("rocks", &[&shared[..], &[include_str!("../shaders/rocks.wgsl"), include_str!("../shaders/rocks_lit.wgsl")]].concat())
+        };
         let cast = gpu.shader_parts("rock shadows", &[shadow::CASTER_WGSL, include_str!("../shaders/rocks.wgsl"), include_str!("../shaders/rocks_shadow.wgsl")]);
         let pipeline = |label, module: &wgpu::ShaderModule, groups: &[Option<&wgpu::BindGroupLayout>], entry: Option<&str>, depth| {
             let layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -105,13 +104,16 @@ impl Rocks {
                 cache: None,
             })
         };
-        let greater = wgpu::DepthStencilState {
+        let greater = || wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: Default::default(),
             bias: Default::default(),
         };
+        let lights = [include_str!("../shaders/moon_light.wgsl"), include_str!("../shaders/ember_light.wgsl")];
+        let make = |light| pipeline("rocks", &lit(light), groups, Some("rock_fs"), greater());
+        let pipelines = both(|| make(lights[0]), || make(lights[1])).into();
         let (mut vertices, mut indices, mut meshes) = (Vec::<[Vec3; 2]>::new(), Vec::<u16>::new(), Vec::new());
         for shape in 0..SHAPES {
             meshes.push([1, 3].map(|detail| {
@@ -127,7 +129,8 @@ impl Rocks {
             gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: data, usage })
         };
         Self {
-            pipeline: pipeline("rocks", &lit, groups, Some("rock_fs"), greater),
+            pipelines,
+            lit: 0,
             shadow_pipeline: pipeline("rock shadows", &cast, caster, None, shadow::caster_depth()),
             vertices: buffer("rocks", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
             indices: buffer("rock indices", bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
@@ -145,8 +148,9 @@ impl Rocks {
         }
     }
 
-    /// Lay out the rocks around the eye on `body`. True once all are there.
-    pub fn update(&mut self, gpu: &Gpu, body: &dyn Ground, eye: DVec3) -> bool {
+    /// Lay out the rocks around the eye on `body`, the `nth` in the list. True once all are there.
+    pub fn update(&mut self, gpu: &Gpu, nth: usize, body: &dyn Ground, eye: DVec3) -> bool {
+        self.lit = nth.saturating_sub(1);
         self.draws.clear();
         // Too high to make out even the largest.
         if body.has_air() || body.altitude(eye) - body.height(body.up(eye), 100.0) > 900.0 {
@@ -215,16 +219,18 @@ impl Rocks {
 
     /// Use what rocks are drawn from, without drawing one.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
-        pass.draw_indexed(0..1, 0, 0..1);
+        for pipeline in &self.pipelines {
+            pass.set_pipeline(pipeline);
+            pass.draw_indexed(0..1, 0, 0..1);
+        }
     }
 
     /// Bind groups are already set, as for the ground.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        self.draw_with(&self.pipeline, pass);
+        self.draw_with(&self.pipelines[self.lit], pass);
     }
 
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
@@ -263,7 +269,12 @@ fn fill(body: &dyn Ground, id: TileId) -> Vec<Rock> {
             if dir.distance(landing) * body.radius() < 9.0 + size as f64 * 8.0 {
                 return None;
             }
-            let at = body.center() + dir * (body.radius() + body.height(dir, 0.0) + size as f64 * 0.04);
+            let ground = body.surface(dir, 0.0);
+            // None afloat on fire.
+            if ground.water > ground.height {
+                return None;
+            }
+            let at = body.center() + dir * (body.radius() + ground.height + size as f64 * 0.04);
             let turn = Quat::from_euler(glam::EulerRot::XYZ, random(k, 4) * 6.283, random(k, 5) * 6.283, random(k, 6) * 6.283);
             Some(Rock { at, turn, size, shape: (random(k, 7) * SHAPES as f32) as usize % SHAPES })
         })

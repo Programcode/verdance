@@ -22,8 +22,7 @@ use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
 use crate::renderer::Renderer;
-use crate::moon_trip::MoonTrip;
-use crate::ship_trip::ShipTrip;
+use crate::away_trip;
 use crate::trip::{Script, Sun, Trip};
 use crate::view::View;
 
@@ -54,8 +53,8 @@ struct World {
 #[derive(Clone, Copy)]
 pub enum Watch {
     Planet,
-    Moon,
-    Ship,
+    /// There and back, by place in `Bodies::list`.
+    Away(usize),
 }
 
 impl World {
@@ -78,8 +77,7 @@ impl World {
         let script = watch.map(|w| -> Box<dyn Script> {
             match w {
                 Watch::Planet => Box::new(Trip::through(planet, &renderer.forest.placement)),
-                Watch::Moon => Box::new(MoonTrip::new(bodies.clone())),
-                Watch::Ship => Box::new(ShipTrip::new(bodies.clone())),
+                Watch::Away(to) => away_trip::script(bodies.clone(), to),
             }
         });
         Self {

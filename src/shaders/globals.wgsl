@@ -24,6 +24,9 @@ struct Frame {
     haze: vec4f,
     // The moon's centre relative to the eye, and its radius, metres.
     moon: vec4f,
+    // The same for the burning world, then for its lake of fire.
+    ember: vec4f,
+    fire: vec4f,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 

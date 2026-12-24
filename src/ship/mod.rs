@@ -428,7 +428,7 @@ fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
 pub fn hull(planet: &Planet) -> hull::Hull {
     let berth = Berth::new(planet, crate::trip::Sun::new(planet).at(0.0));
     let solids = BUILT.solids.iter().copied().chain([design::glass()]).collect();
-    hull::Hull::new(berth, solids, BUILT.decks.clone(), DVec3::from(design::GATE))
+    hull::Hull::new(berth, solids, design::rail(), BUILT.decks.clone(), DVec3::from(design::GATE))
 }
 
 /// Somewhere to look at the ship from, for pictures: `place` and `target` are on the ship's own axes.

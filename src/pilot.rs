@@ -4,7 +4,7 @@
 use glam::{DVec2, DVec3, dvec2};
 
 use crate::body::Bodies;
-use crate::flight::{Aim, MOON, PLANET, Player, tangent};
+use crate::flight::{Aim, EMBER, PLANET, Player, tangent};
 use crate::input::Controls;
 
 /// Seconds spent walking away from the lander before turning back.
@@ -136,12 +136,12 @@ impl Pilot {
     }
 }
 
-/// From the jungle to the moon and home again, with the same buttons.
+/// From the jungle to another body and home again, with the same buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MoonStage {
+pub enum AwayStage {
     Wait,
     LiftOff,
-    FindMoon,
+    FindWorld,
     Cross,
     LookAround,
     StepOut,
@@ -153,7 +153,7 @@ pub enum MoonStage {
     LookBack,
     Return,
     GetIn,
-    LeaveMoon,
+    Leave,
     FindHome,
     ComeHome,
     Rest,
@@ -163,23 +163,23 @@ pub enum MoonStage {
 /// The whole planet fits the view at this height. Metres.
 const WORLD_IN_VIEW: std::ops::Range<f64> = 3.0e6..1.3e7;
 
-pub struct MoonPilot {
-    pub stage: MoonStage,
+pub struct AwayPilot {
+    pub stage: AwayStage,
+    /// Which body, by its place in `Bodies::list`.
+    to: usize,
     /// Seconds in this stage.
     time: f64,
     /// How fast the head turns right now, so it starts and stops softly.
     pan: DVec2,
 }
 
-impl Default for MoonPilot {
-    fn default() -> Self {
-        Self { stage: MoonStage::Wait, time: 0.0, pan: DVec2::ZERO }
+impl AwayPilot {
+    pub fn bound_for(to: usize) -> Self {
+        Self { stage: AwayStage::Wait, to, time: 0.0, pan: DVec2::ZERO }
     }
-}
 
-impl MoonPilot {
     pub fn controls(&mut self, p: &Player, bodies: &Bodies, dt: f64) -> Controls {
-        use MoonStage::*;
+        use AwayStage::*;
         let t = self.time;
         self.time += dt;
         let idle = Controls::default();
@@ -190,24 +190,29 @@ impl MoonPilot {
         let eye = p.eye().position;
         let to = |place: DVec3| (place - eye).normalize();
         let (up, away) = (p.up(), eye.distance(p.lander().0));
-        // Towards the planet along the ground, and to the left of that.
-        let onward = tangent(to(list[PLANET].center()), up);
+        // Along the ground towards what is worth facing there, and to the left of that.
+        let onward = tangent(to(list[self.to].center() + list[self.to].facing()), up);
         let left = up.cross(onward);
-        // On the crest, where the crater opens up below and there is still ground in front.
-        let edge = p.lander().0 + left * 20.0 + onward * 27.0;
+        // On the crest, where the crater opens up below and there is still ground in front. Or by the fire.
+        let edge = p.lander().0 + if self.to == EMBER { left * 14.0 + onward * 28.0 } else { left * 20.0 + onward * 27.0 };
         let height = list[p.body()].altitude(eye);
         let gaze = match self.stage {
-            FindMoon => Some(to(list[MOON].center())),
+            FindWorld => Some(to(list[self.to].center())),
             Cross if p.body() == PLANET && WORLD_IN_VIEW.contains(&height) => Some(to(list[PLANET].center())),
             // Round the lander's side, then straight back.
             Stroll => {
                 let past = (eye - p.lander().0).dot(onward) < -3.0;
-                let way = p.lander().0 + if past { left * 4.0 - onward * 40.0 } else { left * 6.0 - onward * 5.0 };
+                // By the fire, over to the right as well, so the lander stands clear of the crown.
+                let beside = if self.to == EMBER { -11.0 } else { 4.0 };
+                let round = if self.to == EMBER { -6.0 } else { 6.0 };
+                let way = p.lander().0 + if past { left * beside - onward * 40.0 } else { left * round - onward * 5.0 };
                 Some((tangent(to(way), up) - up * 0.08).normalize())
             }
             Regard => Some(to(p.lander().0 + up * 4.5)),
             Lope => Some((tangent(to(edge), up) - up * 0.08).normalize()),
             // The planet right of the middle, the sunlit wall curving round to it.
+            // On the burning world, the crown under the planet.
+            LookBack if self.to == EMBER => Some((onward + up * 0.27).normalize()),
             LookBack => Some((onward + left * 0.22 + up * 0.1).normalize()),
             Return => Some(tangent(to(p.lander().0), up)),
             FindHome => Some(to(list[PLANET].center())),
@@ -221,8 +226,8 @@ impl MoonPilot {
         let walk = Controls { travel: dvec2(0.0, 1.0), ..idle };
         let (done, controls) = match self.stage {
             Wait => (t > 4.0, idle),
-            LiftOff | LeaveMoon => (t > 5.0, rise),
-            FindMoon | FindHome => (p.on_course(), if aimed { press } else { idle }),
+            LiftOff | Leave => (t > 5.0, rise),
+            FindWorld | FindHome => (p.on_course(), if aimed { press } else { idle }),
             Cross | ComeHome => (p.parked(), idle),
             LookAround => (t > 4.0, idle),
             StepOut => (p.walking(), tap),
@@ -240,8 +245,8 @@ impl MoonPilot {
             Done => (false, idle),
         };
         if done {
-            const NEXT: [MoonStage; 17] = [
-                Wait, LiftOff, FindMoon, Cross, LookAround, StepOut, Stroll, Regard, Lope, LookBack, Return, GetIn, LeaveMoon,
+            const NEXT: [AwayStage; 17] = [
+                Wait, LiftOff, FindWorld, Cross, LookAround, StepOut, Stroll, Regard, Lope, LookBack, Return, GetIn, Leave,
                 FindHome, ComeHome, Rest, Done,
             ];
             self.stage = NEXT[self.stage as usize + 1];
@@ -262,8 +267,7 @@ pub fn face(p: &Player, to: DVec3) -> DVec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flight::{Ground, World, arc, surface_point, test_bodies, test_planet};
-    use crate::body::Ground as _;
+    use crate::flight::{Ground, MOON, World, arc, surface_point, test_bodies, test_planet};
     use crate::planet::PLANET_RADIUS;
 
     /// Orbit to orbit through the buttons a player would press.
@@ -313,16 +317,25 @@ mod tests {
         assert!(arc(p.lander().0.normalize(), planet.site().landing) < 2.0e6);
     }
 
-    /// Jungle to moon to jungle. Prints where the time goes.
     #[test]
     fn to_the_moon_and_back() {
-        use MoonStage::*;
+        there_and_back(MOON, 3.5..7.0);
+    }
+
+    #[test]
+    fn to_the_burning_world_and_back() {
+        there_and_back(EMBER, 2.5..5.0);
+    }
+
+    /// Jungle to another body to jungle, with leaps this high there. Prints where the time goes.
+    fn there_and_back(body: usize, leaps: std::ops::Range<f64>) {
+        use AwayStage::*;
         const DT: f64 = 1.0 / 30.0;
         let bodies = test_bodies();
         let landing = bodies.planet.site().landing;
         let world = World::of(bodies);
         let mut p = Player::at_rest(&bodies.planet);
-        let mut pilot = MoonPilot::default();
+        let mut pilot = AwayPilot::bound_for(body);
         let (mut stage, mut began, mut highest, mut turned) = (Wait, 0.0, 0.0_f64, 0.0_f64);
         let (mut took, mut seen) = (Vec::new(), p.eye());
         for i in 0..(700.0 / DT) as usize {
@@ -354,10 +367,11 @@ mod tests {
                 took.push((stage, time - began));
                 match stage {
                     Cross => {
-                        assert_eq!(p.body(), MOON);
-                        assert!((bodies.moon.landing() - p.up()).length() * bodies.moon.radius() < 30.0);
-                        let planet = (bodies.planet.center() - eye.position).normalize();
-                        assert!(planet.dot(p.look()) > 0.85, "not facing the planet: {}", planet.dot(p.look()));
+                        assert_eq!(p.body(), body);
+                        let there = &list[body];
+                        assert!((there.landing() - p.up()).length() * there.radius() < 30.0);
+                        let sight = (there.center() + there.facing() - eye.position).normalize();
+                        assert!(sight.dot(p.look()) > 0.85, "facing past it: {}", sight.dot(p.look()));
                     }
                     ComeHome => assert!(arc(p.up(), landing) < 30.0),
                     _ => {}
@@ -368,14 +382,14 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(stage, Done);
+        assert_eq!(stage, Done, "stuck {:.1} m from the lander", p.eye().position.distance(p.lander().0));
         println!("highest step or jump {highest:.1} m, sharpest turn {turned:.2} rad/s");
         for (stage, time) in took {
             if matches!(stage, Cross | ComeHome) {
                 assert!((120.0..240.0).contains(&time), "{stage:?} took {time} s");
             }
         }
-        assert!((3.5..7.0).contains(&highest), "{highest}");
+        assert!(leaps.contains(&highest), "{highest}");
         assert!(turned < 1.5, "the view turned at {turned} rad/s");
     }
 }

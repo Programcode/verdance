@@ -58,7 +58,8 @@ impl<'a> World<'a> {
 
 pub const PLANET: usize = 0;
 pub const MOON: usize = 1;
-pub const SHIP: usize = 2;
+pub const EMBER: usize = 2;
+pub const SHIP: usize = 3;
 /// Around the middle of the lander, a ball that keeps it off walls. Metres above the skids, and radius.
 const HULL_MIDDLE: f64 = 1.75;
 const HULL_RADIUS: f64 = 2.3;
@@ -123,7 +124,7 @@ impl<'a> Ground<'a> {
 
     /// Metres per second, each second.
     fn gravity(&self) -> f64 {
-        if self.body.has_air() || self.body.hull().is_some() { 9.8 } else { 1.62 }
+        self.body.gravity()
     }
 
     fn orbit(&self) -> f64 {
@@ -241,6 +242,7 @@ enum Mode {
     Climb { walker: Walker, out: bool, time: f64 },
 }
 
+#[derive(Clone)]
 pub struct Player {
     mode: Mode,
     /// The nearest body. All positions below are from its centre.
@@ -416,6 +418,11 @@ impl Player {
         let list = world.bodies.list();
         let away = |i: &usize| list[*i].away(position);
         let nearest = (0..list.len()).min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
+        // On the way to somewhere else, only the ship's walls matter.
+        let passing = self.course.is_some_and(|c| !matches!(c.goal, Goal::Cross { to: SHIP }));
+        if nearest == SHIP && passing && away(&SHIP) > 2_500.0 {
+            return;
+        }
         if nearest == self.body || !matches!(self.mode, Mode::Fly) {
             return;
         }
@@ -432,7 +439,7 @@ impl Player {
             Some(Course { goal: Goal::Cross { to: SHIP }, .. }) if nearest == SHIP => self.course,
             Some(Course { goal: Goal::Cross { to }, time, .. }) if to == nearest => {
                 let ground = Ground::of(&*list[nearest]);
-                let (landmark, landing) = home(world.bodies, nearest);
+                let (landmark, landing) = (ground.body.facing(), ground.body.landing());
                 let landing = landing_course(&ground, self.lander.position, landmark, landing, ARRIVING_PACE);
                 Some(Course { time, arriving: true, ..landing })
             }
@@ -672,22 +679,24 @@ impl Player {
         let up = eye.normalize();
         let radius = ground.radius();
         let height = eye.length() - radius;
-        let landmark = match self.body {
-            PLANET => ground.point(bodies.planet.site().landmark),
-            _ => ground.point(ground.body.landing()),
-        };
+        let landmark = ground.point(ground.body.landmark());
         let to = landmark - eye;
         let close = to.normalize().dot(self.look) > 0.09_f64.cos();
-        if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
-            return Some(Aim::Place(self.center + landmark));
-        }
-        // The ship is small and far, so a glance near it is enough.
-        let to = bodies.ship.berth.position - self.center - eye;
-        if self.body != SHIP
-            && self.look.dot(to.normalize()) > 0.05_f64.cos()
-            && ray_to_sphere(eye, to.normalize(), radius).is_none()
+        // The ship is small and far, so a glance near it is enough. When the landmark lies behind it, or the other way
+        // round, the one looked at more exactly is meant. From another world the ship is a speck beside the planet, and
+        // the planet is meant.
+        let to_ship = bodies.ship.berth.position - self.center - eye;
+        let at_ship = self.look.dot(to_ship.normalize());
+        // From right above it the view stops 0.07 short of straight down.
+        if self.body == PLANET
+            && at_ship > 0.09_f64.cos()
+            && (!close || at_ship > self.look.dot(to.normalize()))
+            && ray_to_sphere(eye, to_ship.normalize(), radius).is_none_or(|t| t > to_ship.length())
         {
             return Some(Aim::Across { to: SHIP, center: bodies.ship.berth.position });
+        }
+        if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
+            return Some(Aim::Place(self.center + landmark));
         }
         // The other body, when it is not behind this one.
         for (i, other) in bodies.list().iter().enumerate().filter(|(_, b)| b.hull().is_none()) {
@@ -739,12 +748,10 @@ impl Player {
             }
             Aim::Place(place) => {
                 let place = place - self.center;
-                let (landmark, own) = home(bodies, self.body);
-                let known = if self.body == PLANET { bodies.planet.site().landmark } else { own };
-                let near = ground.arc(place.normalize(), known) < 100.0;
-                let landing = if near { own } else { find_landing(ground, place, position) };
+                let near = ground.arc(place.normalize(), ground.body.landmark()) < 100.0;
+                let landing = if near { ground.body.landing() } else { find_landing(ground, place, position) };
                 // On the moon it is the planet in the sky that is worth facing.
-                let landmark = if self.body == PLANET { place } else { landmark };
+                let landmark = if self.body == MOON { ground.body.facing() } else { place };
                 landing_course(ground, position, landmark, landing, LANDING_PACE)
             }
         });
@@ -785,6 +792,9 @@ impl Player {
                 let round = 1.0 - smooth((from.dot(way) - 0.86) / 0.13);
                 let aside = way * OPENING * round * smooth((height - 25.0) / 50.0);
                 let gate = aside - onward * range * 0.45 * smooth((range - 150.0) / 400.0);
+                // Never so far out that it would circle there.
+                let wide = if landing == ground.body.landing() { ground.body.swing_out().min(range * 0.7) } else { 0.0 };
+                let gate = gate + landing.cross(onward) * wide * smooth((range - 2_500.0) / 11_000.0);
                 let gate = ground.over(landing, gate.normalize_or(way), gate.length());
                 let towards = if range > 1.0 { tangent(gate - up * gate.dot(up), up) } else { DVec3::ZERO };
                 // The last stretch closes faster, so the lander arrives rather than hovers.
@@ -828,7 +838,7 @@ impl Player {
             }
             // To a stop in front of the open bay.
             Goal::Cross { to: SHIP } => {
-                let there = bodies.ship.berth.outside(bodies.ship.gate) - self.center - position;
+                let there = bodies.ship.way_to_gate(self.center + position) - self.center - position;
                 let pace = (0.3 * there.length()).min(top_speed(clear));
                 let height = position.length() - ground.radius();
                 let low = if self.body == SHIP { 0.0 } else { 1.0 - smooth((height - 60_000.0) / 300_000.0) };
@@ -1153,6 +1163,12 @@ impl Walker {
             dir = up;
             solid = ground.radius() + ground.height(dir);
         }
+        if !self.thrown && self.fall.is_some() && ground.depth(dir) > WADE && ground.depth(up) <= WADE {
+            // A leap of one's own ends at the brink, as a step does.
+            self.velocity = DVec3::ZERO;
+            dir = up;
+            solid = ground.radius() + ground.height(dir);
+        }
         self.velocity = carry(self.velocity, up, dir);
         let speed = self.velocity.length();
 
@@ -1342,15 +1358,6 @@ pub fn parked(ground: &Ground, dir: DVec3, heading: DVec3) -> (DVec3, DQuat) {
     let up = ground_normal(ground, dir, SKIDS);
     let position = dir * (ground.radius() + seat(ground, dir, heading));
     (position, View::look_at(DVec3::ZERO, tangent(heading, up), up))
-}
-
-/// What to face and where to set down when no place was chosen, from the body's centre.
-fn home(bodies: &Bodies, body: usize) -> (DVec3, DVec3) {
-    if body == PLANET {
-        let site = bodies.planet.site();
-        return (surface_point(&bodies.planet, site.landmark), site.landing);
-    }
-    (bodies.planet.center() - bodies.moon.center(), bodies.moon.landing())
 }
 
 /// Both distances shrink together, so the ground always seems to rush at the

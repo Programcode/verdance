@@ -1,4 +1,4 @@
-//! The bodies you can fly to: the planet, its moon and the ship.
+//! The bodies you can fly to: the planet, its moon, a small burning world further out, and the ship.
 //!
 //! Positions are planet space in metres, with the planet's centre at the origin. Anything that asks how high it is or which
 //! way is up asks the nearest body.
@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 
+use crate::ember::EmberGround;
 use crate::moon::Moon;
 use crate::moon_ground::MoonGround;
 use crate::planet::{PLANET_RADIUS, Planet, Surface};
@@ -36,6 +37,25 @@ pub trait Ground: Send + Sync {
     /// Direction of what the eye is drawn to near there.
     fn landmark(&self) -> DVec3 {
         self.landing()
+    }
+    /// What to face after landing in the usual place, from the centre.
+    fn facing(&self) -> DVec3 {
+        let dir = self.landmark();
+        dir * (self.radius() + self.height(dir, 0.0))
+    }
+    /// Metres per second, each second.
+    fn gravity(&self) -> f64;
+    /// Metres to swing out to the left on the way in, past something tall in front of the landing.
+    fn swing_out(&self) -> f64 {
+        0.0
+    }
+    /// The sky paints this body from far away, so its ground is only drawn from nearer.
+    fn painted(&self) -> bool {
+        false
+    }
+    /// Seen from space, detail reaches this many times further than usual. For small bodies with fine markings.
+    fn detail_from_afar(&self) -> f64 {
+        1.0
     }
     /// Metres below height 0 that no ground in sight goes under. Everything inside is solid.
     fn lowest(&self) -> f64;
@@ -84,6 +104,9 @@ impl Ground for Planet {
     fn has_air(&self) -> bool {
         true
     }
+    fn gravity(&self) -> f64 {
+        9.8
+    }
     fn landing(&self) -> DVec3 {
         self.site().landing
     }
@@ -100,6 +123,7 @@ impl Ground for Planet {
 pub struct Bodies {
     pub planet: Arc<Planet>,
     pub moon: Arc<MoonGround>,
+    pub ember: Arc<EmberGround>,
     pub ship: Arc<Hull>,
 }
 
@@ -107,18 +131,19 @@ impl Bodies {
     /// `sun` is the direction to the sun around the time of the visit.
     pub fn new(planet: Arc<Planet>, sun: DVec3) -> Self {
         let moon = Arc::new(MoonGround::new(Moon::new(&planet), sun));
+        let ember = Arc::new(EmberGround::new(&planet, sun));
         let ship = Arc::new(crate::ship::hull(&planet));
-        Self { planet, moon, ship }
+        Self { planet, moon, ember, ship }
     }
 
     /// The ship comes last, because the ground that is drawn goes by the places of the others.
-    pub fn list(&self) -> [Arc<dyn Ground>; 3] {
-        [self.planet.clone(), self.moon.clone(), self.ship.clone()]
+    pub fn list(&self) -> [Arc<dyn Ground>; 4] {
+        [self.planet.clone(), self.moon.clone(), self.ember.clone(), self.ship.clone()]
     }
 
     /// The body whose surface is closest.
     pub fn nearest(&self, position: DVec3) -> &dyn Ground {
-        let [a, b, c]: [&dyn Ground; 3] = [&*self.planet, &*self.moon, &*self.ship];
-        [b, c].into_iter().fold(a, |near, other| if other.away(position) < near.away(position) { other } else { near })
+        let [first, rest @ ..]: [&dyn Ground; 4] = [&*self.planet, &*self.moon, &*self.ember, &*self.ship];
+        rest.into_iter().fold(first, |near, other| if other.away(position) < near.away(position) { other } else { near })
     }
 }

@@ -8,19 +8,19 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::capture::{FORMAT, Readback, save, settle};
+use crate::flight::{EMBER, MOON, SHIP};
 use crate::gpu::Gpu;
 use crate::planet::Planet;
 use crate::quality::{Governor, Quality};
 use crate::renderer::{Probe, Renderer};
-use crate::ship_trip::{self, ShipTrip};
+use crate::away_trip;
 use crate::trip::{self, Script, Sun, Trip};
 use crate::view::View;
 
 const USAGE: &str = "\
 bench
   --size 1280x800        picture size, may be repeated. Default 1280x800 and 1440x900
-  --shot NAME            a named camera position, `descending`, `flying` or `walking`, may be repeated
-                         Those of the ship trip go in a run of their own
+  --shot NAME            a named camera position of any trip, `descending`, `flying` or `walking`, may be repeated
   --frames 150           timed frames per shot
   --cold SHOT            only this shot, every frame part by part, then the parts of its longest frames
   --through 40-145       fly this stretch twice as in play and list the long frames. What is long only
@@ -157,6 +157,12 @@ pub fn run(args: &[String]) {
     if names.is_empty() {
         names = trip::SHOTS.iter().map(|s| s.to_string()).chain(STRETCHES.map(|s| s.0.to_string())).collect();
     }
+    // Where each shot starts, and whether the camera moves.
+    let stretch = |n: &str| STRETCHES.iter().find(|s| s.0 == n).map(|s| s.1);
+    if let Some(n) = names.iter().find(|n| stretch(n).or(trip::shot_time(n)).is_none() && away_trip::body_of(n).is_none()) {
+        fail(&format!("no shot called {n}"));
+    }
+
     let mut clock = Instant::now();
     let mut lap = || std::mem::replace(&mut clock, Instant::now()).elapsed().as_secs_f64();
     let instance = crate::gpu::instance();
@@ -166,23 +172,21 @@ pub fn run(args: &[String]) {
     let planet_s = lap();
     let mut renderer = Renderer::new(&gpu, planet.clone(), sizes[0], FORMAT);
     let renderer_s = lap();
-    let ship = ship_trip::SHOTS.contains(&names[0].as_str());
-    let trip: Box<dyn Script> = if ship {
-        Box::new(ShipTrip::new(Sun::bodies(planet.clone())))
-    } else {
-        Box::new(Trip::through(&planet, &renderer.forest.placement))
-    };
-    let trip = &*trip;
-    // Where each shot starts, and whether the camera moves.
+    let home = Trip::through(&planet, &renderer.forest.placement);
+    let away: Vec<(usize, Box<dyn Script>)> = [MOON, EMBER, SHIP]
+        .into_iter()
+        .filter(|body| names.iter().any(|n| away_trip::body_of(n) == Some(*body)))
+        .map(|body| (body, away_trip::script(Sun::bodies(planet.clone()), body)))
+        .collect();
+    let trip_of = |n: &str| -> &dyn Script { away.iter().find(|(body, _)| away_trip::body_of(n) == Some(*body)).map_or(&home, |(_, trip)| &**trip) };
     let wanted: Vec<(String, f64, bool)> = (names.into_iter())
-        .map(|n| match STRETCHES.iter().find(|s| s.0 == n) {
-            Some(s) => (n, s.1, true),
-            None => {
-                let at = trip.shot_time(&n).unwrap_or_else(|| fail(&format!("no shot called {n}")));
-                (n, at, false)
-            }
+        .map(|n| {
+            let at = stretch(&n).or_else(|| trip_of(&n).shot_time(&n)).expect("checked above");
+            let moving = stretch(&n).is_some();
+            (n, at, moving)
         })
         .collect();
+    let trip = trip_of(&wanted[0].0);
     lap();
     let first = trip.view(wanted[0].1);
     settle(&gpu, &mut renderer, &first);
@@ -211,7 +215,7 @@ pub fn run(args: &[String]) {
         renderer.resize(&gpu, size);
         let target = Readback::new(&gpu, size);
         for (name, from, moving) in &wanted {
-            let shot = measure(&gpu, &mut renderer, trip, &target, (name, *from, *moving), size, frames);
+            let shot = measure(&gpu, &mut renderer, trip_of(name), &target, (name, *from, *moving), size, frames);
             let mut passes: Vec<_> = shot.gpu_passes.iter().collect();
             passes.sort_by(|a, b| (b.ms.median * b.share).total_cmp(&(a.ms.median * a.share)));
             let list: Vec<_> = passes.iter().take(9).map(|p| format!("{} {:.1}", p.name, p.ms.median * p.share)).collect();
