@@ -281,7 +281,7 @@ impl Builder {
 
     /// Adds the mesh to the shared buffers.
     pub fn finish(&self, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) -> Mesh {
-        let base_vertex = vertices.len() as i32;
+        let base = vertices.len() as u32;
         let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         let s = |x: f32| (x.clamp(-1.0, 1.0) * 127.0).round() as i8;
         vertices.extend(self.verts.iter().map(|v| Vertex {
@@ -297,11 +297,10 @@ impl Builder {
             wind: [b(v.sway), b(v.flutter), b(v.phase.fract()), v.layer as u8],
         }));
         let start = indices.len() as u32;
-        indices.extend_from_slice(&self.solid);
+        indices.extend(self.solid.iter().map(|i| i + base));
         let mid = indices.len() as u32;
-        indices.extend_from_slice(&self.cutout);
+        indices.extend(self.cutout.iter().map(|i| i + base));
         Mesh {
-            base_vertex,
             solid: start..mid,
             cutout: mid..indices.len() as u32,
         }

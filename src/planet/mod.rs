@@ -10,6 +10,7 @@ mod globe;
 mod grid;
 mod local;
 pub(crate) mod noise;
+mod pack;
 mod region;
 mod site;
 #[cfg(test)]
@@ -96,14 +97,20 @@ impl Planet {
         let local = Local::new();
         let rivers = site::rivers(seed);
         let line = &rivers[0];
-        let grids = cache::keep(seed, region::Grids::LEN, || region::grow(&globe::Plan::new(seed, local), &local, &rivers, seed).join());
+        let grids = cache::keep(seed, &region::Grids::LAYERS, || region::grow(&globe::Plan::new(seed, local), &local, &rivers, seed).join());
         let grids = region::Grids::split(grids);
-        let globe = Globe::new(&grids.globe, &grids.relief, &grids.rain);
-        let country = Patch::new(region::COUNTRY_N, region::COUNTRY_CELL, grids.country, &rivers);
-        let valley = Patch::new(region::VALLEY_N, region::VALLEY_CELL, grids.valley, &rivers);
-        let hard = region::hardness(seed);
-        let country_dry = grid::Square::new(region::COUNTRY_N, region::COUNTRY_CELL, grids.country_dry, 6);
-        let valley_dry = grid::Square::new(region::VALLEY_N, region::VALLEY_CELL, grids.valley_dry, 6);
+        let country = |data, levels| grid::Square::new(region::COUNTRY_N, region::COUNTRY_CELL, data, levels);
+        let valley = |data, levels| grid::Square::new(region::VALLEY_N, region::VALLEY_CELL, data, levels);
+        let (hard, country_dry, valley_dry) = (valley(grids.hard, 1), country(grids.country_dry, 6), valley(grids.valley_dry, 6));
+        let (globe, (country, valley)) = rayon::join(
+            || Globe::new(&grids.globe, &grids.relief, &grids.rain),
+            || {
+                rayon::join(
+                    || Patch::new(region::COUNTRY_N, region::COUNTRY_CELL, grids.country, &rivers),
+                    || Patch::new(region::VALLEY_N, region::VALLEY_CELL, grids.valley, &rivers),
+                )
+            },
+        );
 
         // The clearing sits on the first bend with the summit straight across the water.
         let near = DVec2::new(150.0, 5_790.0);

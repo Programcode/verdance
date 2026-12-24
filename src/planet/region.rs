@@ -5,6 +5,7 @@ use super::globe::{self, Draft, Plan};
 use super::grid::{Cube, Square, double};
 use super::noise::{at, fbm, lerp, simplex, smoothstep};
 use super::local::Local;
+use super::pack::Layer;
 use super::site::{self, Bank, FLOOR, RiverField};
 use glam::{DVec2, DVec3};
 use rayon::prelude::*;
@@ -217,10 +218,8 @@ fn valley(country: &Square, rivers: &[Vec<Bank>], seed: u32) -> Vec<f32> {
 }
 
 /// Hardness of the rock in the valley, 0 soil to 1 cliff.
-pub fn hardness(seed: u32) -> Square {
-    let n = VALLEY_N;
-    let hard = (0..n * n).into_par_iter().map(|i| site::ridge(centre(i, n, VALLEY_CELL), seed).1 as f32).collect();
-    Square::new(n, VALLEY_CELL, hard, 1)
+fn hardness(seed: u32) -> Vec<f32> {
+    (0..VALLEY_N * VALLEY_N).into_par_iter().map(|i| site::ridge(centre(i, VALLEY_N, VALLEY_CELL), seed).1 as f32).collect()
 }
 
 /// Ground kept wet by streams, 0 to 1: a belt along every one, wider where more land drains into it.
@@ -249,20 +248,31 @@ pub fn climate(p: DVec3, seed: u32) -> f64 {
     0.10 + fbm(p, 46_000.0, 3, 0.55, seed + 170) + 1.2 * fbm(p, 1.3e6, 3, 0.5, seed + 173)
 }
 
-/// Dryness around home: broad belts, driest on high ground, never beside a stream.
+/// Dryness around home: broad belts, driest on high ground, never beside a stream. The air changes slowly from place to place,
+/// so it is worked out for every `skip`th cell only.
 #[allow(clippy::too_many_arguments)]
-fn dryness(height: &[f32], n: usize, cell: f64, damp: Square, wave: f64, country: &Square, local: &Local, seed: u32) -> Vec<f32> {
+fn dryness(height: &[f32], n: usize, cell: f64, damp: Square, wave: f64, skip: usize, country: &Square, local: &Local, seed: u32) -> Vec<f32> {
+    let (few, wide) = (n / skip, cell * skip as f64);
+    let air: Vec<[f32; 3]> = (0..few * few)
+        .into_par_iter()
+        .map(|i| {
+            let c = centre(i, few, wide);
+            let p = local.to_dir(c.x, c.y) * super::PLANET_RADIUS;
+            let (a, b) = simplex(p / wave, seed + 171);
+            let dry = 0.10 + fbm(p, 46_000.0, 5, 0.55, seed + 170) + 0.75 * at(p, 190_000.0, seed + 169);
+            [dry as f32, a, b.x.clamp(-2.0, 2.0)]
+        })
+        .collect();
+    let [air, a, b] = [0, 1, 2].map(|k| Square::new(few, wide, air.iter().map(|v| v[k]).collect(), 1));
     (0..n * n)
         .into_par_iter()
         .map(|i| {
             let c = centre(i, n, cell);
-            let p = local.to_dir(c.x, c.y) * super::PLANET_RADIUS;
+            let of = |s: &Square| s.sample(c.x, c.y, 0).0 as f64;
             // Water on flat ground runs straight from cell to cell. Bend that.
-            let (a, b) = simplex(p / wave, seed + 171);
-            let wet = damp.sample(c.x + wave * 0.09 * a as f64, c.y + wave * 0.05 * b.x.clamp(-2.0, 2.0) as f64, 0).0 as f64;
+            let wet = damp.sample(c.x + wave * 0.09 * of(&a), c.y + wave * 0.05 * of(&b), 0).0 as f64;
             let above = (height[i] - country.sample(c.x, c.y, 4).0) as f64;
-            let air = 0.10 + fbm(p, 46_000.0, 5, 0.55, seed + 170) + 0.75 * at(p, 190_000.0, seed + 169);
-            (air + (above / 260.0).clamp(-0.6, 0.6) - 1.3 * wet) as f32
+            (of(&air) + (above / 260.0).clamp(-0.6, 0.6) - 1.3 * wet) as f32
         })
         .collect()
 }
@@ -280,6 +290,7 @@ pub struct Grids {
     pub valley: Vec<f32>,
     pub country_dry: Vec<f32>,
     pub valley_dry: Vec<f32>,
+    pub hard: Vec<f32>,
 }
 
 /// Grows all grids at once. Each finer place starts as soon as its surroundings are half done.
@@ -309,34 +320,41 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
     });
     let fine = Square::new(COUNTRY_N, COUNTRY_CELL, country.clone(), 6);
     globe::adopt(&mut globe, local, |x, y| (weight(fine.half(), x, y), fine.sample(x, y, 5).0));
-    let dry = |height: &[f32], n, cell, wet: Vec<f32>, wave| dryness(height, n, cell, Square::new(n, cell, wet, 1), wave, &fine, local, seed);
+    let dry = |height: &[f32], n, cell, wet: Vec<f32>, wave, skip| dryness(height, n, cell, Square::new(n, cell, wet, 1), wave, skip, &fine, local, seed);
     let (country_dry, valley_dry) = rayon::join(
-        || dry(&country, COUNTRY_N, COUNTRY_CELL, damp(&country, COUNTRY_N, COUNTRY_CELL, 5.0, 0.34), 7_000.0),
-        || dry(&valley, VALLEY_N, VALLEY_CELL, damp(&valley, VALLEY_N, VALLEY_CELL, 0.35, 0.15), 900.0),
+        || dry(&country, COUNTRY_N, COUNTRY_CELL, damp(&country, COUNTRY_N, COUNTRY_CELL, 5.0, 0.34), 7_000.0, 2),
+        || dry(&valley, VALLEY_N, VALLEY_CELL, damp(&valley, VALLEY_N, VALLEY_CELL, 0.35, 0.15), 900.0, 8),
     );
-    Grids { globe, relief, rain, country, valley, country_dry, valley_dry }
+    Grids { globe, relief, rain, country, valley, country_dry, valley_dry, hard: hardness(seed) }
 }
 
 impl Grids {
-    pub const LEN: usize = 6 * (globe::N * globe::N + globe::RELIEF_N * globe::RELIEF_N + globe::CLIMATE_N * globe::CLIMATE_N)
-        + COUNTRY_N * COUNTRY_N
-        + VALLEY_N * VALLEY_N
-        + COUNTRY_N * COUNTRY_N
-        + VALLEY_N * VALLEY_N;
+    /// How they lie one after another, and how exactly each is kept.
+    pub const LAYERS: [Layer; 8] = [
+        Layer { width: globe::N, rows: 6 * globe::N, step: 0.5 },
+        Layer { width: globe::RELIEF_N, rows: 6 * globe::RELIEF_N, step: 1.0 / 512.0 },
+        Layer { width: globe::CLIMATE_N, rows: 6 * globe::CLIMATE_N, step: 1.0 / 512.0 },
+        Layer { width: COUNTRY_N, rows: COUNTRY_N, step: 0.125 },
+        Layer { width: VALLEY_N, rows: VALLEY_N, step: 1.0 / 64.0 },
+        Layer { width: COUNTRY_N, rows: COUNTRY_N, step: 1.0 / 128.0 },
+        Layer { width: VALLEY_N, rows: VALLEY_N, step: 1.0 / 128.0 },
+        Layer { width: VALLEY_N, rows: VALLEY_N, step: 1.0 / 256.0 },
+    ];
 
     pub fn join(self) -> Vec<f32> {
-        [self.globe, self.relief, self.rain, self.country, self.valley, self.country_dry, self.valley_dry].concat()
+        [self.globe, self.relief, self.rain, self.country, self.valley, self.country_dry, self.valley_dry, self.hard].concat()
     }
 
     pub fn split(mut all: Vec<f32>) -> Self {
         let mut take = |n: usize| all.split_off(all.len() - n);
+        let hard = take(VALLEY_N * VALLEY_N);
         let valley_dry = take(VALLEY_N * VALLEY_N);
         let country_dry = take(COUNTRY_N * COUNTRY_N);
         let valley = take(VALLEY_N * VALLEY_N);
         let country = take(COUNTRY_N * COUNTRY_N);
         let rain = take(6 * globe::CLIMATE_N * globe::CLIMATE_N);
         let relief = take(6 * globe::RELIEF_N * globe::RELIEF_N);
-        Self { globe: all, relief, rain, country, valley, country_dry, valley_dry }
+        Self { globe: all, relief, rain, country, valley, country_dry, valley_dry, hard }
     }
 }
 

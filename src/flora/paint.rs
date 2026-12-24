@@ -31,17 +31,18 @@ impl Canvas {
     }
 
     /// Fills every pixel of a repeating layer from its uv: colour, height, roughness.
-    pub fn solid(f: impl Fn(Vec2) -> (Vec3, f32, f32) + Sync) -> Self {
-        let at = |i: usize| {
-            f(Vec2::new((i % SIZE) as f32 + 0.5, (i / SIZE) as f32 + 0.5) / SIZE as f32)
-        };
-        let px: Vec<_> = (0..SIZE * SIZE).into_par_iter().with_min_len(SIZE * 16).map(at).collect();
-        Canvas {
-            color: px.iter().map(|p| p.0.max(Vec3::ZERO).extend(1.0)).collect(),
-            height: px.iter().map(|p| p.1).collect(),
-            rough: px.iter().map(|p| p.2).collect(),
-            ..Self::new()
-        }
+    pub fn solid(f: impl Fn(&mut Walk, Vec2) -> (Vec3, f32, f32) + Sync) -> Self {
+        let mut c = Self::new();
+        let rows = (c.color.par_chunks_mut(SIZE)).zip(c.height.par_chunks_mut(SIZE)).zip(c.rough.par_chunks_mut(SIZE));
+        rows.enumerate().with_min_len(16).for_each_init(Walk::new, |walk, (y, ((color, height), rough))| {
+            for x in 0..SIZE {
+                walk.step();
+                let p = f(walk, Vec2::new(x as f32 + 0.5, y as f32 + 0.5) / SIZE as f32);
+                color[x] = p.0.max(Vec3::ZERO).extend(1.0);
+                (height[x], rough[x]) = (p.1, p.2);
+            }
+        });
+        c
     }
 }
 
@@ -207,9 +208,11 @@ impl Canvas {
         let lo = ends[0].min(ends[1]) - reach;
         let hi = ends[0].max(ends[1]) + reach;
         let px = p.px().min_element();
-        let n3 = |x: f32, y: f32, k: u32| noise3(Vec3::new(x, y, 0.5), l.seed + k);
+        let mut walk = Walk::new();
         let soft = 0.012 + l.half * 0.25;
         for (i, q) in p.pixels(lo, hi) {
+            walk.step();
+            let mut n3 = |x: f32, y: f32, k: u32| walk.noise3(Vec3::new(x, y, 0.5), l.seed + k);
             let d = q - l.base;
             let (x, y) = (d.dot(along), d.dot(across));
             let t = x / l.len;

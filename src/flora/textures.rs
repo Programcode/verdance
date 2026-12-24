@@ -37,7 +37,7 @@ pub fn build(seed: u32) -> Textures {
                 layer::FUNGUS => leaves::fungus(s),
                 _ => leaves::pad(s),
             };
-            pack(&canvas, solid)
+            pack(canvas, solid)
         })
         .collect();
     let (a, d) = layers.into_iter().unzip();
@@ -47,7 +47,7 @@ pub fn build(seed: u32) -> Textures {
             layers: a,
         },
         detail: TextureArray {
-            size: SIZE as u32,
+            size: SIZE as u32 / 2,
             layers: d,
         },
     }
@@ -75,38 +75,29 @@ impl Srgb {
 
 type Mips = Vec<Vec<u8>>;
 
-/// Quantizes a canvas and builds both mip chains.
-fn pack(c: &Canvas, wrap: bool) -> (Mips, Mips) {
+/// Quantizes a canvas and builds both mip chains. The one with the bumps starts at half the size,
+/// which looks the same for a quarter of the memory.
+fn pack(c: Canvas, wrap: bool) -> (Mips, Mips) {
     let n = SIZE;
     let srgb = Srgb::new();
-    let h = |x: i32, y: i32| {
-        let f = |v: i32| {
-            if wrap {
-                v.rem_euclid(n as i32) as usize
-            } else {
-                v.clamp(0, n as i32 - 1) as usize
-            }
-        };
-        c.height[f(y) * n + f(x)]
-    };
-    let mut color = c.color.clone();
+    let Canvas { mut color, height, rough, mut thick, slope } = c;
     if !wrap {
         bleed(&mut color);
     }
-    let mut normal = vec![Vec3::Z; n * n];
-    let mut detail: Vec<Vec4> = (0..n * n)
-        .map(|i| {
-            let (x, y) = ((i % n) as i32, (i / n) as i32);
-            let s = Vec2::new(
-                h(x + 1, y) - h(x - 1, y),
-                h(x, y + 1) - h(x, y - 1),
-            ) * 0.5 * n as f32
-                + c.slope[i];
-            let m = Vec3::new(-s.x, -s.y, 1.0).normalize();
-            normal[i] = m;
-            Vec4::new(m.x, m.y, c.rough[i], c.thick[i])
-        })
-        .collect();
+    // Normal and roughness together.
+    let mut bumps = Vec::with_capacity(n * n);
+    let beside = |i: usize| if wrap { ((i + n - 1) % n, (i + 1) % n) } else { (i.saturating_sub(1), (i + 1).min(n - 1)) };
+    for y in 0..n {
+        let (above, below) = beside(y);
+        let row = |y: usize| &height[y * n..][..n];
+        let (above, here, below) = (row(above), row(y), row(below));
+        for x in 0..n {
+            let (left, right) = beside(x);
+            let i = y * n + x;
+            let s = Vec2::new(here[right] - here[left], below[x] - above[x]) * 0.5 * n as f32 + slope[i];
+            bumps.push(Vec3::new(-s.x, -s.y, 1.0).normalize().extend(rough[i]));
+        }
+    }
 
     let target = color.iter().filter(|c| c.w > 0.5).count() as f32 / color.len() as f32;
     let (mut a, mut d) = (Mips::new(), Mips::new());
@@ -122,58 +113,51 @@ fn pack(c: &Canvas, wrap: bool) -> (Mips, Mips) {
                 k = (0.5 / cut.max(0.06)).clamp(0.5, 8.0);
             }
         }
-        a.push(
-            color
-                .iter()
-                .flat_map(|p| {
-                    let w = if wrap { 1.0 } else { (p.w * k).min(1.0) };
-                    [srgb.get(p.x), srgb.get(p.y), srgb.get(p.z), (w * 255.0 + 0.5) as u8]
-                })
-                .collect(),
-        );
+        let mut bytes = vec![0u8; size * size * 4];
+        for (out, p) in bytes.chunks_exact_mut(4).zip(&color) {
+            let w = if wrap { 1.0 } else { (p.w * k).min(1.0) };
+            out.copy_from_slice(&[srgb.get(p.x), srgb.get(p.y), srgb.get(p.z), (w * 255.0 + 0.5) as u8]);
+        }
+        a.push(bytes);
         // Where averaged normals disagree the surface is rough, not smooth: far leaves must not glint.
-        d.push(
-            (detail.iter().zip(&normal))
-                .flat_map(|(p, n)| {
-                    let u = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                    let len = n.length().max(0.2);
-                    let rough = (p.z * p.z + 1.6 * (1.0 - len)).sqrt();
-                    let n = *n / len;
-                    [u(n.x * 0.5 + 0.5), u(n.y * 0.5 + 0.5), u(rough), u(p.w)]
-                })
-                .collect(),
-        );
+        if size < n {
+            let mut bytes = vec![0u8; size * size * 4];
+            for ((out, p), thick) in bytes.chunks_exact_mut(4).zip(&bumps).zip(&thick) {
+                let u = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let n = p.truncate();
+                let len = n.length().max(0.2);
+                let rough = (p.w * p.w + 1.6 * (1.0 - len)).sqrt();
+                let n = n / len;
+                out.copy_from_slice(&[u(n.x * 0.5 + 0.5), u(n.y * 0.5 + 0.5), u(rough), u(*thick)]);
+            }
+            d.push(bytes);
+        }
         if size == 1 {
             return (a, d);
         }
         // Colour is weighted by coverage so the background never leaks in.
-        let half = |src: &[Vec4], weigh: bool| -> Vec<Vec4> {
-            let m = size / 2;
-            (0..m * m)
-                .map(|i| {
-                    let (x, y) = (i % m * 2, i / m * 2);
-                    let q = [
-                        src[y * size + x],
-                        src[y * size + x + 1],
-                        src[(y + 1) * size + x],
-                        src[(y + 1) * size + x + 1],
-                    ];
-                    if weigh {
-                        let w: f32 = q.iter().map(|c| c.w + 1e-3).sum();
-                        let rgb: Vec3 = q.iter().map(|c| c.truncate() * (c.w + 1e-3)).sum();
-                        (rgb / w).extend(q.iter().map(|c| c.w).sum::<f32>() * 0.25)
-                    } else {
-                        q.iter().sum::<Vec4>() * 0.25
-                    }
-                })
-                .collect()
-        };
-        color = half(&color, !wrap);
-        detail = half(&detail, false);
-        let wide: Vec<Vec4> = normal.iter().map(|n| n.extend(0.0)).collect();
-        normal = half(&wide, false).iter().map(|n| n.truncate()).collect();
+        halve(&mut color, size, |q| {
+            if wrap {
+                return (q[0] + q[1] + q[2] + q[3]) * 0.25;
+            }
+            let w: f32 = q.iter().map(|c| c.w + 1e-3).sum();
+            let rgb: Vec3 = q.iter().map(|c| c.truncate() * (c.w + 1e-3)).sum();
+            (rgb / w).extend(q.iter().map(|c| c.w).sum::<f32>() * 0.25)
+        });
+        halve(&mut bumps, size, |q| (q[0] + q[1] + q[2] + q[3]) * 0.25);
+        halve(&mut thick, size, |q| (q[0] + q[1] + q[2] + q[3]) * 0.25);
         size /= 2;
     }
+}
+
+/// Turns a picture `size` pixels wide into one half as wide, in place.
+fn halve<T: Copy>(v: &mut Vec<T>, size: usize, mean: impl Fn([T; 4]) -> T) {
+    let m = size / 2;
+    for i in 0..m * m {
+        let j = i / m * 2 * size + i % m * 2;
+        v[i] = mean([v[j], v[j + 1], v[j + size], v[j + size + 1]]);
+    }
+    v.truncate(m * m);
 }
 
 /// Spreads leaf colour into the empty pixels around it, from ever coarser averages.

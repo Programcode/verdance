@@ -119,82 +119,146 @@ fn wrap(v: i32, d: i32, n: i32) -> i32 {
     }
 }
 
+/// Random values at the eight corners of a cell, x first.
+fn corners(x: i32, y: i32, z: i32, seed: u32) -> [f32; 8] {
+    std::array::from_fn(|i| {
+        let i = i as i32;
+        unit(lattice(x + (i & 1), y + (i >> 1 & 1), z + (i >> 2), seed))
+    })
+}
+
+#[inline]
+fn between(c: &[f32; 8], fx: f32, fy: f32, fz: f32) -> f32 {
+    let (wx, wy, wz) = (fade(fx), fade(fy), fade(fz));
+    let side = |i: usize| mix(mix(c[i], c[i + 1], wx), mix(c[i + 2], c[i + 3], wx), wy);
+    mix(side(0), side(4), wz) * 2.0 - 1.0
+}
+
 /// Smooth value noise, -1..1.
 pub fn noise3(p: Vec3, seed: u32) -> f32 {
     let ((x, fx), (y, fy), (z, fz)) = (split(p.x), split(p.y), split(p.z));
-    let w = Vec3::new(fade(fx), fade(fy), fade(fz));
-    let c = |dx, dy, dz| unit(lattice(x + dx, y + dy, z + dz, seed));
-    let l = |a, b, t| mix(a, b, t);
-    let a = l(
-        l(c(0, 0, 0), c(1, 0, 0), w.x),
-        l(c(0, 1, 0), c(1, 1, 0), w.x),
-        w.y,
-    );
-    let b = l(
-        l(c(0, 0, 1), c(1, 0, 1), w.x),
-        l(c(0, 1, 1), c(1, 1, 1), w.x),
-        w.y,
-    );
-    l(a, b, w.z) * 2.0 - 1.0
+    between(&corners(x, y, z, seed), fx, fy, fz)
 }
 
 pub fn fbm3(p: Vec3, octaves: u32, seed: u32) -> f32 {
+    octaves_of(p, octaves, |q, o| noise3(q, seed + o * 17))
+}
+
+fn octaves_of(p: Vec3, octaves: u32, mut noise: impl FnMut(Vec3, u32) -> f32) -> f32 {
     let (mut sum, mut amp, mut q) = (0.0, 0.5, p);
     for o in 0..octaves {
-        sum += amp * noise3(q, seed + o * 17);
+        sum += amp * noise(q, o);
         q *= 2.03;
         amp *= 0.5;
     }
     sum
 }
 
-/// Gradient noise that repeats every `period` cells, about -1..1.
-pub fn tile_noise(p: Vec2, period: (i32, i32), seed: u32) -> f32 {
-    let ((x, fx), (y, fy)) = (split(p.x), split(p.y));
-    let (f, w) = (Vec2::new(fx, fy), Vec2::new(fade(fx), fade(fy)));
-    // Sixteen directions are plenty and cost no trigonometry.
-    const DIRS: [(f32, f32); 16] = [
-        (1.0, 0.0), (0.924, 0.383), (0.707, 0.707), (0.383, 0.924),
-        (0.0, 1.0), (-0.383, 0.924), (-0.707, 0.707), (-0.924, 0.383),
-        (-1.0, 0.0), (-0.924, -0.383), (-0.707, -0.707), (-0.383, -0.924),
-        (0.0, -1.0), (0.383, -0.924), (0.707, -0.707), (0.924, -0.383),
-    ];
-    let (x0, y0) = (x.rem_euclid(period.0), y.rem_euclid(period.1));
-    let g = |dx: i32, dy: i32| {
-        let h = lattice(wrap(x0, dx, period.0), wrap(y0, dy, period.1), 0, seed);
-        let d = DIRS[(h >> 13) as usize & 15];
-        d.0 * (f.x - dx as f32) + d.1 * (f.y - dy as f32)
-    };
-    1.5 * mix(
-        mix(g(0, 0), g(1, 0), w.x),
-        mix(g(0, 1), g(1, 1), w.x),
-        w.y,
-    )
+/// Noise for one point after another. Most land in the same cell as the point before, so its
+/// corners are kept instead of being hashed again. Start each point with `step`, and ask for the
+/// same noises in the same order at every one.
+pub struct Walk {
+    flat: [(Key, [[f32; 4]; 2]); 32],
+    solid: [(Key, [f32; 8]); 16],
+    cells: [(Key, [(f32, f32, u32); 9]); 4],
+    next: [usize; 3],
 }
 
-/// `uv` 0..1 covers `period` cells of the first octave.
-pub fn tile_fbm(uv: Vec2, period: (i32, i32), octaves: u32, seed: u32) -> f32 {
-    let (mut sum, mut amp, mut per) = (0.0, 0.5, period);
-    for o in 0..octaves {
-        let p = uv * Vec2::new(per.0 as f32, per.1 as f32);
-        sum += amp * tile_noise(p, per, seed + o * 31);
-        per = (per.0 * 2, per.1 * 2);
-        amp *= 0.5;
+/// Cell and seed.
+type Key = (i32, i32, i32, u32);
+const NOWHERE: Key = (i32::MIN, 0, 0, 0);
+
+impl Walk {
+    pub fn new() -> Self {
+        Walk {
+            flat: [(NOWHERE, [[0.0; 4]; 2]); 32],
+            solid: [(NOWHERE, [0.0; 8]); 16],
+            cells: [(NOWHERE, [(0.0, 0.0, 0); 9]); 4],
+            next: [0; 3],
+        }
     }
-    sum
-}
 
-/// Distance to the nearest and second nearest cell point, and the nearest cell's random value.
-pub fn tile_cells(uv: Vec2, period: (i32, i32), seed: u32) -> (f32, f32, f32) {
-    let p = uv * Vec2::new(period.0 as f32, period.1 as f32);
-    let ((x, fx), (y, fy)) = (split(p.x), split(p.y));
-    let (x0, y0) = (x.rem_euclid(period.0), y.rem_euclid(period.1));
-    let (mut a, mut b, mut id) = (81.0f32, 81.0f32, 0);
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let h = lattice(wrap(x0, dx, period.0), wrap(y0, dy, period.1), 1, seed);
-            let u = dx as f32 + (h & 0xffff) as f32 / 65536.0 - fx;
-            let v = dy as f32 + (h >> 16) as f32 / 65536.0 - fy;
+    pub fn step(&mut self) {
+        self.next = [0; 3];
+    }
+
+    /// `noise3`
+    #[inline]
+    pub fn noise3(&mut self, p: Vec3, seed: u32) -> f32 {
+        let ((x, fx), (y, fy), (z, fz)) = (split(p.x), split(p.y), split(p.z));
+        let slot = &mut self.solid[self.next[1] % 16];
+        self.next[1] += 1;
+        if slot.0 != (x, y, z, seed) {
+            *slot = ((x, y, z, seed), corners(x, y, z, seed));
+        }
+        between(&slot.1, fx, fy, fz)
+    }
+
+    /// `fbm3`
+    pub fn fbm3(&mut self, p: Vec3, octaves: u32, seed: u32) -> f32 {
+        octaves_of(p, octaves, |q, o| self.noise3(q, seed + o * 17))
+    }
+
+    /// Gradient noise that repeats every `period` cells, about -1..1.
+    #[inline]
+    pub fn tile(&mut self, p: Vec2, period: (i32, i32), seed: u32) -> f32 {
+        // Sixteen directions are plenty and cost no trigonometry.
+        const DIRS: [(f32, f32); 16] = [
+            (1.0, 0.0), (0.924, 0.383), (0.707, 0.707), (0.383, 0.924),
+            (0.0, 1.0), (-0.383, 0.924), (-0.707, 0.707), (-0.924, 0.383),
+            (-1.0, 0.0), (-0.924, -0.383), (-0.707, -0.707), (-0.383, -0.924),
+            (0.0, -1.0), (0.383, -0.924), (0.707, -0.707), (0.924, -0.383),
+        ];
+        let ((x, fx), (y, fy)) = (split(p.x), split(p.y));
+        let slot = &mut self.flat[self.next[0] % 32];
+        self.next[0] += 1;
+        if slot.0 != (x, y, 0, seed) {
+            let (x0, y0) = (x.rem_euclid(period.0), y.rem_euclid(period.1));
+            slot.0 = (x, y, 0, seed);
+            for i in 0..4 {
+                let h = lattice(wrap(x0, i & 1, period.0), wrap(y0, i >> 1, period.1), 0, seed);
+                let d = DIRS[(h >> 13) as usize & 15];
+                (slot.1[0][i as usize], slot.1[1][i as usize]) = d;
+            }
+        }
+        let [gx, gy] = &slot.1;
+        let g = |i: usize| gx[i] * (fx - (i & 1) as f32) + gy[i] * (fy - (i >> 1) as f32);
+        let (wx, wy) = (fade(fx), fade(fy));
+        1.5 * mix(mix(g(0), g(1), wx), mix(g(2), g(3), wx), wy)
+    }
+
+    /// `uv` 0..1 covers `period` cells of the first octave.
+    #[inline]
+    pub fn fbm(&mut self, uv: Vec2, period: (i32, i32), octaves: u32, seed: u32) -> f32 {
+        let (mut sum, mut amp, mut per) = (0.0, 0.5, period);
+        for o in 0..octaves {
+            let p = uv * Vec2::new(per.0 as f32, per.1 as f32);
+            sum += amp * self.tile(p, per, seed + o * 31);
+            per = (per.0 * 2, per.1 * 2);
+            amp *= 0.5;
+        }
+        sum
+    }
+
+    /// Distance to the nearest and second nearest cell point, and the nearest cell's random value.
+    #[inline]
+    pub fn cells(&mut self, uv: Vec2, period: (i32, i32), seed: u32) -> (f32, f32, f32) {
+        let p = uv * Vec2::new(period.0 as f32, period.1 as f32);
+        let ((x, fx), (y, fy)) = (split(p.x), split(p.y));
+        let slot = &mut self.cells[self.next[2] % 4];
+        self.next[2] += 1;
+        if slot.0 != (x, y, 0, seed) {
+            let (x0, y0) = (x.rem_euclid(period.0), y.rem_euclid(period.1));
+            slot.0 = (x, y, 0, seed);
+            for (i, c) in slot.1.iter_mut().enumerate() {
+                let (dx, dy) = (i as i32 % 3 - 1, i as i32 / 3 - 1);
+                let h = lattice(wrap(x0, dx, period.0), wrap(y0, dy, period.1), 1, seed);
+                *c = (dx as f32 + (h & 0xffff) as f32 / 65536.0, dy as f32 + (h >> 16) as f32 / 65536.0, h);
+            }
+        }
+        let (mut a, mut b, mut id) = (81.0f32, 81.0f32, 0);
+        for &(cx, cy, h) in &slot.1 {
+            let (u, v) = (cx - fx, cy - fy);
             let d = u * u + v * v;
             if d < a {
                 (b, a, id) = (a, d, h);
@@ -202,6 +266,6 @@ pub fn tile_cells(uv: Vec2, period: (i32, i32), seed: u32) -> (f32, f32, f32) {
                 b = d;
             }
         }
+        (a.sqrt(), b.sqrt(), unit(hash(id ^ 0x77)))
     }
-    (a.sqrt(), b.sqrt(), unit(hash(id ^ 0x77)))
 }
