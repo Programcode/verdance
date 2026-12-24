@@ -88,6 +88,9 @@ struct Ground {
     bank: f32,
     river: f64,
     clearing: f32,
+    /// 1 in the wet gully from the landing down to the water, and 1 along its sides.
+    gully: f32,
+    rim: f32,
     /// 1 on a boulder.
     stone: f32,
 }
@@ -296,7 +299,19 @@ impl Planet {
             slope = slope.max(s);
             stone = smooth(0.02, 0.12, h) * in_valley as f32;
         }
-        Ground { height, slope, hard: cliff, relief, bank, river, clearing, stone }
+        let (mut gully, mut rim) = (0.0, 0.0);
+        if clearing > 0.0 && min_wavelength < 8.0 {
+            let d = DVec2::new(x, y) - self.landing;
+            let (w, r, rise) = wash(d.dot(self.view), d.perp_dot(self.view), at(p, 5.0, self.seed + 125));
+            if w > 0.0 {
+                let fade = (8.0 / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
+                let rise = rise + 0.05 * at(p, 2.3, self.seed + 126);
+                height = noise::lerp(height, height.min(river + rise), w * fade);
+                gully = (w * fade) as f32;
+            }
+            rim = r as f32;
+        }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone }
     }
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
@@ -466,7 +481,7 @@ impl Planet {
 
         // Strips narrower than a sample would show as scattered dots.
         let narrow = |w: f64| (2.0 * w / min_wavelength.max(1.0) - 1.0).clamp(0.0, 1.0) as f32;
-        let river = if g.bank < 10.0 && g.river > h { g.river } else { f64::MIN };
+        let river = if (g.bank < 10.0 || g.gully > 0.0) && g.river > h { g.river } else { f64::MIN };
         let water = if h < 0.0 { 0.0f64.max(river) } else { river };
         let depth = (water - h).max(0.0) as f32;
 
@@ -486,7 +501,7 @@ impl Planet {
         } else {
             0.4 * smooth(2.0, 7.0, g.bank)
         };
-        let bar = bar * (1.0 - 0.9 * tongue);
+        let bar = (bar * (1.0 - 0.9 * tongue.max(g.rim))).max(smooth(0.25, 0.7, g.gully));
         let desert = smooth(0.24, 0.12, climate) * smooth(8.0, 14.0, warmth);
         let sand = beach.max(bar).max(desert * (1.0 - 0.8 * rock)) * (1.0 - snow);
         let trees = smooth(0.32, 0.55, rain + 0.10 * small) * smooth(2.0, 8.0, warmth + 2.0 * small);
@@ -495,6 +510,29 @@ impl Planet {
         let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (0.92 + 0.25 * patch).min(1.0);
         Surface { height: h, water, rock: rock.min(1.0), snow, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river }
     }
+}
+
+/// A shallow gully that rain and floods washed from the landing down to the river, towards the summit. Takes metres
+/// ahead and to the right of the landing and a bit of noise. Returns how much the ground belongs to it, how much to the
+/// green along its sides, and metres its floor lies above the river.
+fn wash(ahead: f64, right: f64, noise: f64) -> (f64, f64, f64) {
+    let length = smoothstep(4.0, 8.5, ahead) * smoothstep(44.0, 36.0, ahead);
+    if length == 0.0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let middle = noise::lerp(3.4, -1.0, smoothstep(8.0, 32.0, ahead)) + 1.5 * (ahead * 0.27).sin();
+    let half = noise::lerp(2.6, 6.5, smoothstep(5.0, 22.0, ahead)) + 1.2 * noise;
+    let off = (right - middle).abs();
+    // Two pools stand in it, as high as the river.
+    let pool = |a: f64, r: f64, long: f64, wide: f64| {
+        let q = DVec2::new((ahead - a) / long, (right - r) / wide).length() + 0.35 * noise;
+        smoothstep(1.15, 0.45, q)
+    };
+    let pools = pool(10.5, 4.0, 3.0, 3.2).max(pool(19.0, 0.8, 4.6, 4.4));
+    let floor = noise::lerp(0.42, 0.10, smoothstep(7.0, 30.0, ahead));
+    let own = smoothstep(half + 2.2, half - 0.6, off).max(pools);
+    let rim = smoothstep(half - 0.2, half + 1.2, off) * smoothstep(half + 6.0, half + 2.5, off);
+    (own * length, rim * length, noise::lerp(floor, -0.16, pools))
 }
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {

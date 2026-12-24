@@ -64,7 +64,6 @@ fn thickness(material: i32) -> f32 {
         case 3: { return 0.045; }
         case 4: { return 0.11; }
         case 5: { return 0.10; }
-        case 6: { return 0.02; }
         case 8: { return 0.20; }
         case 10: { return 0.09; }
         case 11: { return 0.035; }

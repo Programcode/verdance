@@ -306,7 +306,7 @@ const VIEWS: [(f64, f64, f64); 2] = [(0.0, 0.0, 15.0), (30.0, 28.0, 9.0)];
 /// Chosen pieces near the landing that give the ground something to walk towards: metres ahead
 /// and to the right, kind, which shape, scale, and where its long side points, in degrees from
 /// straight ahead to the right.
-const PROPS: [(f64, f64, Kind, usize, f32, f32); 19] = [
+const PROPS: [(f64, f64, Kind, usize, f32, f32); 21] = [
     // A fallen giant along the river bank: low in the landing view, across the walk.
     (47.0, -4.0, Kind::Giant, 2, 0.85, 212.0),
     (41.0, 2.5, Kind::Boulder, 3, 1.1, 30.0),
@@ -317,6 +317,9 @@ const PROPS: [(f64, f64, Kind, usize, f32, f32); 19] = [
     (41.5, 27.5, Kind::Boulder, 0, 1.2, 0.0),
     (21.0, -9.5, Kind::Boulder, 2, 1.8, 120.0),
     (27.0, 12.5, Kind::Log, 0, 1.5, 150.0),
+    // Roots that loop over the bank into the water.
+    (36.0, 20.0, Kind::Giant, 1, 0.26, 15.0),
+    (33.0, 11.0, Kind::Giant, 0, 0.22, 335.0),
     // Driftwood and stones the river left along its edge, some reaching out over it.
     (33.0, -2.0, Kind::Log, 1, 0.8, 24.0),
     (34.0, 0.5, Kind::Log, 2, 0.45, 75.0),
@@ -747,11 +750,30 @@ impl Placement {
         Patch { id, origin, radius, plants, glows }
     }
 
-    /// The chosen fallen giants as rows of round obstacles.
+    /// The chosen giants, logs and boulders as rows of round obstacles.
     fn fallen<'a>(&'a self, planet: &'a Planet) -> impl Iterator<Item = Trunk> + 'a {
         // The first two shapes are arches with room to walk under.
         let first = self.shapes(Kind::Giant).get(2).copied().unwrap_or(usize::MAX);
-        self.props.iter().filter(move |p| p.kind == Kind::Giant && p.shape >= first).flat_map(move |p| {
+        let small = self.props.iter().filter(move |p| matches!(p.kind, Kind::Log | Kind::Boulder) || p.kind == Kind::Giant && p.shape < first && p.scale < 0.6);
+        let small = small.flat_map(move |p| {
+            let plant = &self.plants[p.shape];
+            let (reach, height) = ((plant.crown_radius * p.scale) as f64, plant.height * p.scale);
+            let (at, radius) = match p.kind {
+                Kind::Boulder => (vec![0.0], reach * 0.8),
+                // Only its two feet stand in the way.
+                Kind::Giant => (vec![-0.8 * reach, 0.8 * reach], 0.25),
+                _ => {
+                    let radius = 0.55 * p.scale as f64;
+                    let steps = ((reach - radius) / radius.max(0.3)).ceil().max(1.0);
+                    ((-steps as i32..=steps as i32).map(|i| i as f64 / steps * (reach - radius)).collect(), radius)
+                }
+            };
+            at.into_iter().map(move |along| {
+                let dir = (p.dir + p.along * (along / PLANET_RADIUS)).normalize();
+                Trunk { base: dir * (PLANET_RADIUS + planet.height(dir, 0.0)), radius: radius as f32, height }
+            })
+        });
+        let great = self.props.iter().filter(move |p| p.kind == Kind::Giant && p.shape >= first).flat_map(move |p| {
             let steps = (self.plants[p.shape].crown_radius * p.scale / 1.5) as i32;
             (-steps..=steps).map(move |i| {
                 let dir = (p.dir + p.along * (i as f64 * 1.5 / PLANET_RADIUS)).normalize();
@@ -759,7 +781,8 @@ impl Placement {
                 let radius = if i <= 1 - steps { 4.2 } else { 1.7 };
                 Trunk { base: dir * (PLANET_RADIUS + planet.height(dir, 0.0)), radius: radius * p.scale, height: 2.5 * p.scale }
             })
-        })
+        });
+        small.chain(great)
     }
 
     /// The chosen pieces that lie in this cell.
@@ -826,7 +849,9 @@ impl Placement {
     fn float(&self, planet: &Planet, dir: DVec3, origin: DVec3, sky: f32, rng: &mut Rng) -> Option<Instance> {
         let shapes = self.shapes(Kind::Water);
         let thick = patches(dir, 13.0, 71);
-        if shapes.len() < 4 || thick < 0.5 {
+        // The pools by the landing stay open: they are there to mirror the summit.
+        let open = (dir - self.landing).length() * PLANET_RADIUS < 27.0;
+        if shapes.len() < 4 || thick < 0.5 || open {
             return None;
         }
         let s = planet.surface(dir, 0.0);

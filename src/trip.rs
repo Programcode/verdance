@@ -893,6 +893,28 @@ mod tests {
     }
 
     /// The walk through the forest as it really grows keeps clear of every trunk.
+    /// Logs, boulders and roots chosen for the river bank can't be walked through.
+    #[test]
+    fn driftwood_is_solid() {
+        use crate::flight::{Player, World, test_bodies};
+        use crate::input::Controls;
+        let planet = test_planet();
+        let landing = surface_point(planet, planet.site().landing);
+        let trunks = test_forest().trunks_near(planet, landing, 45.0);
+        let low: Vec<_> = trunks.iter().filter(|t| t.height < 4.0).collect();
+        assert!(low.len() > 20, "only {} low pieces by the landing", low.len());
+        let world = World { bodies: test_bodies(), drawn: None, trunks: &trunks };
+        for t in low {
+            let start = (landing + (t.base - landing) * (1.0 - 4.0 / t.base.distance(landing))).normalize();
+            let mut p = Player::on_foot(planet, start, tangent(t.base.normalize(), start));
+            for _ in 0..90 {
+                p.step(&world, &Controls { travel: dvec2(0.0, 1.0), ..Default::default() }, 1.0 / 30.0);
+            }
+            let (up, away) = (t.base.normalize(), p.eye().position - t.base);
+            assert!((away - up * away.dot(up)).length() > t.radius as f64, "stood inside a log or stone");
+        }
+    }
+
     #[test]
     fn the_walk_goes_round_trees() {
         let planet = test_planet();

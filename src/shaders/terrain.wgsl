@@ -107,20 +107,27 @@ struct Bank {
     ripple: vec2f,
 };
 
+// Only the largest of four, fading out where the next comes close: one material at a time lies on the silt.
+fn strongest(a: vec4f) -> vec4f {
+    let low = min(a.xz, a.yw);
+    let high = max(a.xz, a.yw);
+    let top = max(high.x, high.y);
+    let next = max(max(low.x, low.y), min(high.x, high.y));
+    return select(vec4f(0.0), vec4f(min(top, (top - next) * 1.8)), a == vec4f(top));
+}
+
 fn cover_z_or(b: Bank, sand: f32) -> f32 {
     return max(smoothstep(0.05, 0.5, sand), 1.0 - smoothstep(0.02, 0.12, 1.0 - b.wet));
 }
 
-fn river_bank(s: Spot, rise: f32, edge: f32, patchy: f32, dist: f32, footprint: f32) -> Bank {
+// `wide`, `small` and `fine` are patterns of about 16, 4 and 1 m, around 0.
+fn river_bank(s: Spot, rise: f32, edge: f32, wide: f32, small: f32, fine: f32, dist: f32, footprint: f32) -> Bank {
     var b: Bank;
     b.by = 1.0 - smoothstep(35.0, 70.0, edge);
-    b.here = b.by * (1.0 - smoothstep(90.0, 160.0, dist)) * (1.0 - smoothstep(1.6, 2.6, rise));
+    b.here = b.by * (1.0 - smoothstep(42.0, 75.0, dist)) * (1.0 - smoothstep(1.6, 2.6, rise)) * smoothstep(-1.6, -1.0, rise);
     if b.here <= 0.0 {
         return b;
     }
-    let wide = blotches(s, 23.0) - 0.5;
-    let small = blotches(s, 5.3) - 0.5;
-    let fine = blotches(s, 1.3) - 0.5;
     // Where the damp ends wanders up and down the slope.
     let up_to = rise + wide * 0.55 + small * 0.30 + fine * 0.10;
     b.wet = (1.0 - smoothstep(0.15, 1.35, up_to)) * b.here;
@@ -191,11 +198,11 @@ fn fs(in: Out) -> @location(0) vec4f {
     let land = country(whole, footprint);
     let broad = saturate(mix(blotches(s, 256.0), land, 0.65) * 1.5 - 0.25);
     let uneven = patchy * 0.5 + broad * 0.5 - 0.5;
-    let bar = river_bank(s, in.rise, edge, patchy, dist, footprint);
 
     let forest = cover.w;
     // A second, finer pattern breaks up the first.
-    let small = blotches(s, 4.0) * 0.6 + patchy * 0.4;
+    let step_wide = blotches(s, 4.0);
+    let small = step_wide * 0.6 + patchy * 0.4;
     let shore = max(1.0 - smoothstep(0.2, 1.6, -depth + uneven * 1.2), 1.0 - smoothstep(1.0, 9.0, edge + uneven * 9.0));
     let bank = shore * smoothstep(0.30, 0.55, small + shore * 0.35);
     let seep = 1.0 - smoothstep(2.0, 16.0, edge + uneven * 12.0);
@@ -213,6 +220,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Moss takes the high spots and leaves the rest bare. Ragged at the edge: a last pattern a hand
     // wide decides each tuft.
     let tuft = blotches(s, 1.0) - 0.5;
+    let bar = river_bank(s, in.rise, edge, patchy - 0.5, step_wide - 0.5, tuft, dist, footprint);
     let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive - shore * 0.8 - hollow) * 0.9;
     let pebbles = bank * (1.0 - cover.z) * step(depth, 60.0) * (1.0 - bar.here);
     let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17, 0.36, steep)) + uneven * 0.35 * step(0.02, cover.x + steep));
@@ -236,18 +244,22 @@ fn fs(in: Out) -> @location(0) vec4f {
         // From high up only the sunlit tops are left to see.
         * mix(1.0, 1.6, smoothstep(12000.0, 45000.0, dist));
     // From the ground up. Kept in vectors: an array indexed in a loop lives in slow memory.
-    let low_amounts = vec4f(1.0, litter, tangle, green);
+    // The river swept its silt clean of what lies on a forest floor.
+    let swept = 1.0 - bar.here * smoothstep(0.02, 0.15, cover.z);
+    let low_amounts = vec4f(1.0, litter * swept, tangle * swept, green);
     let middle_amounts = vec4f(pebbles, cover.z, bare, bare * grown);
     // Close to a river the last three are what lies on its bank. From afar they are treetops and snow.
     let on_bank = bar.here > 0.0 && painted <= 0.0;
     let lying = vec3f(bar.crust, bar.wrack, bar.stones) * cover_z_or(bar, cover.z);
-    let high_amounts = vec4f(ledge, select(vec3f(crown, crown * 0.5, snow), lying, on_bank));
+    // Where the green ends its roots are washed bare and hang over the mud.
+    let fringe = 0.9 * bar.here * smoothstep(0.08, 0.35, cover.z) * (1.0 - smoothstep(0.65, 0.97, cover.z)) * smoothstep(-0.25, 0.10, tuft + small - 0.5);
+    let high_amounts = select(vec4f(ledge, crown, crown * 0.5, snow), strongest(vec4f(max(ledge, fringe), lying)), on_bank);
     // From the top down, find the first layer that still shows.
     var first = 11;
     var seen = 1.0;
     for (; first > 0; first--) {
         seen *= 1.0 - pick_amount(first, low_amounts, middle_amounts, high_amounts);
-        if seen < 0.01 {
+        if seen < select(0.01, 0.06, on_bank) {
             break;
         }
     }
@@ -262,7 +274,8 @@ fn fs(in: Out) -> @location(0) vec4f {
         switch i {
             case 1: { layer.material = LITTER; }
             case 2: { layer.material = ROOTS; layer.period = 8.0; }
-            case 3, 8: { layer.material = MOSS; layer.tint = mossy; }
+            case 3: { layer.material = MOSS; layer.tint = mossy; }
+            case 8: { if on_bank && fringe > ledge { layer.material = ROOTS; layer.period = 5.0; layer.tint = vec3f(0.75, 0.74, 0.70); } else { layer.material = MOSS; layer.tint = mossy; } }
             case 4: { layer.material = STONES; }
             case 5: { layer.material = SAND; layer.tint = mix(plain, SILT, bar.by); }
             case 6: { layer.material = ROCK; layer.period = block; }
@@ -275,6 +288,10 @@ fn fs(in: Out) -> @location(0) vec4f {
         var at = s;
         if layer.turned {
             at = Spot(s.p.yxz, s.dx.yxz, s.dy.yxz, s.n.yxz, s.eye.yxz, s.sun.yxz, 0.0);
+        }
+        if i > first {
+            // Thin scatterings need no depth of their own.
+            at.close *= smoothstep(0.10, 0.30, amount);
         }
         var b = matter(at, layer.material, layer.period);
         if layer.turned {
@@ -290,9 +307,9 @@ fn fs(in: Out) -> @location(0) vec4f {
             continue;
         }
         var share = cover_share(g, b, layer.amount);
-        if i == 2 {
+        if i == 2 || layer.material == ROOTS {
             // Only the roots themselves, not the earth they were drawn with.
-            share = saturate(tangle * 1.6 * smoothstep(0.25, 0.6, b.height + tangle * 0.35));
+            share = saturate(amount * 1.6 * smoothstep(0.25, 0.6, b.height + amount * 0.35));
         } else if layer.turned {
             share = layer.amount;
         }
@@ -395,10 +412,10 @@ fn fs(in: Out) -> @location(0) vec4f {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);
         around += sky_radiance(reflect(-v, up)) * shine * river;
     }
-    if film > 0.01 || bar.wet > 0.1 {
+    if film > 0.01 || bar.wet > 0.2 {
         // Puddles and wet silt mirror the sky, and low down the dark trees across the river.
         let nv = saturate(dot(n, v));
-        let shine = (0.02 + 0.98 * pow(1.0 - nv, 5.0)) * mix(0.22 * bar.wet * smoothstep(-0.05, 0.0, in.rise) * (1.0 - bare), 1.0, film);
+        let shine = (0.02 + 0.98 * pow(1.0 - nv, 5.0)) * mix(0.27 * max(bar.wet - 0.2, 0.0) * smoothstep(-0.05, 0.0, in.rise) * (1.0 - bare), 1.0, film);
         let ray = reflect(-v, n);
         let mirrored = normalize(ray + up * max(0.02 - dot(ray, up), 0.0));
         let trees = 1.0 - smoothstep(0.16, 0.46, dot(mirrored, up));
