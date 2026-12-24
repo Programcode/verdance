@@ -541,20 +541,21 @@ fn fs(in: Out) -> @location(0) vec4f {
     g.rough = mix(g.rough, 0.22, river);
 
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
-    // Here and there a grain of snow throws the sun straight back.
+    // Looking into the sun, a rare grain of snow at your feet catches it.
     var sparkle = 0.0;
-    if snow > 0.4 && high_range > 0.5 && dist < 45.0 && in.rise > 0.03 {
+    let into_sun = smoothstep(0.0, 0.7, -dot(v, frame.sun_dir));
+    if snow > 0.4 && high_range > 0.5 && dist < 12.0 && into_sun > 0.0 && in.rise > 0.03 {
         let fine = exp2(clamp(ceil(log2(min(length(s.dx), length(s.dy)) * 1.1)), -8.0, -4.0));
         let grain = floor(s.p.xy / fine);
         let faces = normalize(vec3f(hash12(grain) - 0.5, hash12(grain + 91.0) - 0.5, 0.45 * hash12(grain + 53.0) + 0.02));
         let half_way = normalize(s.eye + s.sun);
-        sparkle = smoothstep(0.988, 0.998, dot(faces, half_way)) * snow * (1.0 - smoothstep(12.0, 45.0, dist));
+        sparkle = smoothstep(0.9965, 0.9997, dot(faces, half_way)) * snow * into_sun * (1.0 - smoothstep(3.0, 12.0, dist));
     }
     let open = saturate(g.open * (1.0 - 0.9 * max(hollow, 0.0)));
     let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, ground) * cloud_shadow(in.pos);
     // The ground's own shape decides whether light arrives at all, the detail how much.
     let facing = saturate(dot(n, frame.sun_dir)) * smoothstep(-0.05, 0.12, dot(ground, frame.sun_dir));
-    let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)) + sparkle * 1.6);
+    let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)) + sparkle * 0.5);
     var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * sky_open(in.pos) + glow_light(in.pos, n)) * open;
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);
