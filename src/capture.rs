@@ -20,6 +20,7 @@ use crate::input::Device;
 use crate::pilot::{Pilot, Stage};
 use crate::planet::Planet;
 use crate::renderer::Renderer;
+use crate::hard_trip::HardTrip;
 use crate::storm;
 use crate::terrain::TerrainStats;
 use crate::anywhere;
@@ -44,6 +45,7 @@ capture --out DIR
   --anywhere             twelve spots all over the planet, from 120 km, 2 km and the ground, instead
   --ship                 the trip to the ship
   --helm                 the trip with the ship to another world
+  --hard                 quick looks round and a fast drop, to find smears and trails
   --storm                the flight through the great storm
   --from S --to S        part of the trip
   --size 1280x720        picture size
@@ -69,6 +71,7 @@ struct Options {
     anywhere: bool,
     jungle: bool,
     storm: bool,
+    hard: bool,
     from: f64,
     to: f64,
     live: bool,
@@ -82,6 +85,7 @@ struct Options {
 #[derive(Serialize)]
 struct Metrics {
     adapter: String,
+    settings: String,
     /// Software frame times say nothing about a real graphics card.
     software: bool,
     size: (u32, u32),
@@ -155,6 +159,7 @@ fn parse(args: &[String]) -> Options {
         anywhere: false,
         jungle: false,
         storm: false,
+        hard: false,
         to: f64::INFINITY,
         live: false,
         samples: 2,
@@ -216,6 +221,7 @@ fn parse(args: &[String]) -> Options {
             "--helm" => o.away = Some(away_trip::HELM),
             "--range" => o.range = true,
             "--storm" => o.storm = true,
+            "--hard" => o.hard = true,
             "--anywhere" => o.anywhere = true,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
@@ -247,6 +253,8 @@ pub fn run(args: &[String]) {
     if o.samples > 0 {
         renderer.clouds.set_quality(&gpu, &renderer.targets, crate::clouds::Quality::Still);
     }
+    let settings = format!("{}, {} frames averaged into each picture, on {}", renderer.settings(), o.samples.max(1), gpu.adapter.get_info().name);
+    println!("{settings}");
     let target = Readback::new(&gpu, o.size);
     if let Some(seed) = o.curious {
         return wander(&gpu, Sun::bodies(planet), &mut renderer, &target, &o, seed);
@@ -258,6 +266,8 @@ pub fn run(args: &[String]) {
         away_trip::script(Sun::bodies(planet.clone()), to)
     } else if o.anywhere {
         Box::new(anywhere::Anywhere::new(planet.clone()))
+    } else if o.hard {
+        Box::new(HardTrip(Trip::through(&planet, &renderer.forest.placement)))
     } else if o.storm {
         Box::new(storm::StormTrip::new(planet.clone()))
     } else if o.range {
@@ -331,6 +341,7 @@ pub fn run(args: &[String]) {
     let worst = |get: fn(&FrameMetrics) -> f64| frames.iter().map(get).fold(0.0, f64::max);
     let metrics = Metrics {
         adapter: gpu.adapter.get_info().name,
+        settings,
         software: gpu.software,
         size: o.size,
         fps: o.fps,

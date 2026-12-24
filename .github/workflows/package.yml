@@ -194,7 +194,7 @@ jobs:
       - run: cargo build --profile fast
       - run: command -v ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg
       - name: Draw every frame
-        run: ./target/fast/verdance capture --out frames --fps 30 --samples 0 --live-streaming --size 1280x720 --jpeg $ARGUMENTS > capture.log
+        run: ./target/fast/verdance capture --out frames --fps 30 --samples 0 --live-streaming --size 1440x900 --jpeg $ARGUMENTS > capture.log
       - name: Join them
         run: |
           mkdir film

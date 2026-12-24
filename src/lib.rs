@@ -15,6 +15,7 @@ pub mod flight;
 pub mod flora;
 pub mod forest;
 pub mod gpu;
+pub mod hard_trip;
 pub mod hud;
 pub mod input;
 pub mod lander;

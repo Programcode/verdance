@@ -258,10 +258,25 @@ impl Renderer {
         self.render(gpu, &view, &nowhere);
         self.forest.clear();
         self.bare = bare;
+        self.cut();
+        // No wait: the graphics card gets on with it while the first view loads.
+    }
+
+    /// The next frame has nothing to do with the last one.
+    pub fn cut(&mut self) {
         self.previous = None;
         self.post.cut = true;
         self.clouds.start_over();
-        // No wait: the graphics card gets on with it while the first view loads.
+    }
+
+    /// Everything that decides how good the picture is, in words.
+    pub fn settings(&self) -> String {
+        let (picture, drawn) = (self.quality.picture_size(self.output_size), self.targets.size);
+        format!(
+            "picture {}x{}, scene drawn at {}x{} (scale {}), clouds {}, shadows {} x {}, {:?}",
+            picture.0, picture.1, drawn.0, drawn.1, self.quality.render_scale, self.clouds.settings(),
+            self.quality.shadow_levels, self.quality.shadow_resolution, self.quality
+        )
     }
 
     pub fn resize(&mut self, gpu: &Gpu, size: (u32, u32)) {

@@ -359,6 +359,12 @@ impl Clouds {
         self.age = 0;
     }
 
+    pub fn settings(&self) -> String {
+        let b = self.quality.budget();
+        let blend = if self.quality == Quality::Still { "each frame alone" } else { "blended over frames" };
+        format!("{:?} ({} steps, 1/{} size, 1 of {} pixels a frame, {blend})", self.quality, b.steps, b.scale, b.pattern * b.pattern)
+    }
+
     /// Forget earlier frames, after a cut.
     pub fn start_over(&mut self) {
         self.age = 0;
