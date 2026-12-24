@@ -81,6 +81,9 @@ pub struct Stream {
     free_pages: Vec<u32>,
     infos: Vec<CellInfo>,
     time: f64,
+    /// How far each shape reaches from its middle at scale 1, and the most any plant so far does.
+    pub reaches: Vec<f32>,
+    pub widest: f32,
     pub plants: wgpu::Buffer,
     pub cell_buffer: wgpu::Buffer,
 }
@@ -127,6 +130,8 @@ impl Stream {
             free_pages: (0..PAGES as u32).rev().collect(),
             infos: vec![Zeroable::zeroed(); CELLS],
             time: f64::MIN,
+            reaches: Vec::new(),
+            widest: 0.0,
             plants: storage("plants", PAGES * PAGE * size_of::<Instance>()),
             cell_buffer: storage("forest cells", CELLS * size_of::<CellInfo>()),
         }
@@ -234,6 +239,9 @@ impl Stream {
         };
         for p in &mut patch.plants {
             p.cell = slot as u32;
+            let scale = (p.yaw_scale >> 16) as f32 / 4096.0;
+            let reach = self.reaches.get((p.shape_sky_random & 0xfff) as usize).copied().unwrap_or(f32::MAX);
+            self.widest = self.widest.max(scale * reach);
         }
         let tallest = LAYERS[patch.id.layer as usize].tallest as f32;
         let mut pages = Vec::new();

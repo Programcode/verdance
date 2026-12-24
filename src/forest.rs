@@ -192,7 +192,7 @@ impl Forest {
         });
         let (mut flora, saved) = growing.join().expect("the plants could not grow");
         let placement = Arc::new(Placement::new(&planet, place::plants(&flora)));
-        let stream = Stream::new(device, planet.clone(), placement.clone());
+        let mut stream = Stream::new(device, planet.clone(), placement.clone());
 
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("plant vertices"),
@@ -248,6 +248,7 @@ impl Forest {
             }
         }
         let bins = args.len() as u32 / 2;
+        stream.reaches = shapes.iter().map(|s| s.reach).collect();
         let shape_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("plant shapes"),
             contents: bytemuck::cast_slice(&shapes),
@@ -400,6 +401,11 @@ impl Forest {
                 toward: c.sun.as_vec3().extend(texel * 9.0),
             };
             let v = &mut self.shadows[c.index];
+            // Nothing that grows is big enough to show in the widest maps.
+            if self.stream.widest < uniform.toward.w {
+                v.pages.clear();
+                continue;
+            }
             v.prepare(gpu, &self.stream, globals.view.eye, uniform, &self.args, encoder);
             v.pick(&self.cull, encoder);
         }

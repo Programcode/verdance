@@ -50,7 +50,18 @@ const CANOPY: i32 = 7;
 const ROOTS: i32 = 8;
 
 // How much closer things stand out: metres from lowest to highest point of each material.
-var<private> thickness: array<f32, 9> = array(0.30, 0.0, 0.07, 0.045, 0.11, 0.10, 0.02, 0.0, 0.20);
+fn thickness(material: i32) -> f32 {
+    switch material {
+        case 0: { return 0.30; }
+        case 2: { return 0.07; }
+        case 3: { return 0.045; }
+        case 4: { return 0.11; }
+        case 5: { return 0.10; }
+        case 6: { return 0.02; }
+        case 8: { return 0.20; }
+        default: { return 0.0; }
+    }
+}
 
 // Position in the face's own frame: metres along u, along v, and above sea level.
 struct Spot {
@@ -105,7 +116,7 @@ fn matter(s: Spot, layer: i32, period: f32) -> Matter {
             p = s.p.xy;
             dx = s.dx.xy;
             dy = s.dy.xy;
-            let tall = thickness[layer] * s.close;
+            let tall = thickness(layer) * s.close;
             if tall > 0.001 && share > 0.3 {
                 let sunk = sink(s, layer, p, k, tall);
                 p = sunk.xy;
