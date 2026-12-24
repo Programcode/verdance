@@ -579,9 +579,9 @@ impl Planet {
         let mut steeper = 1.0;
         // Ledges come and go along a cliff.
         let broken = 0.25 + 0.75 * smoothstep(-0.45, 0.35, at(p, 520.0, self.seed + 146));
-        for (i, (bed, strength)) in [(230.0, 0.42), (71.0, 0.42), (19.0, 0.85), (6.1, 0.8)].into_iter().take(if small > 0.0 { 4 } else { 2 }).enumerate() {
+        for (i, (bed, strength)) in [(230.0, 0.42), (71.0, 0.42), (19.0, 0.6), (6.1, 0.5)].into_iter().take(if small > 0.0 { 4 } else { 2 }).enumerate() {
             // A bed on a cliff is much narrower than it is thick.
-            let fade = (bed * if i < 2 { 0.3 } else { 0.6 } / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
+            let fade = (bed * if i < 2 { 0.3 } else { 0.45 } / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
             if fade == 0.0 {
                 break;
             }
