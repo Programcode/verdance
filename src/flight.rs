@@ -31,6 +31,9 @@ const FARTHEST: f64 = 9.0e7;
 /// Seconds per e-fold of distance while landing: from orbit, and straight in from space.
 const LANDING_PACE: f64 = 8.6;
 const ARRIVING_PACE: f64 = 5.5;
+/// Metres: how far out a landing lines up, and the height of the tallest trees.
+const OPENING: f64 = 110.0;
+const TREETOPS: f64 = 80.0;
 
 /// Everything there is to fly to and stand on. Tests and distant flight use the
 /// bodies themselves. Near the ground the app passes what is drawn, so feet meet
@@ -165,7 +168,8 @@ struct Course {
 
 #[derive(Clone, Copy, Debug)]
 enum Goal {
-    Land { landmark: DVec3, landing: DVec3 },
+    /// `way` is the side to come in from.
+    Land { landmark: DVec3, landing: DVec3, way: DVec3 },
     Orbit { look_back: DVec3 },
     /// Leave this body and cross to another. Becomes a landing once that one is nearer.
     Cross { to: usize },
@@ -686,13 +690,18 @@ impl Player {
         let roof = if self.level { up } else { self.roof };
         let start = smooth(course.time / 5.0);
         let (velocity, target, pace) = match course.goal {
-            Goal::Land { landmark, landing } => {
+            Goal::Land { landmark, landing, way } => {
                 let base = ground.radius() + ground.body.height(landing, 0.0);
                 let height = (position.length() - base).max(0.0);
                 let range = ground.arc(up, landing);
-                // Swing in from the side that puts the landmark behind the landing.
+                // Swing in from the side that puts the landmark behind the landing. Close by,
+                // curl round to the open side and drop onto the spot from there.
                 let onward = tangent(landmark - landing * landmark.dot(landing), landing);
-                let gate = ground.over(landing, -onward, range * 0.45 * smooth(range / 400.0));
+                let from = tangent(up - landing * up.dot(landing), landing);
+                let round = 1.0 - smooth((from.dot(way) - 0.86) / 0.13);
+                let aside = way * OPENING * round * smooth((height - 25.0) / 50.0);
+                let gate = aside - onward * range * 0.45 * smooth((range - 150.0) / 400.0);
+                let gate = ground.over(landing, gate.normalize_or(way), gate.length());
                 let towards = if range > 1.0 { tangent(gate - up * gate.dot(up), up) } else { DVec3::ZERO };
                 // The last stretch closes faster, so the lander arrives rather than hovers.
                 let near = 1.0 - smooth((height - 15.0) / 120.0);
@@ -700,6 +709,10 @@ impl Player {
                 let down = height * (course.height_rate + near * 0.2) + 0.5;
                 // Hold height until the spot is close enough to drop onto.
                 let hold = smooth(1.6 - range / (height * 6.0 + 12.0));
+                // Stay over the treetops until the open side is reached.
+                let near_trees = if self.body == PLANET { smooth((range - 25.0) / 85.0) } else { 0.0 };
+                let above = smooth((height - TREETOPS * near_trees) / 25.0);
+                let hold = hold * (1.0 + (above - 1.0) * smooth(near_trees * 3.0));
                 let pace = (along.hypot(down)).max(4.0);
                 // Coming in from space both could ask for more than the lander has.
                 let limit = if course.arriving && clear > 10_000.0 { (top_speed(clear) / pace).min(1.0) } else { 1.0 };
@@ -1203,12 +1216,26 @@ fn landing_course(ground: &Ground, position: DVec3, landmark: DVec3, landing: DV
     let range = ground.arc(position.normalize(), landing).max(150.0);
     let time = ((height.hypot(range) / 25.0).ln() * pace).max(12.0);
     Course {
-        goal: Goal::Land { landmark, landing },
+        goal: Goal::Land { landmark, landing, way: way_in(ground, landing, landmark) },
         time: 0.0,
         range_rate: (range / 60.0).ln().max(0.5) / time,
         height_rate: (height / 14.0).ln().max(0.5) / time,
         arriving: false,
     }
+}
+
+/// The side to land from: over open water if there is some, else with the landmark ahead.
+fn way_in(ground: &Ground, landing: DVec3, landmark: DVec3) -> DVec3 {
+    let onward = tangent(landmark, landing);
+    let right = onward.cross(landing);
+    let side = |i: usize| DQuat::from_axis_angle(landing, i as f64 * std::f64::consts::TAU / 24.0) * right;
+    let open = |way: DVec3| {
+        let wet = |i: &i32| ground.depth(ground.over(landing, way, 20.0 * *i as f64)) > 0.0;
+        // Coming from behind keeps the landmark in view, so that breaks ties.
+        (2..10).filter(wet).count() as f64 - way.dot(onward) * 1.5
+    };
+    let best = (0..24).map(side).max_by(|a, b| open(*a).total_cmp(&open(*b))).unwrap();
+    if open(best) > 3.0 { best } else { -onward }
 }
 
 /// Dry, flat ground near a place.

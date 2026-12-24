@@ -92,16 +92,30 @@ const fn air(time: f64, back: f64, side: f64, height: f64) -> AirKey {
     AirKey { time, back, side, height }
 }
 
-const DOWN: [AirKey; 9] = [
+const DOWN: [AirKey; 11] = [
     air(0.0, 900_000.0, -190_000.0, 560_000.0),
     air(12.0, 560_000.0, -100_000.0, 400_000.0),
     air(26.0, 82_000.0, -16_000.0, 98_000.0),
     air(52.0, 40_000.0, -10_500.0, 21_000.0),
     air(68.0, 13_000.0, -5_600.0, 5_400.0),
     air(80.0, 4_200.0, -900.0, 1_150.0),
-    air(91.0, 620.0, -30.0, 150.0),
-    air(97.0, 45.0, 0.0, 17.0),
+    air(91.0, 364.0, -30.0, 172.0),
+    air(92.5, 234.0, -15.0, 135.0),
+    air(96.8, 42.0, 0.0, 37.0),
+    air(98.2, 11.6, 0.0, 13.0),
     air(TOUCHDOWN, 0.0, 0.0, COCKPIT),
+];
+
+/// The way in swings out to the open side, over the tallest trees and down along
+/// the river, so nothing stands between the eye and the summit. Seconds, then
+/// metres onward and towards the open side, on top of `DOWN`.
+const SWING: [(f64, f64, f64); 6] = [
+    (80.0, 0.0, 0.0),
+    (92.2, 103.0, 122.0),
+    (96.8, 47.0, 36.5),
+    (98.2, 16.5, 14.0),
+    (99.2, 3.4, 3.2),
+    (TOUCHDOWN, 0.0, 0.0),
 ];
 
 const UP: [AirKey; 7] = [
@@ -432,8 +446,12 @@ impl<'a> Trip<'a> {
 
     /// How much of the summit and the wall under it can be seen past the trees, 0 to 1.
     fn summit_shows(&self, p: DVec2) -> f64 {
+        self.summit_shows_from(p, self.planet.height(self.spot(p), 0.0) + EYE)
+    }
+
+    /// The same from an eye that many metres above sea level.
+    fn summit_shows_from(&self, p: DVec2, eye: f64) -> f64 {
         let dir = self.spot(p);
-        let eye = self.planet.height(dir, 0.0) + EYE;
         let to = self.summit - dir * (PLANET_RADIUS + eye);
         let rise = to.dot(dir) / (to - dir * to.dot(dir)).length();
         let middle = dvec2(to.dot(self.onward), to.dot(self.right)).normalize();
@@ -582,7 +600,11 @@ impl<'a> Trip<'a> {
         let far = |get: fn(&AirKey) -> f64| {
             curve(keys.iter().map(|k| (k.time, (get(k) / 6.0).asinh())), time).sinh() * 6.0
         };
-        let p = dvec2(-far(|k| k.back), far(|k| k.side));
+        let mut p = dvec2(-far(|k| k.back), far(|k| k.side));
+        if time <= TOUCHDOWN {
+            p.x += curve(SWING.iter().map(|k| (k.0, k.1)), time);
+            p.y += curve(SWING.iter().map(|k| (k.0, k.2)), time) * self.open;
+        }
         Some((self.spot(p), far(|k| k.height)))
     }
 
@@ -839,6 +861,28 @@ mod tests {
             }
         }
         println!("sharpest view change {:.4} rad/s at {:.1} s", worst.1, worst.0);
+    }
+
+    /// From the descent to touchdown the ridge stays in sight past the forest as it really grows.
+    #[test]
+    fn trees_never_hide_the_ridge_on_the_way_in() {
+        let trip = Trip::through(test_planet(), test_forest());
+        let (mut least, mut near) = (1.0f64, f64::MAX);
+        for i in 0..=200 {
+            let time = 80.0 + i as f64 * 0.1;
+            let (eye, _, _) = trip.place(time);
+            let level = eye - trip.landing * eye.dot(trip.landing);
+            let p = dvec2(level.dot(trip.onward), level.dot(trip.right));
+            let height = eye.length() - PLANET_RADIUS;
+            least = least.min(trip.summit_shows_from(p, height));
+            for (at, c) in trip.crowns.iter().filter(|(_, c)| !c.solid) {
+                let over = (height - c.top).max(c.low - height).max(0.0);
+                near = near.min((at.distance(p) - c.radius).max(0.0).hypot(over));
+            }
+        }
+        println!("ridge shows at least {least:.2}, nearest leaves {near:.1} m");
+        assert!(least > 0.75, "trees hide the ridge: {least}");
+        assert!(near > 3.0, "leaves {near} m from the eye");
     }
 
     /// The walk through the forest as it really grows keeps clear of every trunk.
