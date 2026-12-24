@@ -512,6 +512,7 @@ impl Ground for MoonGround {
             river: f64::MIN,
             rock: step(0.42, 0.75, g.slope.length()),
             snow: g.fresh.min(0.8),
+            cold: 0.0,
             sand: g.low,
             forest: g.rust,
             moisture: 0.0,

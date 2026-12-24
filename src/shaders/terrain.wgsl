@@ -87,6 +87,53 @@ fn forest_roof(p: vec2f, footprint: f32) -> Roof {
     return roof;
 }
 
+// Ridges and gullies of mountains too far away, or too smooth, to show their own.
+struct Peaks {
+    // Rise over run.
+    lean: vec2f,
+    // Gullies to crests, around 0.
+    crest: f32,
+};
+
+// A random direction for each corner of a lattice.
+fn heading(c: vec2f) -> vec2f {
+    let a = hash12(c) * 6.2832;
+    return vec2f(cos(a), sin(a));
+}
+
+fn peaks(p: vec2f, footprint: f32) -> Peaks {
+    var out = Peaks(vec2f(0.0), 0.0);
+    var size = 11000.0;
+    var weight = 0.26;
+    var turn = vec2f(0.8, 0.6);
+    for (var i = 0; i < 5; i++) {
+        // Noise with its slope, folded at the middle into a rounded crest.
+        let q = vec2f(p.x * turn.x - p.y * turn.y, p.x * turn.y + p.y * turn.x) / size + f32(i) * 31.7;
+        let c = floor(q);
+        let f = q - c;
+        let u = f * f * (3.0 - 2.0 * f);
+        let du = 6.0 * f * (1.0 - f);
+        let g0 = heading(c);
+        let g1 = heading(c + vec2f(1.0, 0.0));
+        let g2 = heading(c + vec2f(0.0, 1.0));
+        let g3 = heading(c + vec2f(1.0, 1.0));
+        let h = vec4f(dot(g0, f), dot(g1, f - vec2f(1.0, 0.0)), dot(g2, f - vec2f(0.0, 1.0)), dot(g3, f - 1.0));
+        let cross = h.x - h.y - h.z + h.w;
+        let n = 1.9 * (h.x + u.x * (h.y - h.x) + u.y * (h.z - h.x) + u.x * u.y * cross);
+        let slope = 1.9 * (g0 + u.x * (g1 - g0) + u.y * (g2 - g0) + u.x * u.y * (g0 - g1 - g2 + g3) + du * (u.yx * cross + h.yz - h.x));
+        let bent = sqrt(n * n + 0.015);
+        // Small ridges run off the big ones, and leave the valley floors smooth.
+        let own = weight * (1.0 - smoothstep(size * 0.2, size * 0.7, footprint)) * (0.55 + 0.9 * max(out.crest + 0.25, 0.0));
+        let fold = slope * (-n / bent) * own;
+        out.lean += vec2f(fold.x * turn.x + fold.y * turn.y, fold.y * turn.x - fold.x * turn.y);
+        out.crest += (0.50 - bent) * own;
+        turn = vec2f(turn.x * 0.28 - turn.y * 0.96, turn.x * 0.96 + turn.y * 0.28);
+        size *= 0.37;
+        weight *= 0.72;
+    }
+    return out;
+}
+
 // Sand beside a river is silt: grey and brown, not beach.
 const SILT: vec3f = vec3f(0.56, 0.64, 0.76);
 
@@ -228,7 +275,17 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Distant forest is the tops of its trees.
     let painted = smoothstep(CANOPY_NEAR, CANOPY_FAR, dist);
     let crown = saturate((forest * 1.25 - 0.2) * 2.2 - 0.4) * painted;
-    let snow = saturate(cover.y * 1.4 + uneven * 0.5 * step(0.01, cover.y)) * (1.0 - smoothstep(0.25, 0.45, steep));
+    // Snow lies where it is cold enough, longer in gullies and on shaded sides, never on steep faces.
+    var peak = Peaks(vec2f(0.0), 0.0);
+    var snow = 0.0;
+    if cover.y > 0.004 {
+        peak = peaks(whole, footprint);
+        let high = smoothstep(1500.0, 3500.0, in.height_morph.x);
+        peak.lean *= high;
+        let sunny = -dot(peak.lean, s.sun.xy);
+        let lies = cover.y + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
+        snow = smoothstep(0.22, 0.46, lies) * (1.0 - smoothstep(0.25, 0.45, steep));
+    }
 
     // Rock keeps structure at every distance by fading between ever larger copies of itself.
     let octave = clamp(log2(dist / 11.0) * 0.5, -1.0, 4.999);
@@ -282,7 +339,7 @@ fn fs(in: Out) -> @location(0) vec4f {
             case 7: { layer.material = ROCK; layer.period = min(block * 4.0, 4096.0); layer.turned = true; }
             case 9: { if on_bank { layer.material = CRUST; layer.period = 3.0; layer.tint = vec3f(0.88, 0.91, 0.95); } else { layer.material = CANOPY; layer.period = 128.0; layer.tint = leafy; } }
             case 10: { if on_bank { layer.material = LITTER; layer.tint = vec3f(1.15, 1.0, 0.82); } else { layer.material = CANOPY; layer.period = 256.0; layer.turned = true; layer.tint = leafy; } }
-            case 11: { if on_bank { layer.material = STONES; layer.period = 2.6; layer.tint = vec3f(0.64, 0.67, 0.68); } else { layer.material = SNOW; layer.period = 4.0; } }
+            case 11: { if on_bank { layer.material = STONES; layer.period = 2.6; layer.tint = vec3f(0.64, 0.67, 0.68); } else { layer.material = SNOW; layer.period = 4.0; layer.tint = vec3f(0.70, 0.66, 0.61); } }
             default: {}
         }
         var at = s;
@@ -331,6 +388,11 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
     // Rock grown large is only a hint of shape.
     g.n = normalize(mix(g.n, s.n, bare * saturate(octave * 0.12)));
+
+    if cover.y > 0.004 {
+        // From the air. On foot the ground's own bumps are enough.
+        g.n = normalize(g.n - vec3f(peak.lean * smoothstep(1500.0, 6000.0, dist), 0.0));
+    }
 
     let wall = bare * smoothstep(0.12, 0.45, steep) * (1.0 - snow);
     if wall > 0.01 {

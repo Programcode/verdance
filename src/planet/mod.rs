@@ -32,6 +32,8 @@ pub struct Surface {
     pub water: f64,
     pub rock: f32,
     pub snow: f32,
+    /// 0 where snow never lies to 1 where nothing keeps it off. The shader decides where between.
+    pub cold: f32,
     pub sand: f32,
     /// Tree cover, 0 to 1.
     pub forest: f32,
@@ -493,6 +495,7 @@ impl Planet {
         let scree = smooth(0.42, 0.62, g.slope + 0.35 * small + 0.25 * patch) * smooth(0.01, 0.12, g.hard);
         let rock = bare.max(scree * 0.9).max(0.85 * g.stone).max(g.hard * smooth(0.35, 0.8, g.slope)).max(high * 0.75 * smooth(0.12, 0.45, g.slope + 0.2 * g.relief));
         let snow = smooth(-0.5, -5.0, warmth + 2.0 * small) * smooth(1.5, 0.8, g.slope);
+        let cold = ((2.0 - warmth - small) / 18.0).clamp(0.0, 1.0);
         let beach = smooth(7.0, 2.5, h as f32 + 2.0 * small) * smooth(0.25, 0.1, g.slope) * (h > -30.0) as u32 as f32 * narrow(140.0);
         let bar = smooth(1.5, 0.7, (h - g.river).min(1e6) as f32) * smooth(40.0, 20.0, g.bank) * narrow(30.0);
         // The green comes down to the water in tongues, and creeps over what the river leaves alone.
@@ -508,7 +511,7 @@ impl Planet {
         let hold = smooth(1.35, 0.75, g.slope) * (1.0 - 0.85 * rock);
         let dry = smooth(1.5, 7.0, g.bank) * smooth(0.6, 2.0, h as f32) * (depth == 0.0) as u32 as f32;
         let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (0.92 + 0.25 * patch).min(1.0);
-        Surface { height: h, water, rock: rock.min(1.0), snow, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river }
+        Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river }
     }
 }
 

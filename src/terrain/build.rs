@@ -70,7 +70,7 @@ pub struct TileData {
     pub water_bounds: [Vec4; 4],
     /// Slope along the face's u and v axes, as half floats.
     pub relief: Vec<[u16; 2]>,
-    /// Rock, snow, sand, forest.
+    /// Rock, cold (young dust on the moon), sand, forest.
     pub cover: Vec<[u8; 4]>,
     /// Moisture, hollowness, water depth, distance to the river bank.
     pub extra: Vec<[u8; 4]>,
@@ -246,7 +246,7 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
 
     let cover = to_cover(side, |k| {
         let s = &samples[k];
-        [s.rock, s.snow, s.sand, s.forest].map(unorm)
+        [s.rock, if body.has_air() { s.cold } else { s.snow }, s.sand, s.forest].map(unorm)
     });
     let mut extra = to_cover(side, |k| {
         let s = &samples[k];
