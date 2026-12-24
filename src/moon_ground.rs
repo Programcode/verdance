@@ -9,7 +9,7 @@ use glam::{DVec3, IVec3, Vec3};
 use crate::body::Ground;
 use crate::moon::Moon;
 use crate::planet::Surface;
-use crate::planet::noise::{hash, simplex, smoothstep};
+use crate::planet::noise::{at, hash, simplex, smoothstep};
 
 /// Size classes of craters in the sky's picture, and the first class's cells per radius.
 const PICTURE: usize = 8;
@@ -31,6 +31,18 @@ pub struct MoonGround {
     landing: DVec3,
     /// Height of the ground at the landing.
     pad: f64,
+    /// The crater you land beside is younger and deeper than its neighbours.
+    young: Option<Young>,
+}
+
+/// A crater that has not had time to wear down. Its middle, and the way from the landing across it.
+struct Young {
+    middle: DVec3,
+    onward: DVec3,
+    right: DVec3,
+    landing: DVec3,
+    /// Metres from the middle to the crest.
+    radius: f64,
 }
 
 /// The ground at one point.
@@ -112,14 +124,18 @@ impl MoonGround {
         let c = DVec3::new(-0.20, -0.26, 0.945).normalize();
         let b = c.cross(a).normalize();
         let axes = [b.cross(c).normalize(), b, c].map(|v| east * v.x + north * v.y + home * v.z);
-        let mut ground = Self { moon, axes, landing: home, pad: f64::NAN };
-        ground.landing = ground.find_landing(home, sun);
-        ground.pad = ground.wild(ground.landing, 60.0).height;
+        let mut ground = Self { moon, axes, landing: home, pad: f64::NAN, young: None };
+        let (landing, metres) = ground.find_landing(home, sun);
+        ground.landing = landing;
+        ground.pad = ground.wild(landing, 60.0).height;
+        let onward = home.reject_from(landing).normalize();
+        let middle = (landing + onward * (metres * 1.002 / ground.moon.radius)).normalize();
+        ground.young = Some(Young { middle, onward, right: onward.cross(landing), landing, radius: metres });
         ground
     }
 
-    /// The rim of a wide bowl, with the planet standing over the far side and the sun low.
-    fn find_landing(&self, home: DVec3, sun: DVec3) -> DVec3 {
+    /// The rim of a wide bowl, with the planet standing over the far side and the sun low. Then the bowl's radius in metres.
+    fn find_landing(&self, home: DVec3, sun: DVec3) -> (DVec3, f64) {
         let world = |n: Vec3| (0..3).map(|i| self.axes[i] * n[i] as f64).sum::<DVec3>().normalize();
         let face = |d: DVec3| Vec3::new(d.dot(self.axes[0]) as f32, d.dot(self.axes[1]) as f32, d.dot(self.axes[2]) as f32);
         let side = home.any_orthonormal_vector();
@@ -152,8 +168,8 @@ impl MoonGround {
         found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.x.total_cmp(&b.1.x)));
         found.dedup_by(|a, b| a.1.distance(b.1) < 1e-6);
         // Of the best, the one that is flat enough and has nothing standing in front of the planet.
-        let judged = found.iter().take(80).map(|(score, spot, wide)| (score + self.trouble(*spot, home, *wide), *spot));
-        judged.min_by(|a, b| a.0.total_cmp(&b.0)).map_or(home, |f| f.1)
+        let judged = found.iter().take(80).map(|(score, spot, wide)| (score + self.trouble(*spot, home, *wide), *spot, *wide));
+        judged.min_by(|a, b| a.0.total_cmp(&b.0)).map_or((home, 5_000.0), |f| (f.1, f.2))
     }
 
     fn trouble(&self, spot: DVec3, home: DVec3, wide: f64) -> f64 {
@@ -179,8 +195,8 @@ impl MoonGround {
         let mut out = self.wild(dir, min_wavelength);
         // A level place to set down, with its small dents left in.
         let near = dir.distance(self.landing) * self.moon.radius;
-        if near < 55.0 && self.pad.is_finite() {
-            out.height += (self.pad - self.wild(dir, min_wavelength.max(60.0)).height) * smoothstep(55.0, 13.0, near);
+        if near < 45.0 && self.pad.is_finite() {
+            out.height += (self.pad - self.wild(dir, min_wavelength.max(60.0)).height) * smoothstep(45.0, 13.0, near);
         }
         out
     }
@@ -256,8 +272,84 @@ impl MoonGround {
             metres += (v * fade * 0.022) as f64 * wave;
             out.slope += s * fade * 0.022;
         }
+        if let Some(young) = &self.young
+            && dir.distance_squared(young.middle) < (young.radius * 1.7 / radius).powi(2)
+        {
+            let (h, slope, fresh) = young.at(dir, radius, min_wavelength);
+            metres += h;
+            let slope = DVec3::new(slope.dot(self.axes[0]), slope.dot(self.axes[1]), slope.dot(self.axes[2]));
+            out.slope += slope.as_vec3();
+            out.fresh = out.fresh.max(fresh);
+        }
         out.height = metres;
         out
+    }
+}
+
+/// Summits on the far rim as seen from the landing: degrees right of the planet, height, and how far their foot reaches.
+/// The gap in the middle is the planet's.
+const SUMMITS: [(f64, f64, f64); 8] =
+    [(-57.0, 260.0, 900.0), (-41.0, 340.0, 1_250.0), (-26.0, 520.0, 1_500.0), (-17.5, 230.0, 800.0), (19.0, 300.0, 1_000.0), (30.0, 470.0, 1_450.0), (38.5, 280.0, 850.0), (54.0, 380.0, 1_200.0)];
+
+impl Young {
+    /// What this crater adds to the ground: height, rise over run in world axes, and bright dust.
+    fn at(&self, dir: DVec3, moon: f64, min_wavelength: f64) -> (f64, DVec3, f32) {
+        let seen = |wave: f64| (wave / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
+        let p = dir * moon;
+        let away = (dir - self.middle) * moon;
+        let dist = away.length();
+        let out = away / dist.max(1.0);
+        let from_pad = dir.distance(self.landing) * moon;
+        // The crest wanders, except where you land.
+        let free = smoothstep(150.0, 1_800.0, from_pad);
+        let wander = free * (190.0 * at(p, 3_100.0, 760) + 70.0 * at(p, 1_050.0, 761) * seen(1_000.0));
+        let inward = self.radius + wander - dist;
+        let (mut height, mut slope) = (0.0, 0.0);
+
+        // The wall gives way gently at the crest, then falls at some 30 degrees. Slabs of it have slid and lie as terraces.
+        const DEEP: f64 = 1_320.0;
+        const WIDE: f64 = 3_700.0;
+        let t = inward - 10.0;
+        if t > 0.0 {
+            let (t, soft) = if t < 60.0 { (t * t / 120.0, t / 60.0) } else { (t - 30.0, 1.0) };
+            let u = t / WIDE;
+            let slabs = smoothstep(0.06, 0.20, u) * smoothstep(1.0, 0.75, u) * smoothstep(-0.35, 0.35, at(p, 2_600.0, 762)) * seen(900.0);
+            let turn = std::f64::consts::TAU * (u * 3.6 + 0.35 * at(p, 4_200.0, 763));
+            let u2 = (u + 0.72 * slabs * turn.sin() / (std::f64::consts::TAU * 3.6)).clamp(0.0, 1.0);
+            let left = 1.0 - u2;
+            height -= DEEP * (1.0 - left.powf(1.25));
+            slope += DEEP / WIDE * 1.25 * left.powf(0.25) * (1.0 + 0.72 * slabs * turn.cos()) * soft;
+        }
+        // Rock that sprang back in the middle: two low, lumpy hills.
+        for (east, north, tall, wide) in [(-420.0, 260.0, 300.0, 900.0), (520.0, -330.0, 190.0, 700.0)] {
+            let r = (away - self.right * east - self.onward * north).length() / wide;
+            if r < 1.0 {
+                let lumpy = 1.0 + 0.30 * at(p, 700.0, 764) * seen(700.0);
+                height += tall * (1.0 - r * r).powi(2) * lumpy;
+            }
+        }
+        // The rim: low waves all round, and summits left and right of the planet.
+        let crest = smoothstep(-1_500.0, -150.0, inward) * smoothstep(900.0, 100.0, inward) * free;
+        height += crest * (70.0 * at(p, 1_700.0, 765) + 30.0 * at(p, 560.0, 766) * seen(560.0));
+        let mut lean = DVec3::ZERO;
+        for (degrees, tall, wide) in SUMMITS {
+            let (s, c) = f64::to_radians(degrees).sin_cos();
+            // Along that line of sight to where it meets the rim again.
+            let far = 2.0 * self.radius * c * 1.04;
+            let from = (dir - self.landing) * moon - (self.onward * c + self.right * s) * far;
+            let from = from - dir * from.dot(dir);
+            let r = from.length();
+            if r < wide {
+                // Ridges run down from the top.
+                let ribs = 1.0 - 0.28 * (at(p, 620.0, 767) * seen(620.0)).abs() * smoothstep(0.0, 0.4, r / wide) * 2.0;
+                let left = 1.0 - r / wide;
+                let blunt = (left * left + 0.0004).sqrt() - 0.02;
+                height += tall * blunt.max(0.0).powf(1.35) * ribs;
+                lean -= from / r.max(1.0) * (tall / wide * 1.35 * left.powf(0.35));
+            }
+        }
+        let bright = 0.42 * smoothstep(-0.35, 0.0, inward / self.radius) * smoothstep(0.55, 0.15, inward / self.radius);
+        (height, out * slope + lean, bright as f32 * free as f32)
     }
 }
 
@@ -452,7 +544,8 @@ mod tests {
     fn far_and_near_show_the_same_craters() {
         let m = moon();
         let (e, n) = (m.landing().any_orthonormal_vector(), m.landing().cross(m.landing().any_orthonormal_vector()));
-        for (min, allowed) in [(40.0, 8.0), (600.0, 90.0), (6_000.0, 700.0)] {
+        // The young crater is half as deep as the coarsest detail is wide, so a point there says less about its surroundings.
+        for (min, allowed) in [(40.0, 8.0), (600.0, 90.0), (6_000.0, 900.0)] {
             for i in 0..60 {
                 let at = |x: f64, y: f64| (m.landing() + (e * x + n * y) / m.radius()).normalize();
                 let (s, c) = (i as f64 * 2.4).sin_cos();
@@ -479,6 +572,25 @@ mod tests {
             let turn = glam::DQuat::from_axis_angle(spot, k as f64 * 0.785) * side;
             let h = m.height((spot + turn * (12.0 / m.radius())).normalize(), 0.0);
             assert!((h - m.height(spot, 0.0)).abs() < 1.5);
+        }
+    }
+
+    /// Flight stands just over the crest for the look back at the planet.
+    #[test]
+    fn the_young_crater_is_deep_and_its_crest_can_be_walked() {
+        // The very place the trip lands.
+        let m = crate::trip::Sun::bodies(std::sync::Arc::new(crate::planet::Planet::new(1))).moon;
+        let spot = m.landing();
+        let onward = (-m.center()).normalize().reject_from(spot).normalize();
+        let right = onward.cross(spot);
+        let at = |ahead: f64, aside: f64| m.height((spot + (onward * ahead + right * aside) / m.radius()).normalize(), 0.5) - m.height(spot, 0.0);
+        let deepest = (20..80).map(|i| at(i as f64 * 100.0, 0.0)).fold(0.0, f64::min);
+        assert!((-2_300.0..-1_300.0).contains(&deepest), "{deepest} m deep");
+        for side in [-10.0, 0.0, 10.0] {
+            for i in 0..35 {
+                let step = at(i as f64 * 2.0 + 2.0, side) - at(i as f64 * 2.0, side);
+                assert!(step.abs() / 2.0 < 1.0, "a step of {step} m over 2 m, {} m out", i * 2);
+            }
         }
     }
 }

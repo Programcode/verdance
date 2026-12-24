@@ -386,6 +386,8 @@ fn moon(planet: &Arc<Planet>, out: &str, wanted: &dyn Fn(&str) -> bool) {
     let site = planet.site();
     let onward = site.landmark.reject_from(site.landing).normalize();
     let sun = (site.landing * 0.26 + onward.cross(site.landing) * 0.955 - onward * 0.13).normalize();
+    // The planet has turned a little by the time the scripted trip gets there.
+    let sun = glam::DQuat::from_rotation_y(-240.0 * std::f64::consts::TAU / 86_400.0) * sun;
     let t = Instant::now();
     let bodies = Bodies::new(planet.clone(), sun);
     let ground = &*bodies.moon;
@@ -393,6 +395,22 @@ fn moon(planet: &Arc<Planet>, out: &str, wanted: &dyn Fn(&str) -> bool) {
     let (landing, home) = (ground.landing(), -ground.center().normalize());
     let degrees = |a: f64| a.clamp(-1.0, 1.0).asin().to_degrees();
     println!("moon landing: planet {:.1} degrees up, sun {:.1} degrees up, planet {:.0}% lit", degrees(landing.dot(home)), degrees(landing.dot(sun)), 50.0 - 50.0 * home.dot(sun));
+    if wanted("moon-profile") {
+        let spot = ground.landing();
+        let onward = (-ground.center()).normalize().reject_from(spot).normalize();
+        for m in [0.0, 20.0, 30.0, 40.0, 60.0, 100.0, 200.0, 500.0, 1000.0, 1500.0, 2500.0, 4000.0, 6000.0, 8000.0, 10_000.0, 11_000.0, 12_000.0, 14_000.0f64] {
+            let h = |m: f64| ground.height((spot + onward * (m / ground.radius())).normalize(), 1.0);
+            println!("moon profile {m:>6} m out: {:>6.0} m, {:>3.0} degrees", h(m) - h(0.0), ((h(m + 5.0) - h(m - 5.0)) / 10.0).atan().to_degrees());
+        }
+        // The steepest two metres anywhere on the way over the crest.
+        let right = onward.cross(spot);
+        let h = |x: f64, y: f64| ground.height((spot + (onward * x + right * y) / ground.radius()).normalize(), 0.0);
+        for from in [0.0, 14.0, 25.0, 35.0, 45.0, 60.0] {
+            let steps = (0..1600).map(|k| (from + (k % 40) as f64 * 0.375, (k / 40) as f64 - 20.0));
+            let worst = steps.map(|(x, y)| ((h(x + 1.0, y) - h(x - 1.0, y)).hypot(h(x, y + 1.0) - h(x, y - 1.0)) / 2.0, x, y)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            println!("steepest from {from} m on: {:.2} at {:.0} m out, {:.0} m aside", worst.0, worst.1, worst.2);
+        }
+    }
     if wanted("moon-speed") {
         let n = 60_000;
         for (name, spread, min) in [("boots", 100.0, 0.0), ("10 m and up", 1e4, 10.0), ("1 km and up", 1e6, 1000.0)] {
@@ -456,6 +474,8 @@ fn moon(planet: &Arc<Planet>, out: &str, wanted: &dyn Fn(&str) -> bool) {
         ("moon-stand", from(0.0, 0.0, 1.7), from(3000.0, 0.0, 900.0), 1.2),
         ("moon-crest", from(13.0, 0.0, 1.7), from(4000.0, 1200.0, 300.0), 1.3),
         ("moon-behind", from(-900.0, 300.0, 160.0), from(3000.0, 0.0, 200.0), 1.2),
+        ("moon-back", from(30.0, 0.0, 1.7), from(9_000.0, 0.0, 700.0), 1.35),
+        ("moon-rim", from(-2_500.0, 2_500.0, 1_800.0), from(6_000.0, 0.0, -1_200.0), 1.2),
         ("moon-high", from(-30_000.0, 0.0, 14_000.0), from(8_000.0, 0.0, 0.0), 1.2),
     ] {
         if wanted(name) {

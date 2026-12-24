@@ -2064,6 +2064,7 @@ dependencies = [
  "ab_glyph",
  "bytemuck",
  "crossbeam-channel",
+ "flate2",
  "gilrs",
  "glam",
  "image",
