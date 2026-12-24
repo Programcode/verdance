@@ -37,6 +37,7 @@ pub const SPOTS: &[Spot] = &[
     Spot { name: "the high meadow", look: |p| p.meadow(), land: Some(|p| p.meadow()), from: None, wide: 0.0, below: 60_000.0 },
     // Over the open bay, past the stacks and not between them.
     Spot { name: "the beach", look: |p| p.beach().1, land: Some(|p| p.beach().0), from: Some((0.35, 0.94)), wide: 45_000.0, below: ANY_HEIGHT },
+    Spot { name: "the eye of the storm", look: |_| crate::storm::middle(), land: None, from: None, wide: 150_000.0, below: ANY_HEIGHT },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
