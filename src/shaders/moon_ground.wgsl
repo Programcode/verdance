@@ -35,7 +35,13 @@ fn fs(in: Out) -> @location(0) vec4f {
     // From space the sky's picture stretches the relief so mountains show. So does this, until you come close.
     let far = smoothstep(0.15, 2.0, dist / frame.moon.w);
     let lie = lie_of(in, up, slope * mix(1.0, 1.6, far));
-    let s = spot_of(in, up, v, lie);
+    var s = spot_of(in, up, v, lie);
+    // Away from the middle of the picture both sides of a pixel run off into the distance, and textures would be read as if
+    // it were wide too. Turned so one runs along it and the other across, they are read as sharp as they can be.
+    let turn = 0.5 * atan2(2.0 * dot(s.dx, s.dy), dot(s.dx, s.dx) - dot(s.dy, s.dy) + 1e-20);
+    let along = s.dx * cos(turn) + s.dy * sin(turn);
+    s.dy = s.dy * cos(turn) - s.dx * sin(turn);
+    s.dx = along;
 
     var albedo = moon_albedo(cover.z, cover.w, cover.y);
 
