@@ -78,6 +78,8 @@ struct Drawn {
     instance: u32,
     /// Eye-relative bounds of each quarter.
     bounds: [Vec4; 4],
+    /// The same for the water above it.
+    water: [Vec4; 4],
 }
 
 /// What the ground costs, for metrics.json.
@@ -549,7 +551,9 @@ impl Terrain {
             }
             if quarters != 0 {
                 let bounds = data.quarters.map(|b| (b.center - self.eye).as_vec3().extend(b.radius as f32));
-                drawn.push(Drawn { id, quarters, instance: 0, bounds });
+                let offset = (data.origin - self.eye).as_vec3().extend(0.0);
+                let water = data.water_bounds.map(|b| b + offset);
+                drawn.push(Drawn { id, quarters, instance: 0, bounds, water });
             }
         }
         // Nearest first, so hidden ground is rejected before it is shaded.
@@ -811,7 +815,7 @@ impl Terrain {
     fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4, shaded: bool) -> (u32, u32) {
         let mut count = (0, 0);
         let mut body = None;
-        self.for_each_visible(matrix, |d, quarters| {
+        self.for_each_visible(matrix, |d| &d.bounds, |d, quarters| {
             if shaded && body != Some(d.id.body) {
                 body = Some(d.id.body);
                 let air = self.globes[d.id.body as usize].body.has_air();
@@ -855,12 +859,14 @@ impl Terrain {
         }
     }
 
-    fn for_each_visible(&self, matrix: &Mat4, mut f: impl FnMut(&Drawn, u8)) {
+    /// Tiles with quarters whose `bounds` are in view, and which quarters.
+    fn for_each_visible(&self, matrix: &Mat4, bounds: impl Fn(&Drawn) -> &[Vec4; 4], mut f: impl FnMut(&Drawn, u8)) {
         let planes = side_planes(matrix);
         for d in &self.drawn {
+            let bounds = bounds(d);
             let quarters = (0..4)
                 .filter(|q| d.quarters >> q & 1 == 1)
-                .filter(|q| planes.iter().all(|p| p.dot(d.bounds[*q].xyz().extend(1.0)) > -d.bounds[*q].w))
+                .filter(|q| planes.iter().all(|p| p.dot(bounds[*q].xyz().extend(1.0)) > -bounds[*q].w))
                 .fold(0, |mask, q| mask | 1 << q);
             if quarters != 0 {
                 f(d, quarters);
@@ -872,7 +878,7 @@ impl Terrain {
     pub(crate) fn draw_water(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) {
         self.bind_indices(pass, SLOTS);
         let grid = (QUADS * QUADS / 4 * 6) as u32;
-        self.for_each_visible(matrix, |d, quarters| {
+        self.for_each_visible(matrix, |d| &d.water, |d, quarters| {
             let Some(slot) = self.tiles[&d.id].water_slot else { return };
             self.bind_tile(pass, d, &self.water_vertices, slot * SIDE * SIDE * size_of::<WaterVertex>());
             for q in (0..4).filter(|q| quarters >> q & 1 == 1) {
@@ -892,7 +898,7 @@ impl Terrain {
 
     pub(crate) fn has_water(&self, matrix: &Mat4) -> bool {
         let mut any = false;
-        self.for_each_visible(matrix, |d, _| any |= self.tiles[&d.id].water_slot.is_some());
+        self.for_each_visible(matrix, |d| &d.water, |d, _| any |= self.tiles[&d.id].water_slot.is_some());
         any
     }
 }

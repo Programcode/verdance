@@ -65,6 +65,9 @@ pub struct TileData {
     /// Quads folded along the other diagonal, from the bottom right corner to the top left.
     pub folds: Vec<bool>,
     pub water: Option<Vec<WaterVertex>>,
+    /// Bounds of the water in each quarter, which can lie far above the ground: centre relative to
+    /// `origin` and radius. A quarter without water has a radius of minus infinity.
+    pub water_bounds: [Vec4; 4],
     /// Slope along the face's u and v axes, as half floats.
     pub relief: Vec<[u16; 2]>,
     /// Rock, snow, sand, forest.
@@ -257,12 +260,14 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
     let ground: Vec<f32> = world.iter().map(|w| w.1).collect();
     let water =
         body.has_air().then(|| water_mesh(body, id, origin, parent, quad, &surface, &ground)).flatten();
+    let water_bounds = std::array::from_fn(|q| water_quarter(water.as_deref().unwrap_or_default(), q));
     TileData {
         id,
         origin,
         verts,
         folds,
         water,
+        water_bounds,
         relief,
         cover,
         extra,
@@ -394,6 +399,24 @@ fn water_mesh(
             })
             .collect(),
     )
+}
+
+/// Bounds of the water in one quarter, both shapes included.
+fn water_quarter(water: &[WaterVertex], q: usize) -> Vec4 {
+    let half = QUADS / 2;
+    let points = || {
+        let inside = |v: &&WaterVertex| {
+            let (i, j) = (v.grid[0] as usize, v.grid[1] as usize);
+            v.wet > 0.0 && i.abs_diff((q & 1) * QUADS) <= half && j.abs_diff((q >> 1) * QUADS) <= half
+        };
+        water.iter().filter(inside).flat_map(|v| [Vec3::from(v.pos), Vec3::from(v.coarse)])
+    };
+    let (lo, hi) = points().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    if lo.x > hi.x {
+        return Vec3::ZERO.extend(f32::NEG_INFINITY);
+    }
+    let mid = (lo + hi) * 0.5;
+    mid.extend(points().map(|p| p.distance(mid)).fold(0.0, f32::max))
 }
 
 /// Damp level ground holds water where it dips below its own average.
