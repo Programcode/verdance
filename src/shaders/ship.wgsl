@@ -199,7 +199,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
     rough = clamp(rough, 0.08, 1.0);
     // Lamps show as gleams on whatever is smooth. Their soft light is already in the corners.
     var gleam = vec3f(0.0);
-    if in.light.w < 0.5 && rough < 0.75 {
+    if in.light.w < 0.2 && rough < 0.75 {
         let mirror = reflect(-v, n);
         let sharp = 2.0 / pow(rough, 4.0);
         for (var i = 0u; i < u32(shadow.sun.w); i++) {

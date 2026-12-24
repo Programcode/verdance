@@ -130,11 +130,12 @@ impl Ship {
         // Nobody sees the ship in the first minute, so the start does not wait for it.
         let (send, making) = channel();
         let sun = (berth.rotation.inverse() * sun).as_vec3();
+        let planet = (berth.rotation.inverse() * -berth.position.normalize()).as_vec3();
         std::thread::spawn(move || {
             let build = &*BUILT;
             // Two threads of its own leave the rest to the ground and the plants of the first view.
             let threads = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("no threads for the ship's lamps");
-            let light = threads.install(|| lamps::bake(build, sun));
+            let light = threads.install(|| lamps::bake(build, sun, planet));
             send.send(pack(build, &light)).ok();
         });
         let device = &gpu.device;
