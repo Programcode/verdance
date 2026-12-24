@@ -156,23 +156,27 @@ jobs:
             git checkout -q "$GITHUB_SHA"
           fi
           cargo build --profile fast && cp target/fast/verdance new
-      - name: Before
-        if: inputs.base != ''
+      - name: Busy
         run: |
-          ./base bench --cold descending
-          ./base bench --out numbers/before.json --pictures numbers/before $ARGUMENTS
-      - name: A cold descent, part by part
+          mkdir -p numbers; cp new power
+          B="--size 1440x900 --frames 60"
+          ./new bench $B --shot orbit --shot break --shot approach --shot landing --shot canopy --shot walk --shot crossing --shot moonland --shot emberland --shot corridor --shot window --shot lift --shot platform --shot helm --shot globes --shot halfway --shot stormunder --shot jungle-thick --out numbers/places.json --pictures numbers/pictures | tee numbers/places.txt
+          TILT=1 ./new bench $B --shot walk --shot landing --shot jungle-thick --out numbers/up.json --pictures numbers/up | tee numbers/up.txt
+          SCALES=1 ./new bench $B --shot walk --shot landing --shot corridor --shot orbit --out numbers/scales.json | tee numbers/scales.txt
+      - name: Play
         run: |
-          ./new bench --cold descending
-          ./new bench --cold walking
-      - name: Now
-        run: /usr/bin/time -l ./new bench --out numbers/now.json --pictures numbers/now $ARGUMENTS
-      - name: Minutes on end
-        if: inputs.minutes != ''
-        env: { MINUTES: '${{ inputs.minutes }}' }
-        run: |
-          ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-laptop.json
-          VERDANCE_QUALITY=high ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-high.json
+          app=power.app/Contents; mkdir -p $app/MacOS $app/Resources; cp power $app/MacOS/verdance; cp packaging/Info.plist $app/; VERDANCE_CACHE=$PWD/$app/Resources $app/MacOS/verdance planet; codesign --force --sign - power.app
+          open power.app --stdout $PWD/numbers/play.log --stderr $PWD/numbers/play.log; sleep 1
+          P=$(pgrep -x verdance); [ -n "$P" ]
+          trap 'kill $P 2>/dev/null || true' EXIT
+          busy() { a=$(ps -o cputime= -p $P); sleep $2; b=$(ps -o cputime= -p $P); echo "BUSY $1: $a -> $b in $2 s"; ioreg -r -d 1 -c IOAccelerator | grep -o '"Device Utilization %"=[0-9]*' | head -1; tail -1 numbers/play.log; }
+          { sleep 24
+          busy play 10
+          open -a TextEdit; sleep 2; busy "another app in front" 8
+          osascript -e 'tell application "System Events" to set visible of process "verdance" to false' || echo "could not hide"
+          sleep 2; busy hidden 10
+          open power.app; sleep 3; busy "play again" 8; } | tee numbers/play.txt
+          kill $P; grep ROUNDS numbers/play.log
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: numbers, path: numbers }

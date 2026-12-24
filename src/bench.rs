@@ -268,6 +268,30 @@ pub fn run(args: &[String]) {
             shots.push(shot);
         }
     }
+    if std::env::var("SCALES").is_ok() {
+        let size = renderer.output_size();
+        let target = Readback::new(&gpu, size);
+        for (name, from, _) in &wanted {
+            for scale in [0.75f32, 0.675, 0.6075, 0.5] {
+                renderer.set_scale(&gpu, scale);
+                let shot = measure(&gpu, &mut renderer, trip_of(name), &target, (name, *from, false), size, 60);
+                println!("SCALE {name} {scale} drawn {:?} frame {:.1} slow {:.1} cpu {:.1} gpu sum {:.1}", shot.drawn, shot.frame_ms.median, shot.frame_ms.worst_1_percent, shot.cpu_ms.median, shot.gpu_total_ms);
+            }
+            // The step itself, in the middle of play.
+            let trip = trip_of(name);
+            let output = target.view();
+            let mut line = String::new();
+            for i in 0..90 {
+                let start = Instant::now();
+                if i % 30 == 10 { renderer.set_scale(&gpu, [0.75, 0.675, 0.6075][i / 30]); }
+                renderer.render(&gpu, &trip.view(*from), &output);
+                wait(&gpu, None);
+                if (8..14).contains(&(i % 30)) { write!(line, " {:.0}{}", start.elapsed().as_secs_f64() * 1e3, if i % 30 == 10 { "*" } else { "" }).unwrap(); }
+            }
+            println!("STEP {name}{line}");
+        }
+        renderer.set_scale(&gpu, 0.75);
+    }
     let mut endurance = Vec::new();
     if steady > 0.0 {
         endurance = endure(&gpu, &mut renderer, trip, steady);
@@ -299,7 +323,10 @@ fn measure(
     size: (u32, u32),
     frames: usize,
 ) -> Shot {
-    let still = trip.view(from);
+    let mut still = trip.view(from);
+    if std::env::var("TILT").is_ok() {
+        still.rotation = (still.rotation * glam::DQuat::from_rotation_x(0.9)).normalize();
+    }
     let view_at = |i: usize| {
         let view = trip.view(from + i as f64 * STEP);
         if moving { view } else { View { eye: still.eye, rotation: still.rotation, fov_y: still.fov_y, ..view } }

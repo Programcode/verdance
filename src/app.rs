@@ -198,6 +198,17 @@ impl App {
     }
 
     fn draw(&mut self) {
+        {
+            // Temporary: how often we go round, and how often a picture is shown.
+            use std::sync::atomic::AtomicU32;
+            static ROUNDS: AtomicU32 = AtomicU32::new(0);
+            static SECOND: AtomicU32 = AtomicU32::new(0);
+            ROUNDS.fetch_add(1, Relaxed);
+            let now = self.began.elapsed().as_secs() as u32;
+            if SECOND.swap(now, Relaxed) != now {
+                eprintln!("ROUNDS {now} s: {} rounds, {} shown, {}", ROUNDS.swap(0, Relaxed), SHOWN.swap(0, Relaxed), if self.settled { "play" } else { "opening" });
+            }
+        }
         let Some(s) = &mut self.screen else { return };
         let whole = s.last.elapsed().as_secs_f64();
         let dt = whole.min(0.1);
@@ -381,6 +392,7 @@ fn present(
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
             draw(&t.texture.create_view(&Default::default()));
             gpu.queue.present(t);
+            SHOWN.fetch_add(1, Relaxed);
             return true;
         }
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -390,6 +402,8 @@ fn present(
     }
     false
 }
+
+static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 struct Tour {
     watch: Watch,
