@@ -7,7 +7,7 @@
 
 use crate::flora::{Flora, Kind};
 use crate::shadow::Glow;
-use crate::planet::{PLANET_RADIUS, Planet, east_north_up};
+use crate::planet::{PLANET_RADIUS, Planet, Surface, east_north_up};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Quat, Vec3, Vec4};
 use std::f64::consts::FRAC_PI_4;
@@ -125,6 +125,8 @@ struct Giant {
     hash: u64,
     slope: f32,
     up: Vec3,
+    /// 1 at the edge of a river, 0 away from it.
+    shore: f32,
 }
 
 const FACES: [(DVec3, DVec3, DVec3); 6] = [
@@ -283,6 +285,9 @@ struct Hero {
     shape: usize,
     scale: f32,
     yaw: f32,
+    /// Added to its up direction.
+    lean: Vec3,
+    shore: f32,
 }
 
 /// Metres towards the landmark and to the right of the landing spot, which canopy shape, scale,
@@ -334,6 +339,25 @@ const PROPS: [(f64, f64, Kind, usize, f32, f32); 21] = [
     (24.0, 4.0, Kind::Boulder, 2, 0.28, 0.0),
     (26.0, -3.5, Kind::Log, 1, 0.35, 110.0),
 ];
+/// The bank across the river, which the landing looks at. Trees as in `HEROES`, then how far they lean
+/// ahead and to the right: a tall one either side of the far summit, one at the end of the left shore,
+/// and two that have tipped out over the water.
+const FAR_TREES: [(f64, f64, usize, f32, f32, (f32, f32)); 5] = [
+    (126.3, 61.9, 2, 1.22, 1.0, (0.0, 0.04)),
+    (81.9, 128.2, 6, 1.20, 4.0, (-0.05, 0.0)),
+    (275.0, -121.8, 2, 1.36, 2.0, (0.0, 0.0)),
+    (130.0, 40.4, 4, 0.62, 0.6, (-0.20, -0.85)),
+    (85.7, 103.9, 0, 0.72, 3.0, (-0.23, -0.30)),
+];
+/// Pieces as in `PROPS` on that bank: a giant that fell into the river and an arch of roots to look into.
+const FAR_PROPS: [(f64, f64, Kind, usize, f32, f32); 2] = [
+    (97.1, 85.0, Kind::Giant, 3, 0.8, 260.0),
+    (103.6, 76.4, Kind::Giant, 0, 1.2, 111.0),
+];
+/// Gaps in its roof that let the sky and the trees behind show: metres ahead, to the right, and half width.
+const GAPS: [(f64, f64, f64); 2] = [(177.0, 53.0, 12.0), (108.4, 132.7, 8.0)];
+/// Up to here from the landing the banks are laid out by hand, metres.
+const NEAR_BANK: f64 = 95.0;
 /// Metres other giants keep away from a chosen one.
 const HERO_ROOM: f64 = 15.0;
 
@@ -453,20 +477,23 @@ impl Placement {
         let to_landmark = (to - landing * to.dot(landing)).normalize_or_zero();
         let right = to_landmark.cross(landing);
         let shapes = by_kind.iter().find(|(k, _)| *k == Kind::Canopy).map_or(&[][..], |(_, l)| l);
-        let heroes = (HEROES.iter())
+        let near = HEROES.iter().map(|&(ahead, aside, shape, scale, yaw)| (ahead, aside, shape, scale, yaw, (0.0, 0.0)));
+        let heroes = (near.chain(FAR_TREES).enumerate())
             .filter(|_| !shapes.is_empty())
-            .map(|&(ahead, aside, shape, scale, yaw)| {
+            .map(|(i, (ahead, aside, shape, scale, yaw, lean))| {
                 let dir = (landing + (to_landmark * ahead + right * aside) / PLANET_RADIUS).normalize();
                 let (face, u, v) = cube_uv(dir, LAYERS[CANOPY].lattice);
-                Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw }
+                Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw, lean: to_landmark.as_vec3() * lean.0 + right.as_vec3() * lean.1, shore: (i >= HEROES.len()) as u32 as f32 }
             })
             .collect();
-        let props = (PROPS.iter())
+        let props = (PROPS.iter().chain(&FAR_PROPS))
             .filter_map(|&(ahead, aside, kind, shape, scale, points)| {
                 let shapes = &by_kind.iter().find(|(k, _)| *k == kind)?.1;
-                // Step back towards the landing until the ground is dry.
+                // Step back towards the landing until the ground is dry, or away from it on the far bank.
+                let away = f64::hypot(ahead, aside);
+                let step = if away > NEAR_BANK { 2.0 } else { -2.0 };
                 let dir = (0..14).find_map(|i| {
-                    let k = 1.0 - i as f64 * 2.0 / f64::hypot(ahead, aside);
+                    let k = 1.0 + i as f64 * step / away;
                     let dir = (landing + (to_landmark * ahead + right * aside) * k / PLANET_RADIUS).normalize();
                     let s = planet.surface(dir, 0.0);
                     (k > 0.3 && s.height > s.water.max(0.0) + 0.3).then_some(dir)
@@ -553,7 +580,7 @@ impl Placement {
         if let Some(h) = self.heroes.iter().find(|h| h.face == face && h.square == (x, y)) {
             let s = planet.surface(h.dir, 0.0);
             let slope = slope_at(planet, h.dir, 6.0).1;
-            let sink = (self.plants[h.shape].trunk_radius * h.scale * slope).min(2.5) as f64 + 0.15;
+            let sink = (self.plants[h.shape].trunk_radius * h.scale * (slope + 1.5 * h.lean.length())).min(2.5) as f64 + 0.15;
             return (s.height > s.water.max(0.0) + 0.4).then(|| Giant {
                 base: h.dir * (PLANET_RADIUS + s.height - sink),
                 dir: h.dir,
@@ -562,7 +589,8 @@ impl Placement {
                 yaw: h.yaw,
                 hash: rng.bits(),
                 slope,
-                up: h.dir.as_vec3(),
+                up: (h.dir.as_vec3() + h.lean).normalize(),
+                shore: h.shore,
             });
         }
         // Stay off the square's edges, so two giants never share a trunk.
@@ -573,6 +601,10 @@ impl Placement {
             return None;
         }
         if self.heroes.iter().any(|h| (h.dir - dir).length() * PLANET_RADIUS < HERO_ROOM) {
+            return None;
+        }
+        let from = (dir - self.landing) * PLANET_RADIUS;
+        if GAPS.iter().any(|&(ahead, aside, half)| (from - self.to_landmark * ahead - self.right * aside).length() < half) {
             return None;
         }
         // Dense stands, thin places between them, gaps where a giant fell and light comes in, and
@@ -594,7 +626,7 @@ impl Placement {
         if leans || on_sharp_crest(planet, dir, s.height) {
             return None;
         }
-        let slope = slope_at(planet, dir, 6.0).1;
+        let (normal, slope) = slope_at(planet, dir, 6.0);
         // One stand is mostly one kind of crown at one height. A few giants stand clear of it.
         let grove = patches(dir, 420.0, 12);
         let emergent = rng.unit() < 0.07;
@@ -609,6 +641,11 @@ impl Placement {
             _ if copper => 3,
             _ => [1, 0, 4][(mix * 3.0) as usize],
         };
+        // By the water every tree has fought for light its own way: all shapes and sizes, many tipped over the river.
+        let shore = self.shore(dir, s.bank, 34.0);
+        let mut own = Rng::at(2, face, level, x, y);
+        let loose = own.unit() < shore;
+        let pick = if loose { [0, 0, 1, 4, 4, 5, 5, 3, 6][(own.unit() * 8.99) as usize] } else { pick };
         let shape = shapes[pick % shapes.len()];
         let p = &self.plants[shape];
         if slope > p.max_slope {
@@ -619,9 +656,15 @@ impl Placement {
         // Old stands next to young ones, with an edge you can see from the air.
         let age = 0.6 + 0.3 * smooth(0.42, 0.5, patches(dir, 340.0, 14)) + 0.36 * smooth(0.5, 0.57, patches(dir, 150.0, 17));
         let scale = if emergent { rng.range(1.12, 1.4) } else { age * rng.range(0.88, 1.14) } * vigour;
-        let lean = Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * 0.035;
+        let mut lean = Vec3::new(rng.range(-1.0, 1.0), rng.range(-1.0, 1.0), rng.range(-1.0, 1.0)) * 0.035;
+        let (mut scale, mut tip) = (scale, 0.0);
+        if loose {
+            scale *= own.range(0.62, 1.1);
+            tip = 0.34 * own.unit() * shore;
+            lean += downhill(dir, normal) * tip;
+        }
         // Sink the base by what the slope drops across the trunk.
-        let sink = (p.trunk_radius * scale * slope).min(2.5) as f64 + 0.15;
+        let sink = (p.trunk_radius * scale * (slope + 1.5 * tip)).min(2.5) as f64 + 0.15;
         Some(Giant {
             base: dir * (PLANET_RADIUS + s.height - sink),
             dir,
@@ -631,7 +674,46 @@ impl Placement {
             hash: rng.bits(),
             slope,
             up: (dir.as_vec3() + lean).normalize(),
+            shore,
         })
+    }
+
+    /// 1 for a spot right beside a river, 0 for one more than `reach` metres from the water's edge. The banks by
+    /// the landing do not count.
+    fn shore(&self, dir: DVec3, bank: f32, reach: f32) -> f32 {
+        if bank > reach || (dir - self.landing).length() * PLANET_RADIUS < NEAR_BANK { 0.0 } else { smooth(reach, reach * 0.35, bank) }
+    }
+
+    /// Growth that spills down a bank to the water and hangs over it.
+    fn verge(&self, planet: &Planet, layer: usize, dir: DVec3, s: &Surface, origin: DVec3, rng: &mut Rng) -> Option<Instance> {
+        let deep = s.water - s.height;
+        if deep > 0.3 || self.shore(dir, s.bank, if layer == MID { 14.0 } else { 9.0 }) == 0.0 {
+            return None;
+        }
+        let thick = smooth(0.25, 0.5, patches(dir, 13.0, 72));
+        if rng.unit() > thick * 0.85 {
+            return None;
+        }
+        let (normal, _) = slope_at(planet, dir, 4.0);
+        let kind = rng.unit();
+        let (kind, small, big) = match layer {
+            MID if s.bank < 3.5 => return None,
+            MID if kind < 0.8 => (Kind::Midstorey, 0.4, 0.9),
+            MID => (Kind::TreeFern, 0.9, 1.5),
+            _ if kind < 0.55 => (Kind::Shrub, 1.0, 2.3),
+            _ if kind < 0.85 || deep > 0.0 => (Kind::Broadleaf, 1.4, 2.7),
+            _ => (Kind::TreeFern, 0.5, 1.0),
+        };
+        let shapes = self.shapes(kind);
+        let shape = *shapes.get((rng.bits() % shapes.len().max(1) as u64) as usize)?;
+        let scale = rng.range(small, big) * (0.7 + 0.3 * thick);
+        let up = (dir.as_vec3() + downhill(dir, normal) * rng.range(0.05, 0.4)).normalize();
+        let pos = dir * (PLANET_RADIUS + s.height - 0.04 * scale as f64) - origin;
+        let warm = rng.range(-0.14, 0.14);
+        let tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.2, 1.0 - warm * 0.6) * rng.range(0.7, 1.2);
+        let reach = (LAYERS[layer].range / kind_range(kind)) as f32;
+        let yaw = rng.range(0.0, std::f32::consts::TAU);
+        Some(instance(pos.as_vec3(), up, yaw, scale, shape, 0.7, tint, reach, rng))
     }
 
     /// Giants whose crown may reach the square region `lo..hi` of `level` squares.
@@ -725,13 +807,15 @@ impl Placement {
                     HERB => HERB_RULES,
                     _ => GRASS_RULES,
                 };
+                // Is there a river near enough to look for its banks?
+                let wet = matches!(layer, MID | SHRUB) && (planet.surface(mid, 0.0).bank as f64) < square_size(l.cell) * 0.75 + 15.0;
                 let block = steps.min(8);
                 for by in (0..steps).step_by(block as usize) {
                     for bx in (0..steps).step_by(block as usize) {
                         for y in by..by + block {
                             for x in bx..bx + block {
                                 let at = (lo.0 + x, lo.1 + y);
-                                plants.extend(self.sprout(planet, layer, rules, id.face, at, &giants, origin));
+                                plants.extend(self.sprout(planet, layer, rules, id.face, at, &giants, origin, wet));
                             }
                         }
                     }
@@ -827,21 +911,33 @@ impl Placement {
         let mut rng = Rng(g.hash ^ 0x5bd1_e995);
         // Some giants are heavy with vines, most carry a few.
         let laden = rng.unit();
-        let count = (p.attach.len() as f32 * (0.12 + 0.75 * laden * laden)) as usize;
+        let edge = g.shore > 0.5;
+        let count = if edge { p.attach.len() * 2 } else { (p.attach.len() as f32 * (0.12 + 0.75 * laden * laden)) as usize };
         let up = g.dir.as_vec3();
         let turn = plant_rotation(g.up, g.yaw);
+        let (east, north) = up.any_orthonormal_pair();
         for _ in 0..count {
             let at = p.attach[(rng.bits() % p.attach.len() as u64) as usize] * g.scale;
-            let shape = shapes[(rng.bits() % shapes.len() as u64) as usize];
-            let pos = g.base + (turn * at).as_dvec3();
+            let mut shape = shapes[(rng.bits() % shapes.len() as u64) as usize];
+            let mut at = turn * at;
+            let mut longest = rng.range(0.5, 1.3);
+            if edge {
+                // Curtains over the water, heavy with leaves, that can be made out from the other bank.
+                shape = shapes[(1 + 2 * (rng.bits() & 1) as usize) % shapes.len()];
+                longest = rng.range(1.1, 2.6);
+                at += (east * rng.range(-1.0, 1.0) + north * rng.range(-1.0, 1.0)) * 2.0;
+            }
+            let pos = g.base + at.as_dvec3();
             // Never longer than the drop to the ground.
-            let drop = (at.y - 0.4) / self.plants[shape].height;
-            let scale = rng.range(0.5, 1.3).min(drop);
+            let drop = (at.dot(up) - 0.4) / self.plants[shape].height;
+            let scale = longest.min(drop);
             if scale < 0.2 {
                 continue;
             }
             let yaw = rng.range(0.0, std::f32::consts::TAU);
-            out.push(instance((pos - origin).as_vec3(), up, yaw, scale, shape, 0.55, Vec3::splat(rng.range(0.8, 1.2)), 1.0, &mut rng));
+            // Bare stems are thinner than a pixel long before leafy ones are.
+            let reach = if edge || shape == shapes[1 % shapes.len()] || shape == shapes[3 % shapes.len()] { 1.0 } else { 0.55 };
+            out.push(instance((pos - origin).as_vec3(), up, yaw, scale, shape, 0.55, Vec3::splat(rng.range(0.8, 1.2)), reach, &mut rng));
         }
     }
 
@@ -883,7 +979,7 @@ impl Placement {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sprout(&self, planet: &Planet, layer: usize, rules: &[Rule], face: u8, at: (u32, u32), giants: &[Giant], origin: DVec3) -> Option<Instance> {
+    fn sprout(&self, planet: &Planet, layer: usize, rules: &[Rule], face: u8, at: (u32, u32), giants: &[Giant], origin: DVec3, wet: bool) -> Option<Instance> {
         let level = LAYERS[layer].lattice;
         let mut rng = Rng::at(100 + layer as u64, face, level, at.0, at.1);
         let mut spot = DVec2::new(at.0 as f64 + rng.unit() as f64, at.1 as f64 + rng.unit() as f64);
@@ -898,6 +994,16 @@ impl Placement {
             HERB => (4.5, 13.0, 0.0),
             _ => (0.0, 3.5, 0.0),
         };
+        // Leave the feet of the chosen trees on the far bank in sight.
+        if layer == MID && wet && self.heroes.iter().any(|h| h.shore > 0.0 && (h.dir - dir).length() * PLANET_RADIUS < 11.0) {
+            return None;
+        }
+        let known = wet.then(|| planet.surface(dir, 0.0));
+        if let Some(s) = &known
+            && let Some(p) = self.verge(planet, layer, dir, s, origin, &mut Rng::at(300 + layer as u64, face, level, at.0, at.1))
+        {
+            return Some(p);
+        }
         let wild = self.wild(dir, clear, grown, view);
         if wild <= 0.0 {
             return None;
@@ -940,7 +1046,7 @@ impl Placement {
         if roll >= total {
             return None;
         }
-        let s = planet.surface(dir, 0.0);
+        let s = known.unwrap_or_else(|| planet.surface(dir, 0.0));
         if s.height < s.water.max(0.0) + 0.12 || s.snow > 0.5 {
             return None;
         }
@@ -1008,7 +1114,11 @@ impl Placement {
                 tint *= Vec3::ONE.lerp(Vec3::new(1.22, 0.96, 1.6), dry) * (1.05 - 0.5 * smooth(0.35, 1.0, c.dark));
             }
             let yaw = rng.range(0.0, std::f32::consts::TAU);
-            let reach = (LAYERS[layer].range / kind_range(r.kind)) as f32;
+            let mut reach = (LAYERS[layer].range / kind_range(r.kind)) as f32;
+            if r.kind == Kind::Giant {
+                // Under a closed roof nobody sees a fallen one from as far as the chosen ones in the open.
+                reach = 0.6;
+            }
             return Some(instance((pos - origin).as_vec3(), up, yaw, scale, shape, sky, tint, reach, &mut rng));
         }
         None
@@ -1049,6 +1159,12 @@ fn on_sharp_crest(planet: &Planet, dir: DVec3, height: f64) -> bool {
         })
         .sum();
     height - around / 6.0 > PROUD
+}
+
+/// Level direction in which the ground falls away.
+fn downhill(dir: DVec3, normal: Vec3) -> Vec3 {
+    let up = dir.as_vec3();
+    (normal - up * normal.dot(up)).normalize_or_zero()
 }
 
 /// Ground normal and slope (rise over run) from heights `step` metres apart.

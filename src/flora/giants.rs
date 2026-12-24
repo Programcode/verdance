@@ -501,17 +501,14 @@ pub fn water_plant(seed: u32, variant: u32) -> Built {
                 let turn = rng.angle();
                 let rim = if rng.chance(0.4) { 0.16 } else { 0.03 };
                 let (phase, tone) = (rng.f(), rng.range(0.75, 1.2));
-                let (rings, cols) = [(4, 20), (2, 12), (1, 6)][lod];
+                let (rings, cols) = [(4, 20), (2, 12), (1, 1)][lod];
                 let hub = b.verts.len() as u32;
-                for k in 0..=rings {
-                    let t = k as f32 / rings as f32;
-                    for c in 0..=cols {
-                        let a = c as f32 / cols as f32 * TAU;
-                        let up = rim * smooth(0.72, 1.0, t) + 0.018 * t * (a * 3.0 + phase * 9.0).sin();
+                if lod == 2 {
+                    // From afar a flat card will do: the round edge is in the picture.
+                    for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0f32)] {
                         b.push(V {
-                            p: at + around(a + turn) * r * t + Vec3::Y * (0.012 + r * up + 0.012 * (i % 3) as f32),
-                            n: (Vec3::Y - around(a + turn) * rim * 3.0 * smooth(0.7, 1.0, t)).normalize(),
-                            uv: Vec2::new(0.5 + 0.498 * t * a.cos(), 0.5 + 0.498 * t * a.sin()),
+                            p: at + (around(turn) * x + around(turn + TAU * 0.25) * z) * r + Vec3::Y * (0.012 + 0.012 * (i % 3) as f32),
+                            uv: Vec2::new(0.5 + 0.498 * x, 0.5 + 0.498 * z),
                             tint: Vec3::splat(tone),
                             flutter: 0.04,
                             phase,
@@ -519,8 +516,27 @@ pub fn water_plant(seed: u32, variant: u32) -> Built {
                             ..V::default()
                         });
                     }
+                    b.grid(hub, 1, 1, true);
+                } else {
+                    for k in 0..=rings {
+                        let t = k as f32 / rings as f32;
+                        for c in 0..=cols {
+                            let a = c as f32 / cols as f32 * TAU;
+                            let up = rim * smooth(0.72, 1.0, t) + 0.018 * t * (a * 3.0 + phase * 9.0).sin();
+                            b.push(V {
+                                p: at + around(a + turn) * r * t + Vec3::Y * (0.012 + r * up + 0.012 * (i % 3) as f32),
+                                n: (Vec3::Y - around(a + turn) * rim * 3.0 * smooth(0.7, 1.0, t)).normalize(),
+                                uv: Vec2::new(0.5 + 0.498 * t * a.cos(), 0.5 + 0.498 * t * a.sin()),
+                                tint: Vec3::splat(tone),
+                                flutter: 0.04,
+                                phase,
+                                layer: layer::PAD,
+                                ..V::default()
+                            });
+                        }
+                    }
+                    b.grid(hub, cols, rings, true);
                 }
-                b.grid(hub, cols, rings, true);
                 if i % 5 == 2 {
                     let p = at + around(turn) * r * 0.9;
                     bloom(&mut b, rng.u32(), p, rng.range(0.14, 0.24), lod);
