@@ -121,7 +121,13 @@ jobs:
           cargo build --profile fast && cp target/fast/verdance new
       - name: Before
         if: inputs.base != ''
-        run: ./base bench --out numbers/before.json --pictures numbers/before $ARGUMENTS
+        run: |
+          ./base bench --cold descending
+          ./base bench --out numbers/before.json --pictures numbers/before $ARGUMENTS
+      - name: A cold descent, part by part
+        run: |
+          ./new bench --cold descending
+          ./new bench --cold walking
       - name: Now
         run: /usr/bin/time -l ./new bench --out numbers/now.json --pictures numbers/now $ARGUMENTS
       - uses: actions/upload-artifact@v7

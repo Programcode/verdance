@@ -94,6 +94,35 @@ pub struct CloudShade {
 }
 
 impl CloudShade {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self {
+            uniform: uniform(gpu, "cloud shade", 32 + 16 * LEVELS),
+            map: Self::texture(gpu, "cloud shade"),
+            sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("cloud shade"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn texture(gpu: &Gpu, label: &str) -> wgpu::TextureView {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: SHADE, height: SHADE, depth_or_array_layers: LEVELS as u32 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: Format::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let array = Some(wgpu::TextureViewDimension::D2Array);
+        texture.create_view(&wgpu::TextureViewDescriptor { dimension: array, ..Default::default() })
+    }
+
     /// Layout entries for bindings 4, 5 and 6.
     pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 3] {
         let stages = wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE;
@@ -157,7 +186,7 @@ pub struct Clouds {
 }
 
 impl Clouds {
-    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, site: &Site) -> Self {
+    pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shade: CloudShade, site: &Site) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
         let both = compute | wgpu::ShaderStages::FRAGMENT;
         let (globe, near) = paint_weather(gpu, site);
@@ -210,20 +239,7 @@ impl Clouds {
 
         let levels = uniform(gpu, "cloud shade levels", size_of::<[ShadeLevel; LEVELS]>());
         let array = wgpu::TextureViewDimension::D2Array;
-        let [raw, map] = ["cloud shade raw", "cloud shade"].map(|label| {
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: SHADE, height: SHADE, depth_or_array_layers: LEVELS as u32 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: Format::Rgba16Float,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(array), ..Default::default() })
-        });
+        let raw = CloudShade::texture(gpu, "cloud shade raw");
         let shade_entries = [
             entry(0, compute, uniform_type()),
             entry(1, compute, storage_type(Format::Rgba16Float, array)),
@@ -233,12 +249,7 @@ impl Clouds {
         let soften_layout = layout(gpu, "cloud shade soften", &shade_entries);
         let shade_group = group(gpu, &shade_layout, &[levels.as_entire_binding(), TextureView(&raw)]);
         let soften_group =
-            group(gpu, &soften_layout, &[levels.as_entire_binding(), TextureView(&map), TextureView(&raw)]);
-        let shade = CloudShade {
-            uniform: uniform(gpu, "cloud shade", 32 + 16 * LEVELS),
-            map,
-            sampler: sampler(wgpu::AddressMode::ClampToEdge, "cloud shade"),
-        };
+            group(gpu, &soften_layout, &[levels.as_entire_binding(), TextureView(&shade.map), TextureView(&raw)]);
 
         let seen_layout = layout(gpu, "clouds seen", &[&field_entries[..], &CloudShade::layout_entries()].concat());
         let seen_group = make_group(&seen_layout, &[&field_bound[..], &shade.entries()].concat());

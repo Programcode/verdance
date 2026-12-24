@@ -68,11 +68,12 @@ fn pick(p: Plant) -> Pick {
     }
     let last = select(2u, 3u, s.impostor >= 0);
     lod = min(lod, last);
-    out.bin.x = select(s.bin + lod, 0u, lod == 3u);
+    let ring = u32(clamp(log2(d / 45.0), 0.0, f32(FAR_RINGS) - 1.0));
+    out.bin.x = select(s.bin + lod, ring, lod == 3u);
     if lod < last {
         let t = (d - until[lod] * FADE) / (until[lod] * (1.0 - FADE));
         if t > 0.0 {
-            out.bin.y = select(s.bin + lod + 1u, 0u, lod + 1u == 3u);
+            out.bin.y = select(s.bin + lod + 1u, ring, lod + 1u == 3u);
             out.fade = vec2u(fade_bits(t, true), fade_bits(t, false));
             return out;
         }
@@ -107,7 +108,7 @@ fn count(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) i
 fn offsets() {
     var at = 0u;
     // Meshes first: if the list ever overflows, the far impostors are the ones to go.
-    for (var k = 1u; k <= bins.bins; k++) {
+    for (var k = FAR_RINGS; k < bins.bins + FAR_RINGS; k++) {
         let bin = k % bins.bins;
         let n = min(atomicLoad(&counts[bin]), bins.capacity - at);
         visible[bin] = bins.list + at;

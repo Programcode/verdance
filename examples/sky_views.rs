@@ -58,7 +58,7 @@ fn main() {
     if names.is_empty() {
         names = VIEWS.map(|v| v.0.to_string()).to_vec();
     }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = verdance::gpu::instance();
     let gpu = Gpu::new(&instance, None);
     let planet = Arc::new(Planet::new(1));
     let size = (960, 540);

@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn tables_match_a_direct_march() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = crate::gpu::instance();
         let gpu = Gpu::new(&instance, None);
         let planet = Arc::new(Planet::new(1));
         let size = (16, 16);

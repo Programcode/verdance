@@ -388,19 +388,20 @@ impl Shadow {
         self.glows.len().min(MAX_GLOWS)
     }
 
-    /// Start drawing one map. Groups 0 and 1 are bound; casters add their own from 2 up.
+    /// Start drawing one map, or carry on with it. Groups 0 and 1 are bound; casters add their own from 2 up.
     pub fn begin<'e>(
         &self,
         globals: &Globals,
         encoder: &'e mut wgpu::CommandEncoder,
         cascade: &Cascade,
+        clear: bool,
     ) -> wgpu::RenderPass<'e> {
         let level = self.levels.get(cascade.index).unwrap_or(&self.zenith);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow"),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &level.target,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             ..Default::default()

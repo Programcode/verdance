@@ -49,6 +49,9 @@ struct View {
     toward: vec4f,
 };
 
+// Far trees go into rings, each twice as wide as the last, and the nearest ring is drawn first:
+// what it covers costs nothing in the next. Matches FAR_RINGS in src/forest.rs.
+const FAR_RINGS: u32 = 8u;
 const FADE: f32 = 0.86;
 const LODS: u32 = 3u;
 const PLANT_MASK: u32 = 0x1fffffu;

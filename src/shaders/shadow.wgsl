@@ -107,6 +107,19 @@ fn shadow_at(pos: vec3f, normal: vec3f) -> f32 {
     let spin = noise * 6.2831853;
     let taps = i32(shadow.params.y);
 
+    // Past the two finest maps a texel is wider than any soft edge, so just smooth the texels.
+    if level >= 2u {
+        var some = 0.0;
+        for (var i = 0; i < 4; i++) {
+            let a = (f32(i) + noise) * 1.5707963;
+            some += shadow_tap(level, p.xy + vec2f(cos(a), sin(a)) * 1.2 * info.x * scale, depth) * 0.25;
+        }
+        if some <= 0.0 {
+            return 0.0;
+        }
+        return some * shadow_far(pos, level);
+    }
+
     // How far away is whatever blocks the sun? Distant leaves cast soft shadows,
     // near ones crisp shadows, and gaps in the canopy become round spots of light.
     let search = clamp(12.0 * shadow.params.z, 1.5 * info.x, 14.0 * info.x) * scale;
