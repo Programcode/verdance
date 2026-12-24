@@ -270,7 +270,8 @@ impl Renderer {
     pub fn stream(&mut self, gpu: &Gpu, view: &View) -> bool {
         let ground = self.terrain.update(gpu, view, self.targets.size);
         let plants = self.bare || self.forest.stream(gpu, view);
-        ground && plants
+        let ship = self.ship.load(gpu);
+        ground && plants && ship
     }
 
     pub fn render(&mut self, gpu: &Gpu, view: &View, output: &wgpu::TextureView) -> wgpu::SubmissionIndex {
@@ -282,6 +283,7 @@ impl Renderer {
             self.forest.stream(gpu, view);
         }
         Probe::cpu(&mut probe, "stream plants");
+        self.ship.load(gpu);
         self.update_globals(gpu, view);
         let (ground, up) = self.ship.clearance(view.eye).unwrap_or_else(|| self.terrain.clearance(view.eye));
         self.shadow.glows = self.forest.glows(view.eye);

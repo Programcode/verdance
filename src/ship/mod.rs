@@ -3,6 +3,7 @@
 //! Places inside are in metres on the ship's own axes, see `build`. Its origin is on the deck of the landing bay.
 
 use std::sync::LazyLock;
+use std::sync::mpsc::{Receiver, channel};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat3, DQuat, DVec3, Mat3, Vec3, dvec3};
@@ -92,6 +93,8 @@ struct Uniform {
     panes: [[f32; 4]; 2],
 }
 
+type Packed = (Vec<Vertex>, Vec<u32>, Vec<Part>);
+
 /// Triangles that are drawn or left out together.
 struct Part {
     size: Size,
@@ -104,8 +107,9 @@ pub struct Ship {
     pub berth: Berth,
     parts: Vec<Part>,
     seen: Vec<std::ops::Range<u32>>,
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
+    /// The shape while it is still being worked out, and then on the graphics card: corners and triangles.
+    making: Option<Receiver<Packed>>,
+    made: Option<[wgpu::Buffer; 2]>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
@@ -116,29 +120,29 @@ pub struct Ship {
 }
 
 /// Its shape does not depend on the planet, so everything shares one.
-static BUILT: LazyLock<Build> = LazyLock::new(design::build);
+static BUILT: LazyLock<Build> = LazyLock::new(|| {
+    let t = std::time::Instant::now();
+    let b = design::build();
+    eprintln!("TEMP shape {:.0?}", t.elapsed());
+    b
+});
 
 /// Beyond this nothing of the ship is drawn, not even its light.
 const FARTHEST: f64 = 1.5e6;
 
 impl Ship {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, berth: Berth, sun: DVec3) -> Self {
-        let build = &*BUILT;
-        let start = std::time::Instant::now();
-        let light = lamps::bake(build, (berth.rotation.inverse() * sun).as_vec3());
-        let (vertices, indices, parts) = pack(build, &light);
-        eprintln!("ship: {} corners, {} triangles, {} parts, lamps {:.0?}, sun {:.2}, coast {:.2}", vertices.len(), indices.len() / 3, parts.len(), start.elapsed(), berth.rotation.inverse() * sun, berth.rotation.inverse() * (berth.coast - berth.position).normalize());
+        // Nobody sees the ship in the first minute, so the start does not wait for it.
+        let (send, making) = channel();
+        let sun = (berth.rotation.inverse() * sun).as_vec3();
+        std::thread::spawn(move || {
+            let build = &*BUILT;
+            let t = std::time::Instant::now();
+            let light = lamps::bake(build, sun);
+            eprintln!("TEMP lamps {:.0?}", t.elapsed());
+            send.send(pack(build, &light)).ok();
+        });
         let device = &gpu.device;
-        let buffer = |label, bytes: &[u8], usage| {
-            let b = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: bytes.len() as u64,
-                usage: usage | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            gpu.queue.write_buffer(&b, 0, bytes);
-            b
-        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ship"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -152,7 +156,7 @@ impl Ship {
                 count: None,
             }],
         });
-        let uniform = buffer("ship place", bytemuck::bytes_of(&Uniform::zeroed()), wgpu::BufferUsages::UNIFORM);
+        let uniform = buffer(gpu, "ship place", bytemuck::bytes_of(&Uniform::zeroed()), wgpu::BufferUsages::UNIFORM);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ship"),
             layout: &layout,
@@ -232,16 +236,29 @@ impl Ship {
         Self {
             spark,
             berth,
-            parts,
+            parts: Vec::new(),
             seen: Vec::new(),
-            vertices: buffer("ship", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
-            indices: buffer("ship indices", bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
+            making: Some(making),
+            made: None,
             pipeline: pipeline("ship", &shadow.layout, &lit, &all, nearest, Some(target)),
             caster: pipeline("ship shadow", &shadow.caster_layout, &flat, &all[..1], shadow::caster_depth(), None),
             uniform,
             bind_group,
             away: f64::MAX,
         }
+    }
+
+    /// Take the shape in once it is done. Returns whether it is.
+    pub fn load(&mut self, gpu: &Gpu) -> bool {
+        if let Some((vertices, indices, parts)) = self.making.as_ref().and_then(|m| m.try_recv().ok()) {
+            self.made = Some([
+                buffer(gpu, "ship", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
+                buffer(gpu, "ship indices", bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
+            ]);
+            self.parts = parts;
+            self.making = None;
+        }
+        self.made.is_some()
     }
 
     /// Lamps that light the lander and props near them, for the shadows' list of small lights.
@@ -334,13 +351,25 @@ impl Ship {
     }
 
     fn triangles(&self, pass: &mut wgpu::RenderPass<'_>, ranges: &[std::ops::Range<u32>]) {
+        let Some([vertices, indices]) = &self.made else { return };
         pass.set_bind_group(2, &self.bind_group, &[]);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         for r in ranges {
             pass.draw_indexed(r.clone(), 0, 0..1);
         }
     }
+}
+
+fn buffer(gpu: &Gpu, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let b = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.len() as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&b, 0, bytes);
+    b
 }
 
 /// Neighbours in the index buffer go in one draw.
@@ -362,7 +391,7 @@ fn range(size: Size) -> f64 {
 }
 
 /// Sort triangles into parts of the same size that lie together.
-fn pack(build: &Build, light: &[[f32; 4]]) -> (Vec<Vertex>, Vec<u32>, Vec<Part>) {
+fn pack(build: &Build, light: &[[f32; 4]]) -> Packed {
     let cell = |size| if size == Size::Inside { 24.0 } else { 160.0 };
     let mut keyed: Vec<(Size, [i32; 3], [u32; 3])> = (build.triangles.iter())
         .map(|(t, size)| {
