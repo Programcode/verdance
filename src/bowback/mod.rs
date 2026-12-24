@@ -29,6 +29,9 @@ const NEAR: f64 = 800.0;
 const GONE: f64 = 1000.0;
 /// Up to here an animal wears its fine skin.
 const FINE: f64 = 45.0;
+/// Past here it moves in every third frame only, which nobody can tell, and past here nothing of it can be seen.
+const SLOW: f64 = 100.0;
+const LOST: f64 = 450.0;
 
 /// A flat map laid on the planet round one place: metres, y up.
 #[derive(Clone)]
@@ -183,6 +186,9 @@ pub struct Bowbacks {
     pair: Option<Pair>,
     search: Search,
     left: f64,
+    /// Where each was last bent, and frames since the start.
+    bent: [Option<DVec3>; 2],
+    turn: usize,
     /// For pictures: wait for the skins instead of showing nothing until they have grown.
     patient: bool,
 }
@@ -195,7 +201,7 @@ struct Seen {
 
 impl Bowbacks {
     pub fn new(planet: Arc<Planet>, placement: Arc<Placement>) -> Self {
-        Self { planet, placement, skins: None, growing: None, meshes: Vec::new(), vertices: Vec::new(), pair: None, search: Search::Idle, left: 0.0, patient: false }
+        Self { planet, placement, skins: None, growing: None, meshes: Vec::new(), vertices: Vec::new(), pair: None, search: Search::Idle, left: 0.0, bent: [None; 2], turn: 0, patient: false }
     }
 
     /// Find the pair of the square around `dir` without waiting for it to turn up. Returns where the first one stands,
@@ -260,11 +266,11 @@ impl Bowbacks {
         self.clear(props);
         let dir = eye.normalize();
         if eye.length() - PLANET_RADIUS > 9000.0 || eye.length() - PLANET_RADIUS - self.planet.height(dir, 200.0) > 400.0 {
-            self.pair = None;
+            (self.pair, self.bent) = (None, [None; 2]);
             return;
         }
         if self.pair.as_ref().is_some_and(|p| arc(p.map.middle, dir) > GONE) {
-            self.pair = None;
+            (self.pair, self.bent) = (None, [None; 2]);
             self.search = Search::Idle;
         }
         if self.pair.is_none() {
@@ -284,6 +290,7 @@ impl Bowbacks {
         }
         let map = pair.map.clone();
         let seen = pair.animals.each_ref().map(|a| Seen { pose: a.walker.pose(), shine: a.mind.shine() });
+        self.turn += 1;
         for (i, s) in seen.iter().enumerate() {
             self.show(gpu, props, &map, i, s, eye);
         }
@@ -361,7 +368,18 @@ impl Bowbacks {
 
     fn show(&mut self, gpu: &Gpu, props: &mut Props, map: &Map, which: usize, s: &Seen, eye: DVec3) {
         let at = map.out(s.pose.origin);
-        let coarse = (at.distance(eye) > FINE) as usize;
+        let far = at.distance(eye);
+        if far > LOST {
+            self.bent[which] = None;
+            return;
+        }
+        let coarse = (far > FINE) as usize;
+        let as_before = self.bent[which].filter(|_| far > SLOW && !(self.turn + which).is_multiple_of(3));
+        if let Some(at) = as_before {
+            props.list.push(Prop { rotation: map.turn(), ..Prop::new(self.meshes[which][coarse], at) });
+            return;
+        }
+        self.bent[which] = Some(at);
         let skins = self.skins.as_ref().expect("dressed before it shows");
         skins[coarse].bend(&s.pose.bones, &s.pose.drag, &s.shine, &mut self.vertices);
         let mesh = self.meshes[which][coarse];
