@@ -223,12 +223,20 @@ fn fs(in: Out) -> @location(0) vec4f {
         through = screen;
         below = textureLoad(scene_depth, vec2i(in.clip.xy), 0);
     }
-    let path = clamp(length(position_at(through, max(below, 1e-12))) - dist, 0.0, 5000.0);
+    var path = clamp(length(position_at(through, max(below, 1e-12))) - dist, 0.0, 5000.0);
+    var shallow = 0.0;
+    if surfing {
+        // Light bends as it enters, so however flat you look the way down to the sand stays short.
+        shallow = 1.0 - smoothstep(60.0, 420.0, shore.off);
+        let nv = max(dot(up, v), 0.0);
+        path = min(path, max(in.depth + shore.level, 0.0) / sqrt(1.0 - (1.0 - nv * nv) / 1.77) * 1.15);
+    }
 
     let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, up) * cloud_shadow(in.pos);
     let sky = sky_irradiance(in.pos, up);
     let loss = mix(RIVER_LOSS, SEA_LOSS, sea);
-    let back = mix(RIVER_BACK, SEA_BACK, sea);
+    // Stirred-up sand turns the shallows pale green.
+    let back = mix(mix(RIVER_BACK, SEA_BACK, sea), vec3f(0.010, 0.058, 0.060), shallow * 0.8);
     let down = max(dot(up, frame.sun_dir), 0.0);
     // Light crosses the water on the way in as well as out.
     // Clear at the edge, where you see the bed, then quickly deep.
