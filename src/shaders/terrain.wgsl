@@ -323,7 +323,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Brooks and lakes up here have no silt: turf, snow and stones reach down to the water.
     var bar = Bank();
     if high_range < 0.5 { bar = river_bank(s, in.rise, edge, patchy - 0.5, step_wide - 0.5, tuft, dist, footprint); }
-    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive + 0.8 * turf - shore * 0.8 - hollow) * 0.9;
+    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive + 0.8 * turf - shore * 0.8 - hollow) * mix(0.9, 1.0, turf);
     let pebbles = bank * (1.0 - cover.z) * step(depth, 60.0) * (1.0 - bar.here);
     // In the high ranges the planet knows best where rock comes through.
     let sod = 0.15 * step(0.5, high_range);
@@ -379,7 +379,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // From the ground up. Kept in vectors: an array indexed in a loop lives in slow memory.
     // The river swept its silt clean of what lies on a forest floor.
     let swept = 1.0 - bar.here * smoothstep(0.02, 0.15, cover.z);
-    let low_amounts = vec4f(1.0, vec3f(litter * swept, tangle * swept, green) * (1.0 - frozen));
+    let low_amounts = vec4f(1.0, vec3f(litter * swept, tangle * swept * (1.0 - turf), green) * (1.0 - frozen));
     let middle_amounts = vec4f(pebbles, cover.z, bare, bare * grown);
     // Close to a river the last three are what lies on its bank. From afar they are treetops and snow.
     let on_bank = bar.here > 0.0 && painted <= 0.0;
@@ -388,11 +388,13 @@ fn fs(in: Out) -> @location(0) vec4f {
     let fringe = 0.9 * bar.here * smoothstep(0.08, 0.35, cover.z) * (1.0 - smoothstep(0.65, 0.97, cover.z)) * smoothstep(-0.25, 0.10, tuft + small - 0.5);
     let high_amounts = select(vec4f(ledge * (1.0 - frozen), crown, crown * 0.5, snow), strongest(vec4f(max(ledge, fringe), lying)), on_bank);
     // From the top down, find the first layer that still shows.
+    // Up here a layer that hardly shows is not worth its price.
+    let faint = high_range >= 0.5;
     var first = 11;
     var seen = 1.0;
     for (; first > 0; first--) {
         seen *= 1.0 - pick_amount(first, low_amounts, middle_amounts, high_amounts);
-        if seen < select(select(0.01, 0.05, frozen > 0.5), 0.06, on_bank) {
+        if seen < select(select(0.01, 0.06, faint), 0.06, on_bank) {
             break;
         }
     }
@@ -400,7 +402,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     var g: Matter;
     for (var i = first; i < 12; i++) {
         let amount = pick_amount(i, low_amounts, middle_amounts, high_amounts);
-        if amount <= 0.004 && i > first {
+        if amount <= select(0.004, 0.05, faint) && i > first {
             continue;
         }
         var layer = Layer(SOIL, 2.0, amount, false, plain);
@@ -479,7 +481,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
 
     let wall = bare * smoothstep(0.12, 0.45, steep) * (1.0 - snow);
-    if wall > 0.01 {
+    if wall > select(0.01, 0.05, faint) {
         // The cliff is laid down in beds. Hard ones stand out as ledges, soft ones are cut back.
         // They tilt and sag from one end of a wall to the other.
         let bed = s.p.z + (wide_noise(whole, 6100.0) - 0.5) * 420.0 + (wide_noise(whole, 1300.0) - 0.5) * 60.0 + (wide_noise(whole, 170.0) - 0.5) * 16.0 + (broad - 0.5) * 12.0;
