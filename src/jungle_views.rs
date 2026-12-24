@@ -1,18 +1,22 @@
 //! Still views from inside the jungle, where nobody but a wanderer goes: a dim hall under giants, a gap where one
-//! fell with the horn behind it, and the thickest growth on the walks around the landing.
+//! fell with the horn behind it, the thickest growth on the walks around the landing, and the shore where the bowbacks
+//! drink, before they come and with them.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use glam::{DQuat, DVec3};
 
+use crate::bowback::Bowbacks;
 use crate::flight::{tangent, walk_over};
 use crate::forest::Placement;
 use crate::forest::place::Kin;
+use crate::gpu::Gpu;
 use crate::planet::{PLANET_RADIUS, Planet};
+use crate::renderer::Renderer;
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
-pub const SHOTS: [&str; 3] = ["jungle-hall", "jungle-gap", "jungle-thick"];
+pub const SHOTS: [&str; 5] = ["jungle-hall", "jungle-gap", "jungle-thick", "jungle-shore", "jungle-animal"];
 
 /// Seconds on the trip's clock at which all of them are taken.
 const WHEN: f64 = 105.0;
@@ -21,11 +25,12 @@ pub struct JungleViews {
     planet: Arc<Planet>,
     sun: DVec3,
     /// Eye and which way it looks.
-    eyes: [(DVec3, DVec3); 3],
+    eyes: [(DVec3, DVec3); 5],
+    bowbacks: Mutex<Bowbacks>,
 }
 
 impl JungleViews {
-    pub fn new(planet: Arc<Planet>, placement: &Placement) -> Self {
+    pub fn new(planet: Arc<Planet>, placement: &Arc<Placement>) -> Self {
         let site = planet.site();
         let landing = site.landing;
         let towards = |degrees: f64| DQuat::from_axis_angle(landing, -f64::to_radians(degrees)) * tangent(site.landmark, landing);
@@ -40,9 +45,15 @@ impl JungleViews {
         let rooms = placement.rooms_about(walk_over(landing, towards(200.0), 350.0), 250.0);
         let gap = rooms.iter().filter(|r| r.kin == Kin::Gap).nth(1).expect("the forest behind the landing has gaps");
         let sight = gap.sight.as_dvec3();
-        let eyes = [out(100.0), stand(walk_over(gap.mid, sight, -16.0), sight, 0.12), out(500.0)];
+        let mut bowbacks = Bowbacks::new(planet.clone(), placement.clone());
+        let (animal, water) = bowbacks.visit(landing).expect("a pair lives by the landing");
+        let animal = animal.normalize();
+        // Behind it and to one side, so that it stands against the water.
+        let near = walk_over(animal, tangent(-water + 0.8 * water.cross(animal), animal), 15.0);
+        let shore = stand(near, tangent(animal, near), 0.06);
+        let eyes = [out(100.0), stand(walk_over(gap.mid, sight, -16.0), sight, 0.12), out(500.0), shore, shore];
         let sun = Sun::new(&planet).at(WHEN);
-        Self { planet, sun, eyes }
+        Self { planet, sun, eyes, bowbacks: Mutex::new(bowbacks) }
     }
 }
 
@@ -60,6 +71,29 @@ impl Script for JungleViews {
     }
     fn lander(&self, _: f64) -> Option<(DVec3, DQuat)> {
         None
+    }
+    fn live(&self, gpu: &Gpu, renderer: &mut Renderer, time: f64, dt: f64) {
+        let shot = time as usize;
+        if SHOTS.get(shot) != Some(&"jungle-animal") {
+            renderer.props.list.clear();
+            return;
+        }
+        let eye = self.eyes[shot].0;
+        let landing = self.planet.site().landing * PLANET_RADIUS;
+        let mut bowbacks = self.bowbacks.lock().unwrap();
+        let mut pass = |dt| {
+            bowbacks.live(gpu, &mut renderer.props, &renderer.forest, eye, landing, false, dt);
+            !renderer.props.list.is_empty()
+        };
+        if !pass(dt) {
+            // The first time its skin still has to grow, and it takes a few seconds to look up.
+            while !pass(0.0) {
+                std::thread::yield_now();
+            }
+            for _ in 0..50 {
+                pass(0.1);
+            }
+        }
     }
     fn chapter(&self, time: f64) -> &'static str {
         SHOTS[(time as usize).min(SHOTS.len() - 1)]

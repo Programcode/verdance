@@ -310,6 +310,7 @@ fn measure(
     let draw = |renderer: &mut Renderer, i: usize| {
         renderer.lander.pose = trip.lander(from + i as f64 * STEP);
         renderer.ship.set(trip.ship(from + i as f64 * STEP));
+        trip.live(gpu, renderer, if moving { from + i as f64 * STEP } else { from }, STEP);
         renderer.render(gpu, &view_at(i), &output)
     };
 

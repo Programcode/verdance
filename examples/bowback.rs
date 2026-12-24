@@ -19,7 +19,7 @@ use verdance::gpu::Gpu;
 use verdance::planet::{PLANET_RADIUS, Planet};
 use verdance::props::{Prop, Vertex};
 use verdance::renderer::Renderer;
-use verdance::trip::Sun;
+use verdance::trip::{Sun, Trip};
 use verdance::view::View;
 
 const SHINE: Shine = Shine { calm: 0.07, stir: 0.0, clock: 0.0 };
@@ -94,7 +94,19 @@ fn sketches(out: &Path) {
     }
     all.save(out.join("plans.png")).unwrap();
 
-    let skin = Skin::new(Plan::arch(), 0.09, 1);
+    let skin = Skin::new(Plan::arch(), 0.105, 1);
+    let mut heads = paper(1600, 500);
+    let pose = standing(&skin.plan);
+    let top = skin.plan.neck.last().unwrap().0;
+    for (i, turn) in [-1.571f32, -2.2, -2.7, -3.141].into_iter().enumerate() {
+        // Shifted so that the head is in the middle, whichever way it is turned.
+        let (x, scale) = (200.0 + 400.0 * i as f32, 260.0);
+        let mut one = paper(400, 500);
+        sketch(&skin, &pose, &level, &mut one, (200.0 + (top.z + 0.5) * turn.sin() * scale, 250.0 + (top.y - 0.35) * scale), turn, scale);
+        image::imageops::replace(&mut heads, &one, x as i64 - 200, 0);
+    }
+    heads.save(out.join("heads.png")).unwrap();
+
     let mut strip = paper(1800, 1200);
     let mut walker = Walker::new(&skin.plan, dvec2(0.0, 0.0), 0.0, &bumpy);
     let mut wish = Wish { speed: 1.1, heading: 0.0, head: Head::Carried, look: None };
@@ -138,8 +150,9 @@ fn walker_side() -> DVec3 {
     dvec3(12.0, 1.7, 18.0)
 }
 
-/// Come out of the forest behind the one that drinks, stand still a while, and then come too close.
-fn meet(out: &Path, gpu: &Gpu, planet: &Arc<Planet>, renderer: &mut Renderer, camera: &Readback, sun: DVec3) {
+/// Come out of the forest behind the one that drinks, stand still a while, and then come too close. `film` is the part
+/// to draw at 24 pictures a second, or there is one every five seconds.
+fn meet(out: &Path, gpu: &Gpu, planet: &Arc<Planet>, renderer: &mut Renderer, camera: &Readback, sun: DVec3, film: Option<(f64, f64)>) {
     let landing = planet.site().landing;
     let mut pair = Bowbacks::new(planet.clone(), renderer.forest.placement.clone());
     let high = |dir: DVec3| dir * (PLANET_RADIUS + planet.height(dir, 0.0) + 1.7);
@@ -155,32 +168,35 @@ fn meet(out: &Path, gpu: &Gpu, planet: &Arc<Planet>, renderer: &mut Renderer, ca
         }
         took
     };
-    // Wait for it to be found and grown.
-    let far = walk_over(landing, tangent(planet.site().landmark, landing), 1.0);
     let start = std::time::Instant::now();
-    while pair.first().is_none() || renderer.props.list.is_empty() {
-        look(far, landing, 105.0, renderer, None, &mut pair, 0.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        assert!(start.elapsed().as_secs() < 60, "nobody lives near the landing");
-    }
-    let (_, there) = pair.first().unwrap();
+    let (there, water) = pair.visit(landing).expect("a pair lives near the landing");
     let there = there.normalize();
     println!("found after {:.0?}, {:.0} m from the landing", start.elapsed(), arc(there, landing));
-    let away = -tangent(landing, there);
-    let from = |metres: f64| walk_over(there, -away, metres);
+    while renderer.props.list.is_empty() {
+        look(there, landing, 105.0, renderer, None, &mut pair, 0.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Out of the trees, not along the shore.
+    let away = tangent(-water + 0.45 * water.cross(there), there);
+    let from = |metres: f64| walk_over(there, away, metres);
     let mut slow = std::time::Duration::ZERO;
-    let mut before = None;
-    for tick in 0..60 * 90 {
+    let mut before = [None; 2];
+    for tick in 0..60 * 100 {
         let t = tick as f64 / 60.0;
         // In from 60 m to 22, a long wait, then on to 9.
-        let metres = if t < 28.0 { (60.0 - 1.4 * t).max(22.0) } else if t < 45.0 { 22.0 } else { (22.0 - 1.4 * (t - 45.0)).max(9.0) };
-        let (doing, at) = pair.first().unwrap();
-        let name = (tick % 300 == 0).then(|| format!("meet_{:02.0}", t));
+        let metres = if t < 28.0 { (60.0 - 1.4 * t).max(22.0) } else if t < 50.0 { 22.0 } else { (22.0 - 1.4 * (t - 50.0)).max(9.0) };
+        let seen = pair.both().unwrap();
+        // The eyes follow the one that was drinking, and keep to a level that shows the ground as well.
+        let at = seen[0].1;
+        let filmed = film.is_some_and(|(from, to)| t >= from && t < to);
+        let name = if filmed { (tick == 0 || tick * 24 / 60 != (tick - 1) * 24 / 60).then(|| format!("clip_{:04}", tick * 24 / 60)) } else { (film.is_none() && tick % 300 == 0).then(|| format!("meet_{:02.0}", t)) };
         let took = look(from(metres), at, 105.0 + t, renderer, name, &mut pair, 1.0 / 60.0);
         slow = slow.max(took);
-        if before != Some(doing) {
-            println!("{t:5.1} s, {:4.1} m away: {doing:?}", at.distance(high(from(metres))));
-            before = Some(doing);
+        for (i, (doing, at)) in seen.into_iter().enumerate() {
+            if before[i] != Some(doing) {
+                println!("{t:5.1} s, {} {:4.1} m away: {doing:?}", ["first", "second"][i], at.distance(high(from(metres))));
+                before[i] = Some(doing);
+            }
         }
     }
     println!("the longest it took to move them was {slow:.1?}");
@@ -194,7 +210,7 @@ fn main() {
     if mode == "sketch" {
         return sketches(out);
     }
-    let size = (640, 360);
+    let size = if mode == "far" { (960, 540) } else { (640, 360) };
     let gpu = Gpu::new(&verdance::gpu::instance(), None);
     let planet = Arc::new(Planet::new(1));
     let mut renderer = Renderer::new(&gpu, planet.clone(), size, FORMAT);
@@ -223,8 +239,27 @@ fn main() {
         }
         return;
     }
+    if mode == "far" {
+        // Far off in the walk of the trip.
+        let trip = Trip::through(&planet, &renderer.forest.placement);
+        let v = trip.view(144.0);
+        settle(&gpu, &mut renderer, &v);
+        let mut pair = Bowbacks::new(planet.clone(), renderer.forest.placement.clone());
+        let at = pair.against(v.eye, v.sun_dir.as_dvec3()).expect("somewhere to stand");
+        println!("{:.0} m off", at.distance(v.eye));
+        for i in 0..2 {
+            for _ in 0..100 * (1 + 9 * i) {
+                pair.live(&gpu, &mut renderer.props, &renderer.forest, v.eye, site.landing * PLANET_RADIUS, false, 0.1);
+                std::thread::sleep(std::time::Duration::from_millis(3 * (1 - i)));
+            }
+            println!("{:?}", pair.both());
+            camera.draw(&gpu, &mut renderer, &v, 2).save(out.join(format!("far_{i}.png"))).unwrap();
+        }
+        return;
+    }
     if mode == "meet" {
-        return meet(out, &gpu, &planet, &mut renderer, &camera, sun);
+        let time = |i: usize| args.get(i).map(|s| s.parse().expect("seconds"));
+        return meet(out, &gpu, &planet, &mut renderer, &camera, sun, time(2).zip(time(3)));
     }
     // It comes in from the right, stops when it has seen someone, looks, and goes on its way.
     let long: f64 = args.get(2).map_or(16.0, |s| s.parse().expect("seconds"));

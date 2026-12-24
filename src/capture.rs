@@ -291,6 +291,7 @@ pub fn run(args: &[String]) {
         let start = Instant::now();
         renderer.lander.pose = trip.lander(seconds);
         renderer.ship.set(trip.ship(seconds));
+        trip.live(&gpu, &mut renderer, seconds, 0.0);
         let picture = target.draw(&gpu, &mut renderer, &view, o.samples);
         let drawn = start.elapsed();
         let file = format!("{name}.{}", if o.jpeg { "jpg" } else { "png" });

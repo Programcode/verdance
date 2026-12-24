@@ -196,6 +196,60 @@ impl Bowbacks {
         Self { planet, placement, skins: None, growing: None, meshes: Vec::new(), vertices: Vec::new(), pair: None, search: Search::Idle, left: 0.0 }
     }
 
+    /// Find the pair of the square around `dir` without waiting for it to turn up. Returns where the first one stands,
+    /// and the way from there out over the water.
+    pub fn visit(&mut self, dir: DVec3) -> Option<(DVec3, DVec3)> {
+        let (face, u, v) = cube_uv(dir, LEVEL);
+        let pair = Pair::new(Home::find(&self.planet, &self.placement, (face, u as u32, v as u32))?);
+        let first = &pair.animals[0].walker;
+        let (at, yaw) = (first.at(), first.yaw());
+        let there = pair.map.out(dvec3(at.x, pair.map.height(at), at.y));
+        let water = pair.map.turn() * dvec3(yaw.sin(), 0.0, yaw.cos());
+        self.search = Search::Done(pair.map.middle);
+        self.pair = Some(pair);
+        Some((there, water))
+    }
+
+    /// Bring a pair to a place far off, where it stands against the light on the water for someone at `eye`. For
+    /// pictures: it lives there as it would at home. Returns where.
+    pub fn against(&mut self, eye: DVec3, light: DVec3) -> Option<DVec3> {
+        let here = Map::new(&self.planet, eye.normalize(), light);
+        let level = here.onto(eye).y;
+        let ground = |p: DVec2| (here.height(p), here.depth(p));
+        let trunks: Vec<(DVec2, f64)> = (self.placement.trunks_near(&self.planet, eye, 170.0).iter())
+            .map(|t| (here.onto(t.base), t.radius as f64))
+            .map(|(p, r)| (dvec2(p.x, p.z), r))
+            .collect();
+        let mut best = (f64::MIN, DVec2::ZERO);
+        for turn in -28..=28 {
+            let way = DVec2::from_angle(turn as f64 * 0.02).rotate(DVec2::Y);
+            for metres in (60..=165).step_by(5).map(f64::from) {
+                let at = way * metres;
+                let (height, depth) = ground(at);
+                let clear = (1..20).all(|k| {
+                    let s = k as f64 / 20.0;
+                    ground(at * s).0 < level + (height + 2.0 - level) * s
+                });
+                let hidden = trunks.iter().filter(|(p, r)| p.dot(way) < metres && p.dot(way) > 0.0 && p.perp_dot(way).abs() < r + 2.0).count();
+                let water = (1..=12).filter(|k| ground(way * (metres + 12.0 * *k as f64)).1 > 0.1).count() as f64 / 12.0;
+                if depth > 0.4 || !clear || height - level > 2.5 {
+                    continue;
+                }
+                let score = 3.0 * water - 1.5 * hidden as f64 - (turn as f64 * 0.02).abs() * 3.0 - (metres - 105.0).abs() / 70.0;
+                if score > best.0 {
+                    best = (score, at);
+                }
+            }
+        }
+        if best.0 == f64::MIN {
+            return None;
+        }
+        let middle = here.dir(best.1);
+        self.pair = Some(Pair::new(Home::settle(&self.planet, &self.placement, middle, 7)?));
+        self.search = Search::Done(middle);
+        Some(here.out(dvec3(best.1.x, ground(best.1).0, best.1.y)))
+    }
+
     /// Let `dt` seconds pass for the pair that lives near `eye`, and hand what shows of it to `props`.
     /// `lander` is where it stands or flies.
     pub fn live(&mut self, gpu: &Gpu, props: &mut Props, forest: &Forest, eye: DVec3, lander: DVec3, flying: bool, dt: f64) {
@@ -238,9 +292,9 @@ impl Bowbacks {
         feet.map(|p| Trunk { base: pair.map.out(p), radius: 0.4, height: 5.0 }).collect()
     }
 
-    /// What the first of the pair is doing and where it stands, for tests and pictures.
-    pub fn first(&self) -> Option<(Doing, DVec3)> {
-        self.pair.as_ref().map(|p| (p.animals[0].mind.doing, p.map.out(p.animals[0].walker.face().0)))
+    /// What both are doing and where their heads are, for tests and pictures.
+    pub fn both(&self) -> Option<[(Doing, DVec3); 2]> {
+        self.pair.as_ref().map(|p| p.animals.each_ref().map(|a| (a.mind.doing, p.map.out(a.walker.face().0))))
     }
 
     fn clear(&self, props: &mut Props) {
@@ -330,7 +384,7 @@ impl Pair {
     }
 
     fn step(&mut self, obstacles: &dyn Fn(DVec3, f64) -> Vec<Trunk>, who: Option<Visitor>, lander: Option<DVec3>, dt: f64) {
-        let others = self.animals.each_ref().map(|a| (a.walker.face().0, matches!(a.mind.doing, Doing::Watching | Doing::Leaving)));
+        let others = self.animals.each_ref().map(|a| (a.walker.face().0, a.mind.alert()));
         for (i, a) in self.animals.iter_mut().enumerate() {
             let at = a.walker.at();
             let lander = lander.map(|l| self.map.onto(l));

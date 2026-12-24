@@ -200,11 +200,17 @@ fn sticks(plan: &Plan) -> Vec<Stick> {
     }
     let head = plan.head();
     let (top, f) = (plan.neck.last().unwrap().0, plan.face);
-    // A tall shield with its point down, bowed forward along the middle, and the skull behind it.
-    let ahead = Vec3::Z * (0.34 * f);
-    out.push(Stick { a: top + vec3(0.0, 0.30, 0.42) * f, b: top + vec3(0.0, -0.80, 0.62) * f, ra: 0.20 * f, rb: 0.13 * f, flat: (Vec3::X, 0.0), bone: head, paint: Paint::Face });
-    out.push(Stick { a: top + ahead + Vec3::Y * 0.42 * f, b: top + ahead + vec3(0.0, -0.86, 0.10) * f, ra: 0.62 * f, rb: 0.17 * f, flat: (Vec3::Z, 0.34), bone: head, paint: Paint::Face });
-    out.push(Stick { a: top - Vec3::Z * 0.10, b: top + vec3(0.0, 0.16, 0.16) * f, ra: 0.21 * f, rb: 0.36 * f, flat: (Vec3::X, 0.0), bone: head, paint: Paint::Hide });
+    // A long head that hangs from the end of the neck like a seed pod. Its upper side is one bare pale shell from the
+    // crown to the lip, with a ridge over each eye. The jaw below it is hide again.
+    let mut bit = |a: Vec3, b: Vec3, ra: f32, rb: f32, narrow: f32, paint| out.push(Stick { a: top + a * f, b: top + b * f, ra: ra * f, rb: rb * f, flat: (Vec3::X, narrow), bone: head, paint });
+    bit(vec3(0.0, 0.20, 0.10), vec3(0.0, 0.12, 0.42), 0.34, 0.31, 0.0, Paint::Face);
+    bit(vec3(0.0, 0.10, 0.42), vec3(0.0, -0.42, 0.88), 0.29, 0.19, 0.0, Paint::Face);
+    bit(vec3(0.0, -0.42, 0.88), vec3(0.0, -0.88, 1.10), 0.19, 0.135, 0.0, Paint::Face);
+    for side in [1.0, -1.0] {
+        bit(vec3(side * 0.13, 0.27, 0.66), vec3(side * 0.31, 0.20, 0.32), 0.075, 0.095, 0.0, Paint::Face);
+    }
+    bit(vec3(0.0, 0.0, -0.10), vec3(0.0, 0.10, 0.12), 0.21, 0.335, 0.0, Paint::Hide);
+    bit(vec3(0.0, -0.06, 0.20), vec3(0.0, -0.82, 0.90), 0.27, 0.115, 0.0, Paint::Hide);
     bone = head + 1;
     for l in &plan.legs {
         let [hip, knee, ankle] = l.thick;
@@ -232,28 +238,34 @@ fn sticks(plan: &Plan) -> Vec<Stick> {
 
 /// How far neighbouring bones melt together, metres.
 const MELT: f32 = 0.13;
+const CRISP: f32 = 0.045;
 
-/// Distance to sticks that run into each other, from the distance to each.
-fn melt(all: impl Iterator<Item = f32>) -> f32 {
+/// Distance to sticks that run into each other over `soft` metres, from the distance to each.
+fn melt(all: impl Iterator<Item = f32>, soft: f32) -> f32 {
     let (mut sum, mut least) = (0.0, f32::MAX);
     for d in all {
         least = least.min(d);
-        sum += (-d / MELT).exp();
+        sum += (-d / soft).exp();
     }
     // Far off the sum runs dry.
-    if least > 1.2 { least } else { -MELT * sum.ln() }
+    if least > 9.0 * soft { least } else { -soft * sum.ln() }
 }
 
 struct Field(Vec<Stick>);
 
 impl Field {
     fn at(&self, p: Vec3) -> f32 {
-        melt(self.0.iter().filter(|s| s.paint != Paint::Face).map(|s| s.distance(p)))
+        melt(self.0.iter().filter(|s| s.paint != Paint::Face).map(|s| s.distance(p)), MELT)
+    }
+
+    /// The same for the bare part of its head.
+    fn shell(&self, p: Vec3) -> f32 {
+        melt(self.0.iter().filter(|s| s.paint == Paint::Face).map(|s| s.distance(p)), CRISP)
     }
 
     fn slope(&self, p: Vec3, face: bool) -> Vec3 {
         let e = 0.02;
-        let at = |p: Vec3| if face { self.0.iter().filter(|s| s.paint == Paint::Face).map(|s| s.distance(p)).fold(f32::MAX, f32::min) } else { self.at(p) };
+        let at = |p: Vec3| if face { self.shell(p) } else { self.at(p) };
         let d = |v: Vec3| at(p + v * e) - at(p - v * e);
         vec3(d(Vec3::X), d(Vec3::Y), d(Vec3::Z)).normalize_or(Vec3::Y)
     }
@@ -323,8 +335,8 @@ impl Skin {
         let field = Field(sticks(&plan));
         let rest = plan.rest();
         // The face is small and looked at most: finer, and a skin of its own.
-        let (mut places, mut indices) = wrap(&field, &|s| s.paint != Paint::Face, fine);
-        let (face, more) = wrap(&field, &|s| s.paint == Paint::Face, fine * 0.36);
+        let (mut places, mut indices) = wrap(&field, &|s| s.paint != Paint::Face, MELT, fine);
+        let (face, more) = wrap(&field, &|s| s.paint == Paint::Face, CRISP, fine * 0.30);
         let first = places.len() as u32;
         places.extend(face);
         indices.extend(more.iter().map(|i| i + first));
@@ -391,19 +403,21 @@ fn paint(field: &Field, plan: &Plan, p: Vec3, face: bool, seed: u32) -> Point {
     if face > 0.0 {
         let top = plan.neck.last().unwrap().0;
         let q = (p - top) / plan.face;
-        // A pale worn face with dark hollows for the eyes, darker down the middle and round the edge.
-        let eye = [1.0, -1.0].iter().map(|s| ((q.x - s * 0.34) / 0.17).hypot((q.y - 0.16 + s * q.x * 0.25) / 0.20)).fold(f32::MAX, f32::min);
-        let front = smooth(0.24, 0.36, q.z);
-        let worn = 1.0 + 0.5 * fbm3(p * vec3(7.0, 2.5, 7.0), 3, seed + 9);
-        let edge = smooth(0.62, 0.40, q.x.hypot((q.y - 0.1) * 0.55));
-        let mut pale = vec3(0.50, 0.44, 0.33) * worn * (0.45 + 0.55 * edge);
-        pale = pale.lerp(vec3(0.16, 0.11, 0.07), 0.6 * smooth(0.075, 0.03, q.x.abs()) * smooth(0.3, -0.6, q.y));
-        pale = pale.lerp(vec3(0.020, 0.013, 0.009), smooth(1.15, 0.7, eye));
-        color = color.lerp(pale, face * front);
-        rough += (0.5 - rough) * face * front;
+        // Pale and worn, darker in the hollows round the eyes and down towards the lip, with moss creeping in from behind.
+        let eye = [1.0, -1.0].iter().map(|s| q.distance(vec3(s * 0.27, 0.10, 0.60))).fold(f32::MAX, f32::min);
+        let worn = 1.0 + 0.9 * fbm3(p * vec3(9.0, 3.0, 5.0), 4, seed + 9);
+        let cracks = smooth(0.05, 0.0, fbm3(p * vec3(6.0, 2.2, 3.5), 3, seed + 11).abs());
+        let mut pale = vec3(0.36, 0.31, 0.22) * worn * (1.0 - 0.35 * cracks);
+        pale = pale.lerp(vec3(0.085, 0.062, 0.042), 0.75 * smooth(-0.35, -0.95, q.y));
+        pale = pale.lerp(vec3(0.030, 0.021, 0.015), 0.85 * smooth(0.25, 0.10, eye));
+        // It ends unevenly at the back of the head.
+        let bare = smooth(0.10, 0.24, q.z - 0.25 * q.y.min(0.0) + 0.45 * fbm3(p * 3.5, 3, seed + 13));
+        let hood = hide.lerp(vec3(0.050, 0.095, 0.018) * (1.0 + folds), smooth(0.1, 0.6, n.y + 0.5 * folds));
+        color = hood.lerp(pale, bare);
+        rough = 0.85 - 0.30 * bare;
     }
     // The face has a faint light of its own, like the pale things that grow in the deepest shade.
-    let glow = 0.10 * face * smooth(0.02, 0.2, color.x);
+    let glow = 0.06 * face * smooth(0.05, 0.25, color.x);
     Point { vertex: Vertex { pos: p, normal: n, color: color.max(Vec3::splat(0.004)).into(), rough, metal: 0.0, glow }, hold, hang: 0.0, trail: 0, along: 0.0 }
 }
 
@@ -509,33 +523,35 @@ fn lights(field: &Field, plan: &Plan, seed: u32, points: &mut Vec<Point>, indice
     }
 }
 
-/// Two dark wet balls that look out over the cheeks, each with a ring of light round its middle: where the rings point,
-/// it looks.
+/// Two dark wet balls under the brows. They sit at the sides, as in most calm animals, so it has to turn its head to you.
+/// Heavy lids close them by a third. The iris is brown round a lying pupil, and kindles a little when something stirs it.
 fn eyes(field: &Field, plan: &Plan, fine: f32, points: &mut Vec<Point>, indices: &mut Vec<u32>) {
     let (top, f) = (plan.neck.last().unwrap().0, plan.face);
     let hold = [(plan.head(), 1.0), (0, 0.0), (0, 0.0)];
-    let (rings, spokes) = if fine < 0.15 { (12u32, 20u32) } else { (6, 10) };
+    let (rings, spokes) = if fine < 0.15 { (20u32, 34u32) } else { (6, 12) };
     for side in [1.0f32, -1.0] {
-        let look = vec3(side * 0.42, 0.02, 1.0).normalize();
-        let r = 0.155 * f;
+        let look = vec3(side * 0.72, -0.05, 0.70).normalize();
+        let r = 0.118 * f;
         // Bedded in the face where it curves away.
-        let mut at = top + vec3(side * 0.34, 0.16, 1.2) * f;
+        let mut at = top + vec3(0.0, 0.10, 0.36) * f + look * 1.2;
         for _ in 0..40 {
-            let d = field.0.iter().filter(|s| s.paint == Paint::Face).map(|s| s.distance(at)).fold(f32::MAX, f32::min);
-            at -= Vec3::Z * d * 0.7;
+            at -= look * field.shell(at) * 0.7;
         }
-        let middle = at - look * r * 0.45;
-        let (u, v) = look.any_orthonormal_pair();
+        let middle = at - look * r * 0.42;
+        let (u, v) = (Vec3::Y.cross(look).normalize(), look.cross(Vec3::Y.cross(look)).normalize());
         let base = points.len() as u32;
         for i in 0..=rings {
             // Only the front of the ball shows.
             let a = i as f32 / rings as f32 * 1.75;
             for k in 0..spokes {
                 let b = k as f32 / spokes as f32 * std::f32::consts::TAU;
-                let n = look * a.cos() + (u * b.cos() + v * b.sin()) * a.sin();
-                let ring = smooth(0.30, 0.40, a) * smooth(0.62, 0.50, a);
-                let color = vec3(0.008, 0.006, 0.005).lerp(vec3(0.85, 0.52, 0.16), ring);
-                let vertex = Vertex { pos: middle + n * r, normal: n, color: color.into(), rough: 0.10, metal: 0.0, glow: 0.55 * ring };
+                let (x, y) = (b.cos() * a.sin(), b.sin() * a.sin());
+                let n = look * a.cos() + u * x + v * y;
+                // The upper lid hangs lower at the outer corner.
+                let lid = smooth(0.0, 0.10, y - 0.30 + 0.35 * x * x).max(smooth(0.0, 0.10, -y - 0.52 + 0.45 * x * x));
+                let iris = smooth(0.66, 0.52, a) * smooth(0.8, 1.25, (x / 0.36).hypot(y / 0.17));
+                let color = vec3(0.007, 0.005, 0.004).lerp(vec3(0.115, 0.058, 0.018), iris).lerp(vec3(0.105, 0.082, 0.055), lid);
+                let vertex = Vertex { pos: middle + n * r * (1.0 + 0.13 * lid), normal: n, color: color.into(), rough: 0.07 + 0.7 * lid, metal: 0.0, glow: 0.5 * iris * (1.0 - lid) };
                 points.push(Point { vertex, hold, hang: 0.0, trail: 0, along: 0.0 });
                 if i < rings {
                     let (p, q) = (base + i * spokes + k, base + i * spokes + (k + 1) % spokes);
@@ -553,7 +569,7 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 
 /// Wrap the zero surface of a field in triangles, about `h` metres each: one point per cube the surface passes
 /// through, in the middle of where it crosses the cube's edges, then a patch across every edge that it cuts.
-fn wrap(field: &Field, which: &(dyn Fn(&Stick) -> bool + Sync), h: f32) -> (Vec<Vec3>, Vec<u32>) {
+fn wrap(field: &Field, which: &(dyn Fn(&Stick) -> bool + Sync), soft: f32, h: f32) -> (Vec<Vec3>, Vec<u32>) {
     let some: Vec<&Stick> = field.0.iter().filter(|s| which(s)).collect();
     let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
     for s in &some {
@@ -569,7 +585,7 @@ fn wrap(field: &Field, which: &(dyn Fn(&Stick) -> bool + Sync), h: f32) -> (Vec<
         for y in 0..ny {
             let mut x = 0;
             while x < nx {
-                let d = melt(some.iter().map(|s| s.distance(at(x, y, z))));
+                let d = melt(some.iter().map(|s| s.distance(at(x, y, z))), soft);
                 sheet[y * nx + x] = d;
                 // Far from the skin the next few must be outside, or inside, as well.
                 let skip = ((d.abs() / h) as usize).saturating_sub(2).min(nx - 1 - x);

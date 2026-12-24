@@ -9,7 +9,9 @@ use glam::{DQuat, DVec2, DVec3, Vec3, dvec2};
 use crate::flora::Kind;
 use crate::forest::{Placement, Trunk, place};
 use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
+use crate::gpu::Gpu;
 use crate::planet::{PLANET_RADIUS, Planet};
+use crate::renderer::Renderer;
 use crate::view::View;
 
 pub const SHOTS: [&str; 8] = ["orbit", "break", "descent", "approach", "landing", "canopy", "walk", "takeoff"];
@@ -41,6 +43,8 @@ pub trait Script: Send + Sync {
     fn ship(&self, _time: f64) -> crate::ship::State {
         crate::ship::State::default()
     }
+    /// Let `dt` seconds pass for the animals of this trip.
+    fn live(&self, _gpu: &Gpu, _renderer: &mut Renderer, _time: f64, _dt: f64) {}
     fn chapter(&self, time: f64) -> &'static str;
     /// Metres above the ground straight below.
     fn clearance(&self, eye: DVec3) -> f64;

@@ -58,8 +58,10 @@ pub struct Mind {
     water: DVec3,
     heading: f64,
     chosen: f64,
-    /// Seconds someone has been in sight, and how near they came lately.
+    /// Seconds someone has been in sight.
     seen: f64,
+    /// How near they were when it got used to them. It looks up again when they come nearer than that.
+    used: f64,
     /// How much its lights are up, 0 to 1, and for how long it has lived.
     stir: f64,
     clock: f64,
@@ -70,11 +72,16 @@ impl Mind {
     /// `water` is a point on the surface that it can reach from the first of its places.
     pub fn new(places: Vec<DVec2>, water: DVec3, drinking: bool, seed: u64) -> Self {
         let doing = if drinking { Doing::Drinking(true) } else { Doing::Standing };
-        Self { doing, since: 0.0, until: 9.0, places, next: 1, water, heading: 0.0, chosen: f64::MIN, seen: 0.0, stir: 0.0, clock: 0.0, dice: seed | 1 }
+        Self { doing, since: 0.0, until: 9.0, places, next: 1, water, heading: 0.0, chosen: f64::MIN, seen: 0.0, used: NOTICE, stir: 0.0, clock: 0.0, dice: seed | 1 }
     }
 
     pub fn shine(&self) -> Shine {
         Shine { calm: 0.07, stir: self.stir as f32, clock: self.clock as f32 }
+    }
+
+    /// Has it just seen something? Its companion looks up at that.
+    pub fn alert(&self) -> bool {
+        matches!(self.doing, Doing::Watching | Doing::Leaving) && self.since < 3.0
     }
 
     fn roll(&mut self, low: f64, high: f64) -> f64 {
@@ -89,7 +96,7 @@ impl Mind {
         (self.doing, self.since) = (doing, 0.0);
     }
 
-    /// `other` is where its companion is and whether that one is looking at something.
+    /// `other` is where its companion is and whether that one has just seen something.
     pub fn think(&mut self, me: &Walker, who: Option<Visitor>, other: Option<(DVec3, bool)>, way: &Way, dt: f64) -> Wish {
         let mut wish = self.decide(me, who, other, way, dt);
         // It never walks into anyone. It waits until they, or it, have found another way.
@@ -119,11 +126,13 @@ impl Mind {
         let sees = near.is_some_and(|(_, far)| far < NOTICE * (0.72 + 0.28 * ahead));
         self.seen = if sees { self.seen + dt } else { (self.seen - dt * 0.3).max(0.0) }.min(8.0);
         let far = near.map_or(f64::MAX, |n| n.1);
+        // Slowly it forgets them again.
+        self.used = (self.used.min(far + 4.0) + dt * 0.04).min(NOTICE);
         let busy = matches!(self.doing, Doing::Watching | Doing::Leaving);
         if far < CLOSE && self.doing != Doing::Leaving && self.seen > 0.8 {
             self.turn_to(Doing::Leaving, 9.0, 14.0);
             self.chosen = f64::MIN;
-        } else if !busy && self.seen > 0.8 && self.since > 1.0 && far < NOTICE {
+        } else if !busy && self.seen > 0.8 && self.since > 1.0 && far < self.used - 3.0 {
             self.turn_to(Doing::Watching, 9.0, 16.0);
         } else if !busy && other.is_some_and(|(_, alert)| alert) && self.roll(0.0, 1.0) < dt * 0.7 {
             // The other one has seen something.
@@ -142,7 +151,10 @@ impl Mind {
             }
             Doing::Standing if over => self.go_on(),
             // It has got used to whoever keeps still, and goes about its day until they move closer.
-            Doing::Watching if over => self.go_on(),
+            Doing::Watching if over => {
+                self.used = far.min(NOTICE);
+                self.go_on();
+            }
             Doing::Leaving if over && far > CLOSE * 2.6 => self.go_on(),
             Doing::Walking if self.places[self.next].distance(at) < 3.5 => {
                 if self.next == 0 {
