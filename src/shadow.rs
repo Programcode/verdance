@@ -7,11 +7,12 @@
 //! can see. The same bind group carries the nearest glowing plants as small lights.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DMat3, DVec3, DVec4, Mat4, Vec3, Vec4};
+use glam::{DQuat, DMat3, DVec3, DVec4, Mat4, Vec3, Vec4};
 
 use crate::clouds::CloudShade;
 use crate::gpu::Gpu;
 use crate::quality::Quality;
+use crate::ship::voyage::Carry;
 use crate::renderer::Globals;
 
 /// The most maps there can be, counting the one that looks down.
@@ -26,6 +27,8 @@ const SUN_RADIUS: f32 = 0.0065;
 
 /// Radians. A tree's shadow moves about a centimetre per step.
 const SUN_STEP: f64 = 0.000_35;
+/// Radians from one frame to the next. Only a ship that turns about makes the sun move like that.
+const SWING: f64 = 0.001;
 
 /// One map being redrawn. Casters are drawn with `view_proj`, already bound as group 1.
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +122,9 @@ pub struct Shadow {
     pub props: Vec<(DVec3, f64)>,
     /// The eye is inside or beside something built, set before `update`.
     pub indoors: bool,
+    /// Near a ship that has moved, set before `update`: the maps then stay with the ship instead of planet space, so they
+    /// last however far it travels.
+    pub carry: Option<Carry>,
     resolution: u32,
     taps: u32,
     turn: usize,
@@ -254,7 +260,7 @@ impl Shadow {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&point) },
             ], &clouds.entries()[..]].concat(),
         });
-        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), props: Vec::new(), indoors: false, resolution, taps, turn: 0, sun: DVec3::ZERO, up: DVec3::ZERO, redraw_all: false }
+        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), props: Vec::new(), indoors: false, carry: None, resolution, taps, turn: 0, sun: DVec3::ZERO, up: DVec3::ZERO, redraw_all: false }
     }
 
     /// Place the maps for this frame. Returns the ones that need drawing: the finest
@@ -262,11 +268,19 @@ impl Shadow {
     /// `ground` is the eye's height above the terrain and `up` points away from it.
     pub fn update(&mut self, gpu: &Gpu, globals: &Globals, ground: f64, up: DVec3) -> Vec<Cascade> {
         let view = &globals.view;
-        let sun = view.sun_dir.as_dvec3().normalize();
+        // Everything below is worked out in the space the maps belong to. `tilt` leads there from the eye's surroundings.
+        let there = self.carry.map_or(DQuat::IDENTITY, |c| c.turn());
+        let back = there.inverse();
+        let eye = self.carry.map_or(view.eye, |c| c.back(view.eye));
+        let tilt = if self.carry.is_some() { Mat4::from_quat(back.as_quat()) } else { Mat4::IDENTITY };
+        let up = back * up;
+        let sun = back * view.sun_dir.as_dvec3().normalize();
         // Another body is the nearest now, or the eye has jumped. Nothing drawn before fits.
         let redraw_all = self.redraw_all || self.up.dot(up) < 0.5;
         self.up = up;
-        if redraw_all || self.sun.dot(sun) < SUN_STEP.cos() {
+        // A ship that turns about has the sun wander over its decks, and the shadows have to keep up.
+        let swings = self.carry.is_some() && self.sun.dot(sun) < SWING.cos();
+        if redraw_all || swings || self.sun.dot(sun) < SUN_STEP.cos() {
             self.sun = sun;
         }
         let sun = self.sun;
@@ -277,7 +291,7 @@ impl Shadow {
         let side = if sun.y.abs() < 0.9 { DVec3::Y } else { DVec3::X };
         let right = side.cross(sun).normalize();
         let axes = DMat3::from_cols(right, sun.cross(right), sun);
-        let forward = view.forward();
+        let forward = back * view.forward();
 
         let mut redraw = Vec::new();
         self.turn += 1;
@@ -287,7 +301,7 @@ impl Shadow {
             let radius = FINEST * RATIO.powi(rung);
             let texel = 2.0 * radius / self.resolution as f64;
             // Lead the eye a little, and lean down to the ground when high above it.
-            let wanted = view.eye + forward * radius * 0.55 - up * (ground - radius * 0.3).clamp(0.0, radius * 0.6);
+            let wanted = eye + forward * radius * 0.55 - up * (ground - radius * 0.3).clamp(0.0, radius * 0.6);
             let level = &mut self.levels[slot];
             let drift = (level.at.center - wanted).length() / radius;
             let turned = level.at.axes.z_axis.dot(sun) < 1.0 - 1e-9;
@@ -299,6 +313,7 @@ impl Shadow {
             let due = level.at.rung != rung
                 || redraw_all
                 || drift > 0.3
+                || (swings && turn % 3 == step % 3)
                 || match (step, rung) {
                     (0, 0) => true,
                     (_, 1) if step < 2 => turn % 2 == 0,
@@ -320,15 +335,15 @@ impl Shadow {
                 };
                 level.props = props_in(&self.props, &level.at, texel);
             }
-            let to_clip = level.at.to_clip(view.eye);
+            let to_clip = level.at.to_clip(eye) * tilt;
             if due {
                 gpu.queue.write_buffer(&level.buffer, 0, bytemuck::bytes_of(&to_clip));
                 redraw.push(Cascade {
                     index: slot,
-                    center: level.at.center,
+                    center: self.carry.map_or(level.at.center, |c| c.out(level.at.center)),
                     radius,
                     texel,
-                    sun,
+                    sun: there * sun,
                     view_proj: to_clip,
                     canopy: false,
                 });
@@ -338,24 +353,24 @@ impl Shadow {
         // The canopy hardly changes, so this map is only drawn again after a few steps.
         let canopy = ground < 250.0;
         let z = &mut self.zenith;
-        if canopy && (redraw_all || z.at.rung < 0 || z.at.center.distance(view.eye) > ZENITH_RADIUS * 0.15) {
+        if canopy && (redraw_all || z.at.rung < 0 || z.at.center.distance(eye) > ZENITH_RADIUS * 0.15) {
             let right = side.cross(up).normalize();
             z.at = Placement {
                 rung: 0,
-                center: view.eye,
+                center: eye,
                 axes: DMat3::from_cols(right, up.cross(right), up),
                 radius: ZENITH_RADIUS,
                 ahead: 160.0,
                 behind: 160.0,
             };
-            let view_proj = z.at.to_clip(view.eye);
+            let view_proj = z.at.to_clip(eye) * tilt;
             gpu.queue.write_buffer(&z.buffer, 0, bytemuck::bytes_of(&view_proj));
             redraw.push(Cascade {
                 index: count,
-                center: z.at.center,
+                center: self.carry.map_or(z.at.center, |c| c.out(z.at.center)),
                 radius: ZENITH_RADIUS,
                 texel: 2.0 * ZENITH_RADIUS / self.resolution as f64,
-                sun: up,
+                sun: there * up,
                 view_proj,
                 canopy: true,
             });
@@ -369,7 +384,7 @@ impl Shadow {
             let slot = (first + step as i32) as usize % count;
             let level = &self.levels[slot];
             uniform.levels[step] = LevelUniform {
-                to_map: clip_to_map * level.at.to_clip(view.eye),
+                to_map: clip_to_map * level.at.to_clip(eye) * tilt,
                 info: Vec4::new(
                     (2.0 * level.at.radius / self.resolution as f64) as f32,
                     (level.at.ahead + level.at.behind) as f32,
@@ -379,7 +394,7 @@ impl Shadow {
             };
         }
         uniform.zenith = LevelUniform {
-            to_map: clip_to_map * self.zenith.at.to_clip(view.eye),
+            to_map: clip_to_map * self.zenith.at.to_clip(eye) * tilt,
             info: Vec4::new(
                 (2.0 * ZENITH_RADIUS / self.resolution as f64) as f32,
                 (self.zenith.at.ahead + self.zenith.at.behind) as f32,

@@ -27,6 +27,10 @@ struct Frame {
     // The same for the burning world, then for its lake of fire.
     ember: vec4f,
     fire: vec4f,
+    // The same as prev_view_proj, for what goes along with a ship under way: everything nearer than near.x metres. It
+    // takes positions relative to this frame's eye.
+    prev_near: mat4x4f,
+    near: vec4f,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 

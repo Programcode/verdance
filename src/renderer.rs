@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec3, Mat4, Quat, Vec3, Vec4};
+use glam::{DQuat, DVec3, Mat4, Quat, Vec3, Vec4};
 
 use crate::body::Ground;
 use crate::clouds::{CloudShade, Clouds};
@@ -20,7 +20,8 @@ use crate::post::Post;
 use crate::props::Props;
 use crate::quality::Quality;
 use crate::shadow::Shadow;
-use crate::ship::{Berth, Ship};
+use crate::ship::voyage::Carry;
+use crate::ship::{self, Berth, Ship};
 use crate::sky::{Haze, Sky, Tables};
 use crate::smoke::Smoke;
 use crate::terrain::Terrain;
@@ -54,6 +55,8 @@ pub struct Frame {
     pub moon: [f32; 4],
     pub ember: [f32; 4],
     pub fire: [f32; 4],
+    pub prev_near: Mat4,
+    pub near: [f32; 4],
 }
 
 /// The frame uniform and air tables, bound as group 0 by every pipeline.
@@ -108,7 +111,7 @@ pub struct Renderer {
     planet: Arc<Planet>,
     quality: Quality,
     output_size: (u32, u32),
-    previous: Option<(View, Mat4)>,
+    previous: Option<(View, Mat4, Option<Carry>)>,
     /// Set by `bench` to time each pass on its own. Slower, because the card runs dry between passes.
     pub probe: Option<Probe>,
 }
@@ -306,6 +309,7 @@ impl Renderer {
         self.shadow.glows = self.forest.glows(view.eye);
         self.shadow.glows.extend(self.ship.glows(view.eye));
         self.shadow.indoors = self.ship.indoors(view.eye);
+        self.shadow.carry = self.ship.carry(view.eye);
         self.props.place(&mut self.shadow);
         let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0), up);
         self.post.sunlit = self.ship.near(view.eye);
@@ -425,8 +429,18 @@ impl Renderer {
         let sample = if self.post.still > 0 { self.post.still } else { index % 16 + 1 };
         let jitter = [(halton(sample, 2) * 2.0 - 1.0) / w as f32, (halton(sample, 3) * 2.0 - 1.0) / h as f32];
         let view_proj = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0)) * still;
-        let (prev_eye, prev_view_proj) = self.previous.map_or((view.eye, still), |(v, m)| (v.eye, m));
-        self.previous = Some((*view, still));
+        let carry = self.ship.carry(view.eye);
+        let (prev_eye, prev_view_proj, prev_carry) = self.previous.map_or((view.eye, still, carry), |(v, m, c)| (v.eye, m, c));
+        self.previous = Some((*view, still, carry));
+        // What is close by has gone along with a ship under way since the last frame, and turned with it.
+        let mut prev_near = prev_view_proj;
+        if carry.is_some() || prev_carry.is_some() {
+            let turn = |c: Option<Carry>| c.map_or(DQuat::IDENTITY, |c| c.turn());
+            let aboard = carry.map_or(view.eye, |c| c.back(view.eye));
+            let was = prev_carry.map_or(aboard, |c| c.out(aboard)) - prev_eye;
+            let turned = turn(prev_carry) * turn(carry).inverse();
+            prev_near = prev_view_proj * Mat4::from_rotation_translation(turned.as_quat(), was.as_vec3());
+        }
         let wrap = |v: f64| v.rem_euclid(4096.0);
         let e = view.eye;
         let relative = |(at, wide): (DVec3, f64)| (at - e).as_vec3().extend(wide as f32).to_array();
@@ -451,6 +465,8 @@ impl Renderer {
             moon: self.globals.moon.uniform(e),
             ember: relative(self.globals.ember[0]),
             fire: relative(self.globals.ember[1]),
+            prev_near,
+            near: [if carry.is_some() { ship::NEARBY as f32 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         gpu.queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&self.globals.frame));
     }
