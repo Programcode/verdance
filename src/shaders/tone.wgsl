@@ -18,9 +18,13 @@ fn filmic(color: vec3f) -> vec3f {
     let x2 = x * x;
     let x4 = x2 * x2;
     var v = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-    // Grade in display space: shade leans blue-green, light leans gold.
+    // Grade in display space: shade leans blue-green, light leans gold. Blue light stays
+    // blue, or gold over a clear sky turns it grey.
     let l = dot(v, vec3f(0.2126, 0.7152, 0.0722));
-    v *= mix(vec3f(0.84, 1.0, 1.1), vec3f(1.05, 1.0, 0.92), smoothstep(0.1, 0.55, l));
+    let lean = (v.r - v.b) / max(max(v.r, v.b), 1e-4);
+    let clean = mix(vec3f(0.95, 1.0, 1.05), vec3f(1.07, 1.0, 0.89), smoothstep(-0.32, 0.02, lean));
+    let bright = mix(clean, vec3f(1.1, 1.0, 0.84), smoothstep(0.0, 0.3, lean));
+    v *= mix(vec3f(0.84, 1.0, 1.1), bright, smoothstep(0.1, 0.55, l));
     // More contrast than AgX has by itself, rolling off to a clean white.
     // In the dark it works on brightness alone, or the weaker colours vanish and leaves turn neon.
     let steep = pow(max(v, vec3f(0.0)), vec3f(1.42)) * 1.38;
@@ -34,7 +38,7 @@ fn filmic(color: vec3f) -> vec3f {
     let most = max(v.r, max(v.g, v.b));
     let chroma = (most - min(v.r, min(v.g, v.b))) / max(most, 1e-4);
     let ember = saturate((v.r - v.b) / max(most, 1e-4)) * smoothstep(0.0, 0.15, v.r - v.g);
-    v = max(g + (v - g) * (1.0 + (0.1 + 0.35 * smoothstep(0.08, 0.35, chroma) + 0.35 * ember) * smoothstep(0.02, 0.3, g)), vec3f(0.0));
+    v = max(g + (v - g) * (1.0 + (0.1 + 0.35 * smoothstep(0.08, 0.35, chroma) * mix(0.4, 1.0, smoothstep(-0.4, 0.1, lean)) + 0.35 * ember) * smoothstep(0.02, 0.3, g)), vec3f(0.0));
     return pow(saturate(outset * v), vec3f(2.2));
 }
 

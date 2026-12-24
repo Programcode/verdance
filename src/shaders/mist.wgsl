@@ -36,9 +36,12 @@ fn height_of(p: vec3f) -> f32 {
     return frame.eye_height + along + across / (2.0 * frame.planet_radius);
 }
 
-fn mist_density(p: vec3f, dist: f32) -> f32 {
+// `open` is how much sky the spot sees.
+fn mist_density(p: vec3f, dist: f32, open: f32) -> f32 {
     let above = height_of(p) - lens.mist.x - dot(p, lens.mist_slope.xyz);
-    var density = lens.mist.z * exp(-max(above, 0.0) / lens.mist.y);
+    // Air under trees is damp to the top and its beams stand out. In the open the mist lies
+    // low over water and grass, so the sky and far things keep their colour.
+    var density = lens.mist.z * mix(1.0, 0.5, open) * exp(-max(above, 0.0) / mix(lens.mist.y, 7.0, open));
     // Slow drifting banks, close enough to see their shape.
     if dist < 900.0 && density > 1e-5 {
         let drift = vec3f(0.35, 0.05, 0.22) * frame.time;
@@ -82,10 +85,8 @@ fn fs(in: Screen) -> @location(0) vec4f {
         let far = start * exp(growth * (i + 1.0) / steps);
         let t = mix(last, far, noise);
         let p = dir * t;
-        // Air under trees is damp and its beams stand out. In the open it stays clear,
-        // so far things keep their contrast.
         let open = sky_open_fast(p, fract(noise + i * 0.618));
-        let density = mist_density(p, t) * mix(1.0, 0.3, open);
+        let density = mist_density(p, t, open);
         let pass_through = exp(-density * (far - last));
         if density > 1e-7 {
             let lit = sunlight * mix(lens.quality.z, 1.0, open) * shadow_fast(p) * clouds + skylight * open;
@@ -96,7 +97,7 @@ fn fs(in: Screen) -> @location(0) vec4f {
     }
 
     // Halos around luminous plants: light falling off with distance, summed along the ray.
-    let air = max(mist_density(vec3f(0.0), 0.0), 0.004);
+    let air = max(mist_density(vec3f(0.0), 0.0, 0.0), 0.004);
     for (var i = 0u; i < u32(shadow.sun.w); i++) {
         let g = shadow.glows[i];
         let along = dot(g.pos.xyz, dir);
