@@ -32,7 +32,8 @@ fn main() {
         let (eye, rotation) = look(&renderer.ship.berth, place(parts[0]), place(parts[1]));
         let fov_y = parts.get(2).map_or(0.96, |f| f.parse().unwrap());
         let time = parts.get(3).map_or(120.0, |t| t.parse().unwrap());
-        renderer.ship.lift = parts.get(4).map_or(0.0, |l| l.parse().unwrap());
+        let lift = parts.get(4).map_or(0.0, |l| l.parse().unwrap());
+        renderer.ship.set(verdance::ship::State { lift, ..Default::default() });
         let view = View { eye, rotation, fov_y, sun_dir: Sun::new(&planet).at(time).as_vec3(), time };
         settle(&gpu, &mut renderer, &view);
         readback.draw(&gpu, &mut renderer, &view, 2).save(format!("{}/{name}.png", args[0])).unwrap();

@@ -11,7 +11,9 @@ use crate::ember::EmberGround;
 use crate::moon::Moon;
 use crate::moon_ground::MoonGround;
 use crate::planet::{PLANET_RADIUS, Planet, Surface};
+use crate::ship::Berth;
 use crate::ship::hull::Hull;
+use crate::ship::voyage::Course;
 
 /// Solid ground around a centre. Directions are unit vectors from that centre, along the axes of planet space.
 pub trait Ground: Send + Sync {
@@ -129,6 +131,10 @@ pub struct Bodies {
     pub moon: Arc<MoonGround>,
     pub ember: Arc<EmberGround>,
     pub ship: Arc<Hull>,
+    /// Where the ship lies when it visits each of the others, in the order of `list`. It starts at the first.
+    pub anchors: [Berth; 3],
+    /// Towards the sun around the time of the visit.
+    sun: DVec3,
 }
 
 impl Bodies {
@@ -137,7 +143,15 @@ impl Bodies {
         let moon = Arc::new(MoonGround::new(Moon::new(&planet)));
         let ember = Arc::new(EmberGround::new(&planet, sun));
         let ship = Arc::new(crate::ship::hull(&planet));
-        Self { planet, moon, ember, ship }
+        let anchors = [ship.berth, Berth::over(&*moon, sun), Berth::over(&*ember, sun)];
+        Self { planet, moon, ember, ship, anchors, sun }
+    }
+
+    /// The ship's way from one world to another.
+    pub fn voyage(&self, from: usize, to: usize) -> Course {
+        let list = self.list();
+        let end = |i: usize| (i, self.anchors[i], (self.anchors[i].position - list[i].center()).normalize());
+        Course::new(end(from), end(to), self.sun)
     }
 
     /// The ship comes last, because the ground that is drawn goes by the places of the others.

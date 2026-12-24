@@ -20,8 +20,10 @@ pub mod hull;
 mod lamps;
 pub mod lift;
 mod moving;
+pub mod voyage;
 
 use build::{Build, Size};
+use voyage::Carry;
 use moving::Mover;
 
 /// Metres above the sea.
@@ -64,6 +66,28 @@ impl Berth {
         Self { position, coast: horn * PLANET_RADIUS, rotation: DQuat::from_mat3(&DMat3::from_cols(out, roof, along)) }
     }
 
+    /// Over another world, in the same way: beside its landmark, windows down at it and a little towards the sun.
+    pub fn over(world: &dyn crate::body::Ground, sun: DVec3) -> Self {
+        let mark = world.landmark();
+        let radius = world.radius();
+        // From as high as it takes to see a good part of it at once.
+        let (height, aside) = (radius * 0.27, radius * 0.30);
+        let side = mark.cross(sun).normalize();
+        let shade = -sun.reject_from(mark).normalize();
+        let way = (shade * 0.5 + side * 0.87).normalize();
+        let arc = aside / radius;
+        let up = mark * arc.cos() + way * arc.sin();
+        let position = up * (radius + height);
+        let coast = (mark * radius - position).normalize();
+        let flat = coast.reject_from(up).normalize();
+        let flat = (flat + sun.reject_from(up).normalize() * 0.33).normalize();
+        let down = coast.dot(up).asin() * 0.9;
+        let out = flat * down.cos() + up * down.sin();
+        let along = out.cross(up).normalize();
+        let rotation = DQuat::from_mat3(&DMat3::from_cols(out, along.cross(out), along));
+        Self { position: world.center() + position, coast: world.center() + mark * radius, rotation }
+    }
+
     /// Planet space to the ship's own axes.
     pub fn inside(&self, position: DVec3) -> DVec3 {
         self.rotation.inverse() * (position - self.position)
@@ -104,6 +128,29 @@ struct Uniform {
 
 type Packed = (Vec<Vertex>, Vec<u32>, Vec<Part>);
 
+/// What the ship is doing, as far as drawing it goes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct State {
+    /// How far the lift is on its way up, in seconds. See `lift`.
+    pub lift: f64,
+    /// Where it is and how it lies, once it has left its first berth.
+    pub now: Option<Berth>,
+    /// 0 to 1: how hard the engines push.
+    pub thrust: f64,
+}
+
+impl State {
+    /// Between two moments, `t` from 0 to 1.
+    pub fn lerp(&self, next: &State, t: f64) -> Self {
+        let between = |a: f64, b: f64| a + (b - a) * t;
+        let now = match (self.now, next.now) {
+            (Some(a), Some(b)) => Some(Berth { position: a.position.lerp(b.position, t), rotation: a.rotation.slerp(b.rotation, t), ..a }),
+            _ => self.now,
+        };
+        Self { lift: between(self.lift, next.lift), now, thrust: between(self.thrust, next.thrust) }
+    }
+}
+
 /// Triangles that are drawn or left out together.
 struct Part {
     size: Size,
@@ -114,7 +161,10 @@ struct Part {
 }
 
 pub struct Ship {
+    /// Where it is now, and where it lay at first.
     pub berth: Berth,
+    home: Berth,
+    state: State,
     parts: Vec<Part>,
     seen: Vec<std::ops::Range<u32>>,
     /// The shape while it is still being worked out, and then on the graphics card: corners and triangles.
@@ -127,8 +177,6 @@ pub struct Ship {
     spark: wgpu::RenderPipeline,
     frost: wgpu::RenderPipeline,
     frost_layout: wgpu::BindGroupLayout,
-    /// How far the lift is on its way up, in seconds. See `lift`.
-    pub lift: f64,
     /// Where the moving parts are in this frame.
     places: [DAffine3; moving::COUNT],
     /// Metres from the eye to the ship's origin.
@@ -140,6 +188,8 @@ static BUILT: LazyLock<Build> = LazyLock::new(design::build);
 
 /// Beyond this nothing of the ship is drawn, not even its light.
 const FARTHEST: f64 = 3.0e6;
+/// Within this distance shadows are made for the ship.
+pub const NEARBY: f64 = 40_000.0;
 /// The same for the frost at the engines. How many flakes of it there are at most.
 const FROST_RANGE: f64 = 9_000.0;
 const FROST: u32 = 5 * 22;
@@ -278,7 +328,8 @@ impl Ship {
             spark,
             frost,
             frost_layout,
-            lift: 0.0,
+            state: State::default(),
+            home: berth,
             places: moving::places(0.0, 0.0),
             berth,
             parts: Vec::new(),
@@ -313,7 +364,7 @@ impl Ship {
         BUILT.lamps.iter().filter(|l| l.shines_on_all).filter_map(move |l| {
             let own = l.pos.as_dvec3();
             let cabin = (own - lift::HOME.as_dvec3()).abs().cmplt(dvec3(1.5, 3.0, 1.5)).all();
-            let pos = self.berth.outside(if cabin { own + lift::offset(self.lift) } else { own });
+            let pos = self.berth.outside(if cabin { own + lift::offset(self.state.lift) } else { own });
             (near || pos.distance(eye) < 60.0).then_some(Glow { pos, color: l.color, reach: 40.0 })
         })
     }
@@ -321,6 +372,17 @@ impl Ship {
     /// Among the rooms or right in front of them.
     pub fn indoors(&self, eye: DVec3) -> bool {
         self.berth.position.distance(eye) < 170.0
+    }
+
+    /// Take over what the ship is doing. Before every frame, and before loading for one.
+    pub fn set(&mut self, state: State) {
+        self.state = state;
+        self.berth = state.now.unwrap_or(self.home);
+    }
+
+    /// From its first berth to where it is now, for an eye that is with it.
+    pub fn carry(&self, eye: DVec3) -> Option<Carry> {
+        self.state.now.filter(|now| now.position.distance(eye) < NEARBY).map(|now| Carry { home: self.home, now })
     }
 
     /// 0 far away to 1 alongside.
@@ -332,7 +394,7 @@ impl Ship {
     pub fn clearance(&self, eye: DVec3) -> Option<(f64, DVec3)> {
         let place = self.berth.inside(eye);
         let far = place.length();
-        (far < 40_000.0).then(|| ((far - 1_000.0).max(0.0), self.berth.rotation * DVec3::Y))
+        (far < NEARBY).then(|| ((far - 1_000.0).max(0.0), self.berth.rotation * DVec3::Y))
     }
 
     pub fn update(&mut self, gpu: &Gpu, globals: &Globals) {
@@ -346,7 +408,7 @@ impl Ship {
         let o = offset.as_vec3();
         let rows = [0, 1, 2].map(|i| [turn.x_axis[i], turn.y_axis[i], turn.z_axis[i], o[i]]);
         let time = globals.view.time;
-        self.places = moving::places(time, self.lift);
+        self.places = moving::places(time, self.state.lift);
         let strength = moving::failing(time);
         let uniform = Uniform {
             rows,
