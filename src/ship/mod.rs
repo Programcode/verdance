@@ -132,7 +132,10 @@ impl Ship {
         let sun = (berth.rotation.inverse() * sun).as_vec3();
         std::thread::spawn(move || {
             let build = &*BUILT;
-            send.send(pack(build, &lamps::bake(build, sun))).ok();
+            // Two threads of its own leave the rest to the ground and the plants of the first view.
+            let threads = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("no threads for the ship's lamps");
+            let light = threads.install(|| lamps::bake(build, sun));
+            send.send(pack(build, &light)).ok();
         });
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -240,8 +243,8 @@ impl Ship {
         }
     }
 
-    /// Take the shape in once it is done. Returns whether it is.
-    pub fn load(&mut self, gpu: &Gpu) -> bool {
+    /// Take the shape in once it is done. Returns whether this view has what it needs of it.
+    pub fn load(&mut self, gpu: &Gpu, eye: DVec3) -> bool {
         if let Some((vertices, indices, parts)) = self.making.as_ref().and_then(|m| m.try_recv().ok()) {
             self.made = Some([
                 buffer(gpu, "ship", bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
@@ -250,7 +253,7 @@ impl Ship {
             self.parts = parts;
             self.making = None;
         }
-        self.made.is_some()
+        self.made.is_some() || self.berth.position.distance(eye) > range(Size::Hull)
     }
 
     /// Lamps that light the lander and props near them, for the shadows' list of small lights.

@@ -920,7 +920,7 @@ fn bay_walls(b: &mut Build) {
         }
     }
     // The bay's number, stencilled: large on the back wall, small beside the way on.
-    number(b, back, [40.6, 4.3], 3.5, 0.03, FRAME);
+    number(b, back, [40.6, 4.5], 3.2, 0.03, FRAME);
     number(b, near, [54.6, 4.4], 2.5, 0.03, FRAME);
     // A painted lane from the ring to the door.
     for k in 0..7 {

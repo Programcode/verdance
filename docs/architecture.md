@@ -64,7 +64,7 @@ A ship 1.8 km long hangs still over the landmark's coast, 620 km up. It is shape
 
 To the player it is one more body, last in `Bodies::list`. Its "centre" lies one planet radius under its deck, so up is the same everywhere aboard and landing, climbing out and walking are the same code as on the ground. `Ground::hull` tells that a body has walls (`src/ship/hull.rs`): the lander is a ball kept out of boxes and a walker an upright post. Within 15 km the ship is the body that counts, and it slows whoever comes near.
 
-Lamps and the planet's light inside are worked out once at the start, per corner of the shape (`lamps.rs`), so a hundred lamps cost as much to draw as none. Sunlight is live, through the shadow maps, which gather round the ship near it. The strongest lamps also go in the list of small lights, for the lander and props.
+Lamps and the planet's light inside are worked out once, per corner of the shape (`lamps.rs`), beside the start and without holding it up. So a hundred lamps cost as much to draw as none. Sunlight is live, through the shadow maps, which gather round the ship near it. The strongest lamps also go in the list of small lights, for the lander and props.
 
 ## Running
 
