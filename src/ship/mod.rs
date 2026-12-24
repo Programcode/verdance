@@ -120,12 +120,7 @@ pub struct Ship {
 }
 
 /// Its shape does not depend on the planet, so everything shares one.
-static BUILT: LazyLock<Build> = LazyLock::new(|| {
-    let t = std::time::Instant::now();
-    let b = design::build();
-    eprintln!("TEMP shape {:.0?}", t.elapsed());
-    b
-});
+static BUILT: LazyLock<Build> = LazyLock::new(design::build);
 
 /// Beyond this nothing of the ship is drawn, not even its light.
 const FARTHEST: f64 = 3.0e6;
@@ -137,10 +132,7 @@ impl Ship {
         let sun = (berth.rotation.inverse() * sun).as_vec3();
         std::thread::spawn(move || {
             let build = &*BUILT;
-            let t = std::time::Instant::now();
-            let light = lamps::bake(build, sun);
-            eprintln!("TEMP lamps {:.0?}", t.elapsed());
-            send.send(pack(build, &light)).ok();
+            send.send(pack(build, &lamps::bake(build, sun))).ok();
         });
         let device = &gpu.device;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

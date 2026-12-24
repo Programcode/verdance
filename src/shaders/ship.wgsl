@@ -232,7 +232,7 @@ struct Spark {
 fn spark_vs(@builtin(vertex_index) i: u32) -> Spark {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
     let middle = frame.view_proj * vec4f(place.x.w, place.y.w, place.z.w, 1.0);
-    let wide = 4.6 / frame.size * frame.size.y / 540.0;
+    let wide = 7.0 / frame.size * frame.size.y / 540.0;
     return Spark(vec4f(middle.xy + corner * wide * middle.w * 2.0, middle.zw), corner);
 }
 
@@ -242,7 +242,7 @@ fn spark_fs(in: Spark) -> @location(0) vec4f {
     // Gone once the ship itself can be seen.
     let shown = smoothstep(30000.0, 90000.0, far) * (1.0 - smoothstep(2.4e6, 2.9e6, far));
     // Down in the air it has the bright sky to beat.
-    let strong = mix(4.0, 1.0, smoothstep(10000.0, 90000.0, frame.eye_height));
+    let strong = mix(3.0, 1.0, smoothstep(10000.0, 90000.0, frame.eye_height));
     let beat = 0.5 + 0.5 * pow(0.5 + 0.5 * cos(frame.time * 2.4), 4.0);
     // A round middle and four short rays that come and go with the beat.
     let a = abs(in.at);
@@ -250,5 +250,5 @@ fn spark_fs(in: Spark) -> @location(0) vec4f {
     let spot = exp(-dot(in.at, in.at) * 9.0) + rays;
     // It counts as something solid, or the sky would be painted over it.
     if spot * shown < 0.12 { discard; }
-    return vec4f(vec3f(1.0, 0.62, 0.30) * 9.0 * strong * spot * beat * shown, 0.0);
+    return vec4f(vec3f(1.0, 0.46, 0.13) * 6.0 * strong * spot * beat * shown, 0.0);
 }

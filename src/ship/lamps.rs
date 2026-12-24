@@ -28,7 +28,7 @@ pub fn bake(build: &Build, sun: Vec3) -> Vec<[f32; 4]> {
         .map(|l| Source { pos: l.pos, color: l.color, facing: l.facing.normalize_or_zero(), flat: l.facing != Vec3::ZERO })
         .collect();
     let lamps = sources.len();
-    for (at, u, v) in design::openings() {
+    for (at, u, v, back) in design::openings() {
         let inward = Vec3::NEG_X;
         let (area, n) = (u.length() * v.length(), GRID as f32);
         for i in 0..GRID * GRID {
@@ -38,7 +38,7 @@ pub fn bake(build: &Build, sun: Vec3) -> Vec<[f32; 4]> {
             // Where the sun that comes in here lands on the deck, it lights the room again.
             if sun.y > 0.05 && sun.x > 0.05 {
                 let landed = pos - sun * (pos.y / sun.y);
-                let color = vec3(1.0, 0.80, 0.54) * 20.0 * sun.x * area / (n * n) * 0.40 / std::f32::consts::PI;
+                let color = vec3(1.0, 0.80, 0.54) * 20.0 * sun.x * area / (n * n) * back / std::f32::consts::PI;
                 sources.push(Source { pos: landed + Vec3::Y * 0.15, color, facing: Vec3::Y, flat: true });
             }
         }

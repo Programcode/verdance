@@ -878,7 +878,7 @@ fn bay_walls(b: &mut Build) {
     let back = Wall { at: low, along: Vec3::Z, out: Vec3::X };
     let near = Wall { at: low, along: Vec3::X, out: Vec3::Z };
     let far = Wall { at: low.with_z(high.z), along: Vec3::X, out: Vec3::NEG_Z };
-    let (dark, pale) = (Paint { skin: Skin::Panels, ..DARK }, Paint { skin: Skin::Plain, ..CREAM });
+    let dark = Paint { skin: Skin::Panels, ..DARK };
     let shade = Paint::new([0.20, 0.19, 0.165], 0.55, 0.0, Skin::Plain);
     for (wall, length, door) in [(back, high.z - low.z, false), (near, high.x - low.x, true), (far, high.x - low.x, false)] {
         // Left and right of the door.
@@ -920,8 +920,8 @@ fn bay_walls(b: &mut Build) {
         }
     }
     // The bay's number, stencilled: large on the back wall, small beside the way on.
-    number(b, back, [40.6, 4.3], 3.5, 0.03, pale);
-    number(b, near, [54.6, 4.4], 2.5, 0.03, pale);
+    number(b, back, [40.6, 4.3], 3.5, 0.03, FRAME);
+    number(b, near, [54.6, 4.4], 2.5, 0.03, FRAME);
     // A painted lane from the ring to the door.
     for k in 0..7 {
         let t = |k: f32| vec3(38.6, 0.012, -9.0).lerp(vec3(45.3, 0.012, -28.6), k / 7.0);
@@ -1377,9 +1377,11 @@ pub fn glass() -> Solid {
 pub const PANES: [[f32; 4]; 2] = [[-MOUTH, 0.0, MOUTH, LINTEL], WINDOW];
 
 /// Openings that the planet and the sun shine in through: a corner and two sides.
-pub fn openings() -> [(Vec3, Vec3, Vec3); 2] {
+/// Last, how much of the sunlight on the deck behind them comes back up: more than it should in the window hall, which
+/// has little else to warm it.
+pub fn openings() -> [(Vec3, Vec3, Vec3, f32); 2] {
     [
-        (vec3(SIDE, 0.0, -MOUTH), Vec3::Y * LINTEL, Vec3::Z * 2.0 * MOUTH),
-        (vec3(SIDE, WINDOW[1], WINDOW[0]), Vec3::Y * (WINDOW[3] - WINDOW[1]), Vec3::Z * (WINDOW[2] - WINDOW[0])),
+        (vec3(SIDE, 0.0, -MOUTH), Vec3::Y * LINTEL, Vec3::Z * 2.0 * MOUTH, 0.35),
+        (vec3(SIDE, WINDOW[1], WINDOW[0]), Vec3::Y * (WINDOW[3] - WINDOW[1]), Vec3::Z * (WINDOW[2] - WINDOW[0]), 1.1),
     ]
 }
