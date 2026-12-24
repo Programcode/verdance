@@ -88,6 +88,7 @@ pub struct Planet {
     haven: high::Haven,
     /// The beach in the bay and the stack off it.
     beach: (DVec3, DVec3),
+    shelf: cove::Shelf,
     brook: high::Brook,
 }
 
@@ -120,6 +121,8 @@ struct Ground {
     /// Beach and rock of the bay, 0 to 1.
     beach: f32,
     crag: f32,
+    /// How much of the sea floor is the shelf off the bay, where the water lies still.
+    shelf: f32,
     /// Metres inland of the sea's edge by the bay.
     inland: Option<f64>,
     /// There, from -1 on an open crest to 1 in a gully or the foot of a valley, and from 0 on the dry side to 1 on the wet one.
@@ -180,8 +183,9 @@ impl Planet {
         let haven = high::haven(&tarns, &range, seed);
         let beach = cove::places(seed, |p| local.to_dir(p.x, p.y));
         let beach = (local.to_dir(beach.0.x, beach.0.y), local.to_dir(beach.1.x, beach.1.y));
+        let shelf = cove::Shelf::new(|p| local.to_dir(p.x, p.y));
         let brook = high::Brook::new(&range, seed);
-        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry, range, tarns, pass, haven, beach, brook }
+        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry, range, tarns, pass, haven, beach, shelf, brook }
     }
 
     /// A meadow by a brook where the trees end, high in the snowy range.
@@ -199,6 +203,11 @@ impl Planet {
     /// The third place made for landing: a beach on the horn's coast, and the great stack across the water.
     pub fn beach(&self) -> (DVec3, DVec3) {
         self.beach
+    }
+
+    /// Where the shelf off that beach lies, for the water's shader.
+    pub fn shelf_shader(&self) -> String {
+        self.shelf.shader()
     }
 
     /// The middles of the lakes in it.
@@ -305,6 +314,11 @@ impl Planet {
             gx += (b.slope.x as f32 - gx) * b.own as f32;
             gy += (b.slope.y as f32 - gy) * b.own as f32;
         }
+        let mut shelf = 0.0;
+        if in_country > 0.0 && in_valley == 0.0 && height < 0.0 {
+            (height, shelf) = self.shelf.floor(dir, height);
+            (gx, gy) = (gx * (1.0 - shelf as f32), gy * (1.0 - shelf as f32));
+        }
         let steep = (gx * gx + gy * gy).sqrt();
         let cliff = hard.max(smooth(0.75, 1.3, steep));
 
@@ -365,7 +379,7 @@ impl Planet {
                 let r = wild + (home - wild) * in_country as f32;
                 let r = r * (1.0 - 0.72 * calm) * (1.0 - 0.5 * clearing);
                 // Ocean floors are smooth, and coasts keep a little shape.
-                let r = r.min(3.0 + 0.3 * (height as f32).abs()) * if height < 0.0 { 0.5 } else { 1.0 };
+                let r = r.min(3.0 + 0.3 * (height as f32).abs()) * (1.0 - 0.8 * shelf as f32) * if height < 0.0 { 0.5 } else { 1.0 };
                 // Waves comb the sand flat, and leave the rock its shape.
                 r * bay.as_ref().map_or(1.0, |b| 1.0 - (b.own * if b.stack { 1.0 } else { smoothstep(300.0, 60.0, b.inland) } * noise::lerp(0.98, 0.78, smoothstep(0.3, 0.7, b.rocky))) as f32)
             },
@@ -501,7 +515,7 @@ impl Planet {
             }
             rim = r as f32;
         }
-        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake, carved: carved as f32, beach, shelter, wet, crag, inland: bay.as_ref().filter(|b| b.own > 0.99).map(|b| b.inland) }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake, carved: carved as f32, beach, shelter, wet, crag, shelf: shelf as f32, inland: bay.as_ref().filter(|b| b.own > 0.99).map(|b| b.inland) }
     }
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
@@ -731,13 +745,15 @@ impl Planet {
             Some(s) if h < 0.0 => noise::lerp(-h, cove::shoal(-s), smoothstep(0.1, 1.2, -h)) as f32,
             _ => -h as f32,
         };
+        // The reef takes the swell, so no waves run through the water behind it.
+        let shoal = shoal + 40.0 * g.shelf;
         let desert = smooth(0.24, 0.12, climate) * smooth(8.0, 14.0, warmth);
         let beach = (beach * (1.0 - g.crag)).max(g.beach);
         let sand = beach.max(bar).max(desert * (1.0 - 0.8 * rock)) * (1.0 - snow);
         let trees = smooth(0.32, 0.55, rain + 0.10 * small) * smooth(2.0, 8.0, warmth + 2.0 * small);
         let hold = smooth(1.35, 0.75, g.slope) * (1.0 - 0.85 * rock);
         let dry = smooth(1.5, 7.0, g.bank) * smooth(0.6, 2.0, h as f32) * (depth == 0.0) as u32 as f32;
-        let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (1.0 - spray) * (0.92 + 0.25 * patch).min(1.0);
+        let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (1.0 - g.crag * smooth(8.0, 5.0, h as f32 + small)) * (0.92 + 0.25 * patch).min(1.0);
         let mut s = Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river, climb: 0.0, salt: g.beach.max(spray), shoal };
         let own = g.carved * smooth(500.0, 1_100.0, h as f32);
         if own > 0.0 {

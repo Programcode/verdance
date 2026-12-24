@@ -24,7 +24,7 @@ struct Scene {
 
 impl Water {
     /// What takes a while and needs no ground yet.
-    pub fn begin(gpu: &Gpu, globals: &Globals, shadow: &Shadow) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline, wgpu::TextureView) {
+    pub fn begin(gpu: &Gpu, globals: &Globals, shadow: &Shadow, shelf: &str) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline, wgpu::TextureView) {
         let filtered = wgpu::TextureSampleType::Float { filterable: true };
         let sampler = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -53,7 +53,7 @@ impl Water {
             ],
         });
         let make = || {
-            let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, SURF_SHADER, include_str!("shaders/water.wgsl")]);
+            let module = gpu.shader_parts("water", &[shadow::WGSL, include_str!("shaders/moon.wgsl"), TILE_SHADER, SURF_SHADER, shelf, include_str!("shaders/shelf.wgsl"), include_str!("shaders/water.wgsl")]);
             let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("water"),
                 bind_group_layouts: &[Some(&globals.layout), Some(&shadow.layout), Some(&layout)],

@@ -161,7 +161,7 @@ impl Renderer {
         let (clouds, terrain, lander, ship, props, forest, sky, life, light, smoke, post) = std::thread::scope(|threads| {
             let clouds = threads.spawn(|| timed("clouds", || Clouds::new(gpu, g, t, shade, planet.site())));
             let terrain = threads.spawn(|| timed("terrain", || {
-                let (mut terrain, water) = both(|| Terrain::new(gpu, g, s, planet.clone()), || Water::begin(gpu, g, s));
+                let (mut terrain, water) = both(|| Terrain::new(gpu, g, s, planet.clone()), || Water::begin(gpu, g, s, &planet.shelf_shader()));
                 for body in &Sun::bodies(planet.clone()).list()[1..SHIP] {
                     terrain.add(gpu, body.clone());
                 }

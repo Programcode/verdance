@@ -172,6 +172,48 @@ fn height(q: DVec2, p: DVec3, old: f64, min_wavelength: f64, seed: u32) -> (f64,
     (h, s, rocky, stack)
 }
 
+/// The shallow shelf of sand and reef along this coast, with the bay in its middle. From far above it is the one bright
+/// spot on a dark shore. shelf.wgsl draws the same shape.
+pub struct Shelf {
+    east: DVec3,
+    north: DVec3,
+}
+
+impl Shelf {
+    /// `up` is the way to `MIDDLE`, `east` points along the flat map there.
+    pub fn new(to_dir: impl Fn(DVec2) -> DVec3) -> Self {
+        let up = to_dir(MIDDLE);
+        let east = (to_dir(MIDDLE + DVec2::X * 1_000.0) - up).reject_from(up).normalize();
+        Self { east, north: up.cross(east) }
+    }
+
+    /// What shelf.wgsl needs to know of it.
+    pub fn shader(&self) -> String {
+        let v = |name: &str, v: DVec3| format!("const SHELF_{name}: vec3f = vec3f({:?}, {:?}, {:?});\n", v.x as f32, v.y as f32, v.z as f32);
+        v("EAST", self.east) + &v("NORTH", self.north) + &v("UP", self.east.cross(self.north))
+    }
+
+    /// The sea floor, given what it would be without this, and how much of it is the shelf's own, 0 to 1.
+    pub fn floor(&self, dir: DVec3, old: f64) -> (f64, f64) {
+        let q = DVec2::new(dir.dot(self.east), dir.dot(self.north)) * PLANET_RADIUS;
+        if old >= 0.0 || (q.x + 4_000.0).abs().max(q.y.abs()) > 14_000.0 {
+            return (old, 0.0);
+        }
+        let coast = -200.0 - 0.32 * ((q.y * q.y + 9.0e6).sqrt() - q.y);
+        let u = (q.y - 700.0) / 12_600.0;
+        let reach = 7_200.0 * (1.0 - u * u) + 560.0 * (q.y / 2_900.0 + 0.4).sin() + 250.0 * (q.y / 1_130.0 + 2.1 + 1.5 * (q.y / 2_300.0).sin()).sin() + 80.0 * (q.y / 310.0 + 1.0).sin();
+        let inside = (q.x - coast + reach) * 0.86;
+        let gap = [-5_200.0, 2_100.0, 6_900.0].into_iter().map(|c| (-((q.y - c) / 190.0f64).powi(2)).exp()).fold(0.0, f64::max);
+        let patches = (q.x / 410.0 + 1.3 * (q.y / 530.0).sin()).sin() * (q.y / 370.0 + 1.1 * (q.x / 620.0).sin()).sin();
+        // A crest where the swell breaks, with channels through it, a wall outside and still water behind.
+        let crest = 1.4 + 9.0 * gap;
+        let depth = if inside < 0.0 { crest - 0.11 * inside } else { lerp(crest, 3.6 + 1.6 * patches, smoothstep(180.0, 900.0, inside)) };
+        let bowl = smoothstep(3_300.0, 4_500.0, q.distance(DVec2::new(-600.0, -300.0)));
+        let own = bowl * (1.0 - smoothstep(2_500.0, 5_000.0, q.x - coast)) * smoothstep(0.0, 3.0, -old - depth);
+        (lerp(old, -depth, own), own)
+    }
+}
+
 /// The bay at a point of the flat map, or nothing far from it. `old` is the height of the grids there.
 pub fn cove(map: DVec2, p: DVec3, axes: (DVec3, DVec3), old: f64, min_wavelength: f64, seed: u32) -> Option<Cove> {
     let q = map - MIDDLE;

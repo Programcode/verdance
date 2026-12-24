@@ -180,6 +180,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Which way the ground falls under the sea.
     let depth_x = dpdx(in.depth);
     let depth_y = dpdy(in.depth);
+    let pos_x = dpdx(in.pos);
+    let pos_y = dpdy(in.pos);
     let puddle = saturate(in.wet - 1.0);
     let dist = length(in.pos);
     let surfing = in.depth < SURF_DEEP && dist < 6000.0;
@@ -242,6 +244,13 @@ fn fs(in: Out) -> @location(0) vec4f {
         path = min(path, max(in.depth + shore.level, 0.0) / sqrt(1.0 - (1.0 - nv * nv) / 1.77) * 1.15);
     }
 
+    let reef = shelf_at(up);
+    let blur = max(length(dx), length(dy));
+    if reef.own * sea > 0.0 && dist < 1000.0 {
+        let nv = max(dot(up, v), 0.0);
+        path = min(path, mix(path, reef.depth * 0.75 / sqrt(1.0 - (1.0 - nv * nv) / 1.77), reef.own * (1.0 - reef.bowl)));
+    }
+
     let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, up) * cloud_shadow(in.pos);
     let sky = sky_irradiance(in.pos, up);
     let loss = mix(RIVER_LOSS, SEA_LOSS, sea);
@@ -253,7 +262,21 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Clear at the edge, where you see the bed, then quickly deep.
     let left = exp(-loss * path * mix(1.4, 0.55, (1.0 - sea) * (1.0 - smoothstep(0.15, 1.6, thick))));
     let ground = textureSampleLevel(scene_color, scene_sampler, through, 0.0).rgb;
-    let body = ground * left + back * (sunlight * down + sky) * (1.0 - left);
+    var body = ground * left + back * (sunlight * down + sky) * (1.0 - left);
+    if reef.own * sea > 0.0 {
+        // Sand and coral heads under clear water. Close by, the real sea floor shows, and by the beach from further away.
+        let far = reef.own * sea * mix(mix(0.6, 1.0, smoothstep(60.0, 700.0, dist)), smoothstep(3500.0, 12000.0, dist), reef.bowl);
+        let big = mix(wide_noise(in.whole, 640.0), 0.5, smoothstep(200.0, 500.0, blur));
+        let mid = mix(wide_noise(in.whole, 170.0), 0.5, smoothstep(50.0, 130.0, blur));
+        // Seen through ripples the bed sways.
+        let at = (in.place + w.slope * 6.0) / 64.0;
+        let small = textureSampleGrad(ground_color, ripple_sampler, at, SNOW, dx / 64.0, dy / 64.0).a;
+        let heads = smoothstep(0.47, 0.68, 0.45 * big + 0.27 * mid + 0.28 * mix(small, 0.5, smoothstep(2.0, 7.0, blur)));
+        let sand = mix(vec3f(0.56, 0.53, 0.44) * (1.0 + 0.5 * smoothstep(60000.0, 250000.0, dist)), vec3f(0.12, 0.15, 0.10), heads * 0.75 * smoothstep(100.0, 500.0, reef.inside));
+        let clear = exp(-SEA_LOSS * reef.depth * 1.5);
+        let deep = 1.0 - exp(-0.06 * reef.depth);
+        body = mix(body, (sand / PI * clear + mix(vec3f(0.004, 0.026, 0.032), SEA_BACK, deep) * (1.0 - clear)) * (sunlight * down + sky), far);
+    }
 
     let nv = max(dot(n, v), 0.02);
     let rough2 = 0.0008 + w.hidden;
@@ -287,6 +310,23 @@ fn fs(in: Out) -> @location(0) vec4f {
     var color = mix(body, reflected, fresnel) + sun;
     if surfing && shore.off < 420.0 {
         color = whiten(color, in, shore, fall, thick, dx, dy, sunlight, sky, v, n);
+    }
+    if reef.own * sea > 0.0 {
+        // The swell breaks on the edge of the reef in lines that roll in one behind the other. Far away what they
+        // cover stays a good part of a pixel wide.
+        let along = reef.at.y;
+        let i = reef.inside - 20.0 + 22.0 * sin(along / 143.0 + 1.2 * sin(along / 61.0));
+        let across = abs(dot(pos_x, SHELF_EAST)) + abs(dot(pos_y, SHELF_EAST));
+        let wide = max(1.0, across / 160.0);
+        let band = smoothstep(-40.0 * wide, 15.0, i) * exp(-max(i, 0.0) / (95.0 * wide)) * pow(wide, -0.4) * (1.0 - reef.gap);
+        let roll = fract(i / 62.0 - frame.time / 10.5);
+        let crest = roll * roll * (1.0 - smoothstep(0.93, 1.0, roll));
+        let k = vec2f(1.0 / 9.0, 1.0 / 37.0);
+        let lace = 0.5 * textureSampleGrad(ground_color, ripple_sampler, in.place * k.x, SNOW, dx * k.x, dy * k.x).a
+            + 0.5 * textureSampleGrad(ground_color, ripple_sampler, in.place.yx * k.y, SNOW, dx.yx * k.y, dy.yx * k.y).a;
+        let covered = band * mix(0.25 + 1.1 * crest, 0.62, smoothstep(14.0, 40.0, across));
+        let foam = mix(smoothstep(0.86 - 0.66 * covered, 0.98 - 0.60 * covered, lace), covered, smoothstep(4.0, 20.0, across));
+        color = mix(color, vec3f(0.80, 0.83, 0.84) / PI * (sunlight * down + sky), saturate(foam) * reef.own * sea);
     }
     // Leaves drift on still water, thickest by the bank.
     let near = 1.0 - smoothstep(60.0, 160.0, dist);
