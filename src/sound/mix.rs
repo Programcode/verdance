@@ -667,8 +667,8 @@ impl Mixer {
             let white = rng.white();
             let a = filters[0].band(white, &tuning);
             let b = filters[1].band(-white, &tuning);
-            out.left[i] += (x * 0.36 + a * 1.2) * g;
-            out.right[i] += (x * 0.36 + b * 1.2) * g;
+            out.left[i] += (x * 0.17 + a * 1.6) * g;
+            out.right[i] += (x * 0.17 + b * 1.6) * g;
         });
         self.lift_way += speed * dt;
         if self.lift_way > 9.0 {
