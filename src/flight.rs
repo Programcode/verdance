@@ -20,6 +20,8 @@ const SKIDS: f64 = 1.9;
 const LANDABLE: f64 = 0.42;
 /// Steepest ground anyone walks up, as rise over run.
 const STEEP: f64 = 1.5;
+/// The same where everyone is light.
+const SCRAMBLE: f64 = 3.5;
 /// Deepest water anyone walks into.
 const WADE: f64 = 1.0;
 const EYE: f64 = 1.68;
@@ -63,17 +65,23 @@ pub const SHIP: usize = 3;
 /// Around the middle of the lander, a ball that keeps it off walls. Metres above the skids, and radius.
 const HULL_MIDDLE: f64 = 1.75;
 const HULL_RADIUS: f64 = 2.3;
+/// A smaller one for rock, which lets the skids down on any slope they can rest on.
+const ROCK_RADIUS: f64 = 1.6;
+/// Higher than any ground.
+const SKY: f64 = 20_000.0;
 
 /// The one body that matters right now. Directions and positions are from its centre.
 pub struct Ground<'a> {
     pub body: &'a dyn Body,
     pub drawn: Option<&'a dyn Fn(DVec3) -> Option<f64>>,
     pub trunks: &'a [Trunk],
+    /// Metres above height 0. Rock that hangs over higher up than this is not underfoot.
+    pub below: f64,
 }
 
 impl<'a> Ground<'a> {
     pub fn of(body: &'a dyn Body) -> Self {
-        Self { body, drawn: None, trunks: &[] }
+        Self { body, drawn: None, trunks: &[], below: SKY }
     }
 
     fn radius(&self) -> f64 {
@@ -82,12 +90,70 @@ impl<'a> Ground<'a> {
 
     /// Metres above height 0 of the solid ground.
     pub fn height(&self, dir: DVec3) -> f64 {
+        self.under(dir, self.below)
+    }
+
+    fn upright(&self, dir: DVec3) -> f64 {
         self.drawn.and_then(|f| f(dir)).unwrap_or_else(|| self.body.height(dir, 0.0))
+    }
+
+    /// How far inside rock a height is, metres up to its top. Negative in the open. None where no rock leans.
+    fn buried(&self, dir: DVec3, height: f64) -> Option<f64> {
+        self.body.leaning(dir, height).map(|own| self.upright(own) - height)
+    }
+
+    /// The first ground below a height, or the way out of the rock above it.
+    fn under(&self, dir: DVec3, height: f64) -> f64 {
+        let Some(own) = self.body.leaning(dir, height) else { return self.upright(dir) };
+        let start = self.upright(own) - height;
+        // Too low for anything to lean, unless it is the rock right here.
+        if own.distance(dir) * self.radius() < 0.001 && self.buried(dir, height + start).is_some_and(|gap| gap.abs() < 0.001) {
+            return height + start;
+        }
+        let deep = |h: f64| self.buried(dir, h).unwrap_or(0.0);
+        let (mut a, mut gap) = (height, start);
+        for _ in 0..60 {
+            // The steepest rock there is needs small steps.
+            let b = a + gap / 3.0;
+            let next = deep(b);
+            if (next > 0.0) != (start > 0.0) {
+                let (mut a, mut b) = (a, b);
+                for _ in 0..16 {
+                    let middle = (a + b) * 0.5;
+                    if (deep(middle) > 0.0) == (start > 0.0) { a = middle } else { b = middle }
+                }
+                return b;
+            }
+            (a, gap) = (b, next);
+            if gap.abs() < 1e-4 {
+                break;
+            }
+        }
+        a
+    }
+
+    /// Hold the lander off rock that stands or leans beside it.
+    fn keep_off(&self, position: DVec3) -> DVec3 {
+        let deep = |p: DVec3| self.buried(p.normalize(), p.length() - self.radius());
+        let mut p = position;
+        for _ in 0..3 {
+            let middle = p + p.normalize() * HULL_MIDDLE;
+            let Some(here) = deep(middle).filter(|deep| *deep > -100.0) else { return p };
+            let slope = DVec3::from_array(DVec3::AXES.map(|a| {
+                (deep(middle + a).unwrap_or(here) - deep(middle - a).unwrap_or(here)) * 0.5
+            }));
+            let close = here / slope.length().max(0.5) + ROCK_RADIUS;
+            if close <= 0.0 {
+                break;
+            }
+            p -= slope.normalize_or_zero() * close.min(50.0);
+        }
+        p
     }
 
     /// Solid ground or water, whichever is higher.
     fn top(&self, dir: DVec3, detail: f64) -> f64 {
-        if detail == 0.0 {
+        if detail == 0.0 || self.body.leaning(dir, 0.0).is_some() {
             return self.height(dir).max(self.body.surface(dir, 0.0).water);
         }
         let s = self.body.surface(dir, detail);
@@ -107,7 +173,7 @@ impl<'a> Ground<'a> {
     fn floor(&self, position: DVec3, detail: f64) -> f64 {
         self.radius() + match self.body.hull() {
             Some(hull) => hull.floor_under(self.body.center() + position),
-            None => self.top(position.normalize(), detail),
+            None => Ground { below: position.length() - self.radius(), ..*self }.top(position.normalize(), detail),
         }
     }
 
@@ -377,7 +443,7 @@ impl Player {
         let index = self.body;
         let bodies = world.bodies.list();
         let drawn = |dir| world.drawn.and_then(|f| f(index, dir));
-        let ground = &Ground { body: &*bodies[index], drawn: Some(&drawn), trunks: world.trunks };
+        let ground = &Ground { body: &*bodies[index], drawn: Some(&drawn), trunks: world.trunks, below: SKY };
         let pressed = controls.act && !self.was_acting;
         let jump = controls.jump && !self.was_jumping;
         self.was_acting = controls.act;
@@ -402,6 +468,8 @@ impl Player {
         let part = Controls { look: controls.look / n * (1.0 - 0.6 * self.zoom), ..*controls };
         for i in 0..n as usize {
             let first = i == 0;
+            let place = if let Mode::Walk(w) = &self.mode { w.feet } else { self.lander.position };
+            let ground = &Ground { below: place.length() - ground.radius(), ..*ground };
             self.substep(world.bodies, ground, &part, pressed && first, jump && first, dt / n);
         }
         if matches!(self.mode, Mode::Fly) {
@@ -442,6 +510,8 @@ impl Player {
                 let landing = landing_course(&ground, self.lander.position, landmark, landing, ARRIVING_PACE);
                 Some(Course { time, arriving: true, ..landing })
             }
+            // Past one body on the way to another.
+            Some(Course { goal: Goal::Cross { .. }, .. }) => self.course,
             _ => None,
         };
     }
@@ -573,9 +643,27 @@ impl Player {
             moved += push;
             v -= push.normalize_or_zero() * v.dot(push.normalize_or_zero()).min(0.0);
             self.lander.velocity = v;
+        } else {
+            let push = ground.keep_off(moved) - moved;
+            moved += push;
+            v -= push.normalize_or_zero() * v.dot(push.normalize_or_zero()).min(0.0);
+            self.lander.velocity = v;
+            if push.length() > 0.01 && above < 100.0 && c.climb < -0.1 {
+                self.blocked = Some(Hint::TooSteep);
+            }
         }
-        let new_up = moved.normalize();
-        let new_floor = ground.floor(moved, detail);
+        let mut new_up = moved.normalize();
+        let mut new_floor = ground.floor(moved, detail);
+        // On a mountain the ground is near however high it is.
+        if detail > 0.0 && moved.length() - new_floor < 60.0 + 10.0 * detail {
+            new_floor = ground.floor(moved, 0.0);
+        }
+        if ground.buried(new_up, moved.length() - ground.radius()).is_some_and(|deep| deep > 0.0) && new_floor > moved.length() + 30.0 {
+            // Rock overhead: stay where there was room.
+            moved = self.lander.position;
+            (new_up, new_floor) = (up, ground.floor(moved, detail).min(moved.length()));
+            self.lander.velocity = DVec3::ZERO;
+        }
         self.lander.position = new_up * moved.length().clamp(new_floor, FARTHEST);
         // Near the ground the world turns under the lander. In space it does not.
         if self.level {
@@ -627,11 +715,16 @@ impl Player {
         let slope = (1.0 - normal.dot(up).powi(2)).max(0.0).sqrt() / normal.dot(up);
         self.blocked = if ground.depth(up) > 0.3 {
             Some(Hint::Water)
-        } else if slope > LANDABLE {
+        } else if slope > if self.course.is_some() { LANDABLE * 1.5 } else { LANDABLE } {
+            // A course picked the flattest spot around, so there it is less fussy.
             Some(Hint::TooSteep)
         } else {
             None
         };
+        if self.blocked.is_some() {
+            // Nothing more to come of a course that ends here.
+            self.course = None;
+        }
         if self.blocked.is_some() || c.climb > 0.1 {
             return;
         }
@@ -911,7 +1004,7 @@ impl Player {
     fn door(&self, ground: &Ground) -> DVec3 {
         let free = |dir: &DVec3| {
             let feet = ground.body.center() + *dir * (ground.radius() + ground.height(*dir));
-            ground.body.hull().is_none_or(|h| h.keep_out_walker(feet, BODY) == feet)
+            ground.body.hull().is_none_or(|h| h.keep_out_walker(feet, BODY) == feet) && ground.depth(*dir) <= WADE
         };
         let up = self.lander.position.normalize();
         let left = up.cross(self.lander.heading);
@@ -1011,14 +1104,16 @@ impl Player {
     /// Eye height above the solid ground straight below, metres.
     pub fn clearance(&self, ground: &Ground) -> f64 {
         let eye = self.eye().position - self.center;
-        eye.length() - ground.radius() - ground.height(eye.normalize())
+        let up = eye.length() - ground.radius();
+        up - ground.under(eye.normalize(), up)
     }
 
     /// How far the soles are from the ground below them, or None when not standing.
     pub fn foot_gap(&self, ground: &Ground) -> Option<f64> {
         match &self.mode {
             Mode::Walk(w) if w.fall.is_none() => {
-                Some(w.feet.length() - ground.radius() - ground.height(w.feet.normalize()))
+                let up = w.feet.length() - ground.radius();
+                Some(up - ground.under(w.feet.normalize(), up))
             }
             _ => None,
         }
@@ -1092,6 +1187,8 @@ impl Walker {
         // Backwards and sideways are slower than forwards.
         wish *= 1.0 - 0.3 * smooth(-wish.dot(ahead));
 
+        // Whoever got into deep water may walk out.
+        self.sunk = ground.depth(up) > WADE;
         let going = self.velocity.length();
         let grade = |along: DVec3| {
             let at = |d: f64| ground.height(ground.over(up, along, d));
@@ -1105,9 +1202,10 @@ impl Walker {
             // People slow on climbs and on steep drops, and are quickest just downhill.
             let ease = (-2.6 * (grade + 0.05).abs()).exp() / 0.88;
             wish *= if c.fast { 5.2 } else { 2.3 } * ease.clamp(0.12, 1.1);
-            self.sunk = self.sunk && ground.depth(up) > WADE;
-            // Too steep to stand, or too deep to wade: no further that way. Whoever was thrown in may walk out.
-            if grade > STEEP || (!self.sunk && ground.depth(ground.over(up, along, 0.8)) > WADE) {
+            // Too steep to stand, or too deep to wade: no further that way.
+            // Where everyone is light, hands help up steeper rock, at a crawl. So there is a way out of a hole.
+            let steepest = if self.gravity < 5.0 { SCRAMBLE } else { STEEP };
+            if grade > steepest || (!self.sunk && ground.depth(ground.over(up, along, 0.8)) > WADE) {
                 wish = DVec3::ZERO;
             }
         }
@@ -1162,8 +1260,8 @@ impl Walker {
             dir = up;
             solid = ground.radius() + ground.height(dir);
         }
-        if !self.thrown && self.fall.is_some() && ground.depth(dir) > WADE && ground.depth(up) <= WADE {
-            // A leap of one's own ends at the brink, as a step does.
+        if !self.thrown && !self.sunk && ground.depth(dir) > WADE {
+            // A run or a leap of one's own ends at the brink, as a step does.
             self.velocity = DVec3::ZERO;
             dir = up;
             solid = ground.radius() + ground.height(dir);
@@ -1194,7 +1292,6 @@ impl Walker {
                 if self.thrown {
                     // Nobody touches down faster than they can run.
                     self.thrown = false;
-                    self.sunk = ground.depth(dir) > WADE;
                     self.velocity = self.velocity.clamp_length_max(5.2);
                 }
                 // Knees bend only so far.
@@ -1396,7 +1493,7 @@ fn find_landing(ground: &Ground, place: DVec3, from: DVec3) -> DVec3 {
     let side = goal.cross(back);
     let score = |dir: DVec3, far: f64| {
         let s = ground.body.surface(dir, 0.0);
-        let slope = 1.0 - ground_normal(ground, dir, 6.0).dot(dir);
+        let slope = 1.0 - [6.0, 3.5, SKIDS].map(|r| ground_normal(ground, dir, r).dot(dir)).into_iter().fold(1.0, f64::min);
         let wet = if s.water > s.height - 0.5 { 1e3 } else { 0.0 };
         slope * 60.0 + s.forest as f64 + far / 3_000.0 + wet
     };
@@ -1613,5 +1710,90 @@ mod tests {
             p.step(&world, &Controls { climb: if i % 900 > 850 { 1.0 } else { 0.0 }, ..c }, DT);
             assert!(p.clearance(&g) > 1.0, "{} m at frame {i}", p.clearance(&g));
         }
+    }
+
+    /// Flying low over a place on the burning world.
+    fn above_fire(dir: DVec3, height: f64, look: DVec3) -> Player {
+        let bodies = test_bodies();
+        let ground = Ground::of(&*bodies.ember);
+        let mut p = Player::flying(bodies, bodies.ember.center() + dir * (ground.radius() + ground.height(dir) + height), look);
+        p.step(&World::of(bodies), &Controls::default(), DT);
+        (p.level, p.roof, p.lander.up) = (true, dir, dir);
+        p
+    }
+
+    /// From the burning world the way to the moon and the ship leads past the planet.
+    #[test]
+    fn a_course_holds_past_other_bodies() {
+        let bodies = test_bodies();
+        for (to, center) in [(MOON, bodies.moon.center()), (SHIP, bodies.ship.berth.position)] {
+            let mut p = above_fire(bodies.ember.landing(), 5.0, DVec3::X);
+            p.set_course(bodies, Aim::Across { to, center });
+            let mut time = 0.0;
+            while p.on_course() {
+                p.step(&World::of(bodies), &Controls::default(), DT);
+                time += DT;
+                assert!(time < 400.0, "still on the way to {to}");
+            }
+            assert_eq!(p.body, to, "lost the way after {time} s");
+            assert!(to == SHIP || p.parked());
+        }
+    }
+
+    /// Running and leaping straight at the fire ends at its edge, and there is a way back.
+    #[test]
+    fn nobody_runs_into_the_fire() {
+        let bodies = test_bodies();
+        let (world, ground) = (World::of(bodies), Ground::of(&*bodies.ember));
+        let lake = bodies.ember.landmark();
+        let mut shores = 0;
+        for i in 0..16 {
+            let way = DQuat::from_axis_angle(lake, i as f64 * 0.393) * tangent(DVec3::Y, lake);
+            let fire = |far: f64| ground.body.surface(ground.over(lake, way, far), 0.0).bank;
+            let far = (0..6_000).map(|k| 18_000.0 - 2.0 * k as f64).find(|far| (8.0..25.0).contains(&fire(*far)));
+            // Some sides are fire all the way out.
+            let Some(far) = far else { continue };
+            shores += 1;
+            let start = ground.over(lake, way, far);
+            let (mut p, ..) = standing_on(MOON);
+            (p.body, p.center) = (EMBER, bodies.ember.center());
+            p.mode = Mode::Walk(Walker::standing(&ground, start));
+            for k in 0..800 {
+                let out = if k < 400 { -1.0 } else { 1.0 };
+                p.look = tangent(tangent(p.up() - lake * p.up().dot(lake), p.up()) * out, p.up());
+                let c = Controls { travel: dvec2(0.2, 1.0), fast: true, jump: k % 45 < 3, ..Default::default() };
+                p.step(&world, &c, DT);
+                assert!(ground.depth(p.up()) <= WADE, "in the fire on side {i} after {k} steps");
+                if k == 399 {
+                    p.lander.position = p.eye().position - p.center;
+                }
+            }
+            let back = ground.arc(p.up(), p.lander.position.normalize());
+            assert!(back > 4.0, "only {back} m back from the edge on side {i}");
+        }
+        assert!(shores > 10, "{shores} shores");
+    }
+
+    /// Full speed at the leaning claws, from every side.
+    #[test]
+    fn claws_are_solid() {
+        let bodies = test_bodies();
+        let (world, ground) = (World::of(bodies), Ground::of(&*bodies.ember));
+        let lake = bodies.ember.landmark();
+        let mut touched = 0;
+        for i in 0..9 {
+            let way = |turn: f64| DQuat::from_axis_angle(lake, turn) * tangent(DVec3::Y, lake);
+            let to = ground.over(lake, way(i as f64 * 0.9), 1_500.0) * (ground.radius() + 2_000.0 + 600.0 * i as f64);
+            let mut p = above_fire(ground.over(lake, way(i as f64 * 2.4), 1_000.0 * i as f64), 3_000.0, DVec3::X);
+            for _ in 0..300 {
+                p.look = (to - p.lander.position).normalize();
+                p.step(&world, &Controls { travel: dvec2(0.0, 1.0), fast: true, ..Default::default() }, DT);
+                let eye = p.eye().position - p.center;
+                let deep = ground.buried(eye.normalize(), eye.length() - ground.radius()).unwrap_or(f64::MIN);
+                assert!(deep < 0.0, "{deep} m inside a claw on flight {i}");
+                touched += (deep > -40.0) as usize;
+            }
+        }
+        assert!(touched > 50, "hardly came near: {touched}");
     }
 }
