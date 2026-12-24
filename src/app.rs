@@ -323,7 +323,7 @@ impl App {
         let ready = self.settled || self.rehearsal.is_some();
         let begun = Instant::now();
         // Let the card draw one frame while the next is made. Without this a slow frame let dozens pile up behind it.
-        let ahead: usize = std::env::var("AHEAD").map_or(1, |a| a.parse().unwrap());
+        let ahead: usize = std::env::var("AHEAD").map_or(1, |a| 1 + (a.parse::<usize>().unwrap() + self.time as usize) % 2);
         while self.sent.len() > ahead {
             let submission_index = self.sent.pop_front();
             s.gpu.device.poll(wgpu::PollType::Wait { submission_index, timeout: None }).expect("the graphics card is gone");
@@ -348,6 +348,7 @@ impl App {
                         while let Ok((index, began, at)) = told.recv() {
                             gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).unwrap();
                             all.push((at, began.elapsed().as_secs_f64() * 1e3));
+                            println!("D {at:.4} {:.2}", all[all.len() - 1].1);
                             if all.len() % 300 == 0 {
                                 let mut l: Vec<f64> = all[all.len() - 300..].iter().map(|a| a.1).collect();
                                 l.sort_by(f64::total_cmp);

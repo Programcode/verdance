@@ -160,10 +160,8 @@ jobs:
         run: |
           pack() { app=$1.app/Contents; mkdir -p $app/MacOS $app/Resources; cp $1 $app/MacOS/verdance; cp packaging/Info.plist $app/; VERDANCE_CACHE=$PWD/$app/Resources $app/MacOS/verdance planet; codesign --force --sign - $1.app; }
           pack new
-          for k in 1 2; do for a in 1 2 99; do
-            echo "AHEAD $a, round $k"
-            AHEAD=$a TOUR_FROM=95 TOUR_TO=150 VERDANCE_FRAMES=$PWD/numbers/ahead-$a-$k.csv new.app/Contents/MacOS/verdance tour > numbers/ahead-$a-$k.txt 2>&1
-            grep -E "DELAY|landing|canopy|walk|all" numbers/ahead-$a-$k.txt
+          for k in 1 2 3; do for a in 0 1; do
+            AHEAD=$a TOUR_FROM=100 TOUR_TO=150 VERDANCE_FRAMES=$PWD/numbers/turn-$a-$k.csv new.app/Contents/MacOS/verdance tour > numbers/turn-$a-$k.txt 2>&1
           done; done
       - uses: actions/upload-artifact@v7
         if: always()
