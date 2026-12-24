@@ -14,6 +14,7 @@ use crate::gpu::Gpu;
 use crate::planet::Planet;
 use crate::quality::{Governor, Quality};
 use crate::jungle_views::{self, JungleViews};
+use crate::anywhere::{self, Anywhere};
 use crate::range_views::{self, RangeViews};
 use crate::renderer::{Probe, Renderer};
 use crate::storm::{self, StormTrip};
@@ -165,7 +166,7 @@ pub fn run(args: &[String]) {
     let stretch = |n: &str| STRETCHES.iter().find(|s| s.0 == n).map(|s| s.1);
     // An older version timed for comparison lacks the newest shots, and does the rest.
     names.retain(|n| {
-        let known = stretch(n).or(trip::shot_time(n)).is_some() || away_trip::body_of(n).is_some() || range_views::SHOTS.contains(&n.as_str()) || jungle_views::SHOTS.contains(&n.as_str()) || storm::SHOTS.contains(&n.as_str());
+        let known = stretch(n).or(trip::shot_time(n)).is_some() || away_trip::body_of(n).is_some() || range_views::SHOTS.contains(&n.as_str()) || jungle_views::SHOTS.contains(&n.as_str()) || storm::SHOTS.contains(&n.as_str()) || anywhere::SHOTS.contains(&n.as_str());
         if !known {
             eprintln!("skipping {n}, there is no such shot");
         }
@@ -193,9 +194,13 @@ pub fn run(args: &[String]) {
     let range = names.iter().any(|n| range_views::SHOTS.contains(&n.as_str())).then(|| RangeViews::new(planet.clone()));
     let jungle = names.iter().any(|n| jungle_views::SHOTS.contains(&n.as_str())).then(|| JungleViews::new(planet.clone(), &renderer.forest.placement));
     let storm = names.iter().any(|n| storm::SHOTS.contains(&n.as_str())).then(|| StormTrip::new(planet.clone()));
+    let anywhere = names.iter().any(|n| anywhere::SHOTS.contains(&n.as_str())).then(|| Anywhere::new(planet.clone()));
     let trip_of = |n: &str| -> &dyn Script {
         if let Some(storm) = storm.as_ref().filter(|s| s.shot_time(n).is_some()) {
             return storm;
+        }
+        if let Some(anywhere) = anywhere.as_ref().filter(|a| a.shot_time(n).is_some()) {
+            return anywhere;
         }
         if let Some(range) = range.as_ref().filter(|r| r.shot_time(n).is_some()) {
             return range;

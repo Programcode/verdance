@@ -11,6 +11,8 @@ use crate::trip::{Script, Sun};
 use crate::view::View;
 
 const SPOTS: usize = 12;
+/// Seconds each view lasts, long enough to time it.
+const STAY: f64 = 60.0;
 
 #[rustfmt::skip]
 pub const SHOTS: [&str; 3 * SPOTS] = [
@@ -93,23 +95,22 @@ impl Anywhere {
     }
 }
 
-/// One second for each view.
 impl Script for Anywhere {
     fn duration(&self) -> f64 {
-        SHOTS.len() as f64
+        SHOTS.len() as f64 * STAY
     }
     fn shot_time(&self, name: &str) -> Option<f64> {
-        SHOTS.iter().position(|s| *s == name).map(|i| i as f64)
+        SHOTS.iter().position(|s| *s == name).map(|i| i as f64 * STAY)
     }
     fn view(&self, time: f64) -> View {
-        let (eye, target, sun) = self.views[(time as usize).min(self.views.len() - 1)];
+        let (eye, target, sun) = self.views[((time / STAY) as usize).min(self.views.len() - 1)];
         View { eye, rotation: View::look_at(eye, target, eye.normalize()), fov_y: 0.95, sun_dir: sun.as_vec3(), time: 105.0 }
     }
     fn lander(&self, _: f64) -> Option<(DVec3, DQuat)> {
         None
     }
     fn chapter(&self, time: f64) -> &'static str {
-        SHOTS[(time as usize).min(SHOTS.len() - 1)]
+        SHOTS[((time / STAY) as usize).min(SHOTS.len() - 1)]
     }
     fn clearance(&self, eye: DVec3) -> f64 {
         eye.length() - PLANET_RADIUS - self.ground(eye).2
@@ -122,6 +123,6 @@ impl Script for Anywhere {
         0.0
     }
     fn on_foot(&self, time: f64) -> bool {
-        time as usize % 3 == 2
+        (time / STAY) as usize % 3 == 2
     }
 }
