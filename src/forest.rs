@@ -730,7 +730,7 @@ fn upload(gpu: &Gpu, array: &TextureArray, format: wgpu::TextureFormat) -> (wgpu
             bytes += data.len() as u64;
         }
         // All layers in one go held the next frame for a third of a second.
-        gpu.breathe(10);
+        gpu.breathe(5);
     }
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),

@@ -79,6 +79,24 @@ pub fn replace(what: &str, name: &str, bytes: &[u8]) {
     }
 }
 
+fn sum(bytes: &[u8]) -> [u8; 4] {
+    let mut sum = flate2::Crc::new();
+    sum.update(bytes);
+    sum.sum().to_le_bytes()
+}
+
+/// Bytes with a checksum behind them, for a file that `unseal` reads.
+pub fn seal(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes.extend(sum(&bytes));
+    bytes
+}
+
+/// Nothing if they are damaged or not `long` any more.
+pub fn unseal(file: &[u8], long: usize) -> Option<Vec<u8>> {
+    let (bytes, end) = file.split_last_chunk::<4>()?;
+    (bytes.len() == long && sum(bytes) == *end).then(|| bytes.to_vec())
+}
+
 /// Reads the grids the game came with or kept earlier, or makes and keeps them.
 pub fn keep(seed: u32, layers: &[Layer], make: impl FnOnce() -> Vec<f32>) -> Vec<f32> {
     let name = name("planet", seed, CODE) + ".grids";

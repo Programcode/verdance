@@ -9,6 +9,7 @@ use glam::{DVec2, DVec3, DVec4, Vec4};
 use wgpu::TextureFormat as Format;
 
 use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, both, texture_entry};
+use crate::kept::painted;
 use crate::planet::{PLANET_RADIUS, Site, east_north_up};
 use crate::renderer::{Globals, Targets, color_pass};
 use crate::session::note_card;
@@ -635,11 +636,14 @@ fn plain_shader(gpu: &Gpu, label: &str, source: &str) -> wgpu::ShaderModule {
     })
 }
 
+/// For what is painted once and then kept on disk, see `kept`.
+const PAINTED: wgpu::TextureUsages = wgpu::TextureUsages::STORAGE_BINDING
+    .union(wgpu::TextureUsages::TEXTURE_BINDING)
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::COPY_DST);
+
 /// A tiling 3D texture with every mip filled.
 fn fill_noise(gpu: &Gpu, size: u32, kind: u32) -> wgpu::TextureView {
-    use wgpu::BindingResource::TextureView;
-    let compute = wgpu::ShaderStages::COMPUTE;
-    let d3 = wgpu::TextureViewDimension::D3;
     let mips = size.ilog2() + 1;
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("cloud noise"),
@@ -648,10 +652,20 @@ fn fill_noise(gpu: &Gpu, size: u32, kind: u32) -> wgpu::TextureView {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
         format: Format::Rgba8Unorm,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: PAINTED,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
+    let code = [include_str!("clouds.rs"), include_str!("shaders/clouds_noise.wgsl")];
+    painted(gpu, ["cloud shapes", "cloud wisps"][kind as usize], &code, &[&texture], || paint_noise(gpu, &texture, kind));
+    texture.create_view(&Default::default())
+}
+
+fn paint_noise(gpu: &Gpu, texture: &wgpu::Texture, kind: u32) {
+    use wgpu::BindingResource::TextureView;
+    let compute = wgpu::ShaderStages::COMPUTE;
+    let d3 = wgpu::TextureViewDimension::D3;
+    let (size, mips) = (texture.width(), texture.mip_level_count());
     let level = |i| {
         texture.create_view(&wgpu::TextureViewDescriptor {
             base_mip_level: i,
@@ -701,7 +715,6 @@ fn fill_noise(gpu: &Gpu, size: u32, kind: u32) -> wgpu::TextureView {
     }
     gpu.queue.submit([encoder.finish()]);
     note_card(&gpu.queue, || "noise for the clouds".into());
-    texture.create_view(&Default::default())
 }
 
 /// The whole globe as a cube map, and a finer map around the landmark, both with smaller copies for far views.
@@ -712,8 +725,34 @@ fn storm_axes(w: f32) -> [Vec4; 3] {
 }
 
 fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
+    use wgpu::TextureViewDimension::{Cube, D2};
+    let maps = [(GLOBE, 6), (SITE_MAP, 1), (STORM_MAP, 1)].map(|(size, layers)| weather_map(gpu, size, layers, size.ilog2() + 1, Format::Rgba8Unorm));
+    let place = format!("{site:?}");
+    let code = [&place, include_str!("clouds.rs"), include_str!("storm.rs"), include_str!("shaders/clouds_weather.wgsl")];
+    painted(gpu, "weather", &code, &maps.each_ref(), || paint_maps(gpu, site, &maps));
+    let whole = |texture: &wgpu::Texture, dimension| {
+        texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() })
+    };
+    (whole(&maps[0], Cube), whole(&maps[1], D2), whole(&maps[2], D2))
+}
+
+fn weather_map(gpu: &Gpu, size: u32, layers: u32, mips: u32, format: Format) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("weather"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: PAINTED,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn paint_maps(gpu: &Gpu, site: &Site, maps: &[wgpu::Texture; 3]) {
     use wgpu::BindingResource::{Sampler, TextureView};
-    use wgpu::TextureViewDimension::{Cube, D2, D2Array};
+    use wgpu::TextureViewDimension::{Cube, D2Array};
     let compute = wgpu::ShaderStages::COMPUTE;
     let module = plain_shader(gpu, "weather", include_str!("shaders/clouds_weather.wgsl"));
     let sampled = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
@@ -765,19 +804,6 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&values));
         buffer
     });
-    let make = |size: u32, layers: u32, mips: u32, format| {
-        gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("weather"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
-            mip_level_count: mips,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-    };
     let level = |texture: &wgpu::Texture, i: u32| {
         texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(D2Array),
@@ -797,7 +823,7 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
     });
 
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let flow = make(FLOW, 6, 1, Format::Rgba16Float);
+    let flow = weather_map(gpu, FLOW, 6, 1, Format::Rgba16Float);
     {
         let mut pass = begin(&mut encoder, "weather flow");
         pass.set_pipeline(&flow_pipeline);
@@ -806,16 +832,15 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(FLOW.div_ceil(8), FLOW.div_ceil(8), 6);
     }
-    let maps = [(GLOBE, 6), (SITE_MAP, 1), (STORM_MAP, 1)].map(|(size, layers)| {
-        let mips = size.ilog2() + 1;
-        let texture = make(size, layers, mips, Format::Rgba8Unorm);
+    for (n, texture) in maps.iter().enumerate() {
+        let (size, layers, mips) = (texture.width(), texture.depth_or_array_layers(), texture.mip_level_count());
         let mut pass = begin(&mut encoder, "weather");
         pass.set_pipeline(&paint_pipeline);
         let group = bind(
             &paint_layout,
             &[
-                (0, settings[if layers == 6 { 0 } else if size == SITE_MAP { 1 } else { 2 }].as_entire_binding()),
-                (1, TextureView(&level(&texture, 0))),
+                (0, settings[n].as_entire_binding()),
+                (1, TextureView(&level(texture, 0))),
                 (3, TextureView(&whole(&flow, Cube))),
                 (4, Sampler(&sampler)),
             ],
@@ -826,18 +851,15 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         for i in 1..mips {
             let group = bind(
                 &shrink_layout,
-                &[(1, TextureView(&level(&texture, i))), (5, TextureView(&level(&texture, i - 1)))],
+                &[(1, TextureView(&level(texture, i))), (5, TextureView(&level(texture, i - 1)))],
             );
             pass.set_bind_group(0, &group, &[]);
             let n = (size >> i).max(1).div_ceil(8);
             pass.dispatch_workgroups(n, n, layers);
         }
-        drop(pass);
-        texture
-    });
+    }
     gpu.queue.submit([encoder.finish()]);
     note_card(&gpu.queue, || "weather over the globe".into());
-    (whole(&maps[0], Cube), whole(&maps[1], D2), whole(&maps[2], D2))
 }
 
 /// Void and cluster: hand out ranks so that each new point lands in the emptiest spot.

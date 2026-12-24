@@ -279,7 +279,7 @@ pub fn bake(
         gpu.queue.submit([encoder.finish()]);
         note_card(&gpu.queue, || "a picture of a far tree".into());
         // All of them at once would keep the graphics card from anything else for most of a second.
-        gpu.breathe(40);
+        gpu.breathe(15);
     }
     let [albedo, detail] = atlas.all();
     let bytes = subjects.len() as u64 * (PAGE as u64 * PAGE as u64 * 8) * 4 / 3;

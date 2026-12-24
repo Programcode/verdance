@@ -19,6 +19,7 @@ pub mod hud;
 pub mod input;
 pub mod lander;
 pub mod jungle_views;
+pub mod kept;
 pub mod life;
 pub mod light;
 pub mod moon;
