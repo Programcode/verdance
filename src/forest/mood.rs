@@ -3,7 +3,8 @@
 //! Away from the landing the jungle is split into rooms some 75 m across, and no two that touch
 //! along a side are alike: dim halls under giants with an open floor, gaps where one fell and the
 //! light comes in, thickets, glades where something glows, and old mixed forest. Gaps open towards
-//! the landmark, so it shows through them, and towards the morning, so its low sun reaches the floor. `place` asks how a spot changes what would grow there.
+//! the landmark, so it shows through them, and towards the morning, so its low sun reaches the floor. Far from there each
+//! opens its own way, or they would show from the air as lanes in step. `place` asks how a spot changes what would grow there.
 
 use super::place::{Rng, cube_dir, cube_uv, patches, smooth};
 use crate::flora::Kind;
@@ -16,6 +17,9 @@ const LEVEL: u32 = 17;
 /// where trees stay low enough to look over.
 const SIGHT: f64 = 80.0;
 const OVER: f64 = 290.0;
+/// Metres from the landing up to where every gap opens towards the landmark, and from where each opens its own way.
+const IN_STEP: f64 = 14_000.0;
+const ASTRAY: f64 = 18_000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kin {
@@ -36,7 +40,7 @@ pub struct Room {
     pub mid: DVec3,
     pub kin: Kin,
     pub hash: u64,
-    /// Level direction towards the landmark.
+    /// Level direction towards the landmark, unless that is far away.
     pub sight: Vec3,
     /// And towards the low sun.
     pub dawn: Vec3,
@@ -120,8 +124,15 @@ impl Moods {
                 }
                 let at = |v: i64, r: f32| v as f64 + 0.5 + (r as f64 - 0.5) * 0.6;
                 let mid = cube_dir(face, LEVEL, at(x, rng.unit()), at(y, rng.unit()));
-                let level = |to: DVec3| (to - mid * to.dot(mid)).normalize_or_zero().as_vec3();
-                let room = Room { mid, kin, hash: rng.bits(), sight: level(self.landmark - mid), dawn: level(self.sun) };
+                let hash = rng.bits();
+                let astray = smooth(IN_STEP as f32, ASTRAY as f32, ((mid - self.landing).length() * PLANET_RADIUS) as f32) as f64;
+                // Up to half a turn to either side.
+                let level = |to: DVec3, chance: u64| {
+                    let way = (to - mid * to.dot(mid)).normalize_or_zero();
+                    let turn = astray * ((chance & 0xffff) as f64 / 65_536.0 * 2.0 - 1.0) * std::f64::consts::PI;
+                    (way * turn.cos() + mid.cross(way) * turn.sin()).as_vec3()
+                };
+                let room = Room { mid, kin, hash, sight: level(self.landmark - mid, hash >> 16), dawn: level(self.sun, hash >> 40) };
                 if room.matters(dir, reach) {
                     out.push(room);
                 }
