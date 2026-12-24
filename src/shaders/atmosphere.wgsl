@@ -133,7 +133,7 @@ fn planetshine(up: vec3f, h: f32, normal: vec3f) -> vec3f {
     let lit = mix(max(facing, 0.0), 0.5 + 0.5 * facing, sqrt(size));
     return vec3f(0.11, 0.17, 0.27) * size * day * lit * mix(PLANETSHINE_FAR, 1.0, size);
 }
-const PLANETSHINE_FAR: f32 = 28.0;
+const PLANETSHINE_FAR: f32 = 38.0;
 
 // Sunlit moon dust lights what stands on it from below.
 fn moon_bounce(pos: vec3f, normal: vec3f) -> vec3f {
@@ -152,7 +152,8 @@ fn moon_albedo(lowland: f32, rust: f32, fresh: f32) -> vec3f {
     let away = smoothstep(10.0, 20.0, length(frame.moon.xyz) / frame.moon.w);
     let highland = mix(vec3f(0.285, 0.285, 0.282), vec3f(0.40, 0.365, 0.315), away);
     let young = mix(vec3f(0.44, 0.44, 0.44), vec3f(0.56, 0.55, 0.53), away);
-    var c = mix(highland, vec3f(0.105, 0.125, 0.15), lowland);
+    let lava = mix(vec3f(0.118, 0.121, 0.127), vec3f(0.105, 0.125, 0.15), away);
+    var c = mix(highland, lava, lowland);
     c = mix(c, vec3f(0.36, 0.235, 0.165), rust);
     return mix(c, young, fresh * 0.75);
 }
@@ -171,9 +172,10 @@ fn moon_shade(pos: vec3f, n: vec3f, up: vec3f, bright: f32) -> vec3f {
     let to_planet = frame.planet_center - pos;
     let far = length(to_planet);
     let planet = planetshine(-to_planet / far, far * 1e-3 - PLANET_KM, n);
-    // Sunlit ground around throws a little back.
-    let bounce = saturate(dot(up, frame.sun_dir) * 2.0) * (0.5 - 0.35 * dot(n, up)) * 0.10 * bright;
-    return planet + bounce * vec3f(0.92, 0.96, 1.0);
+    // By day the ground around throws light back too. Really it is grey and faint. Blue and
+    // stronger, it keeps shadows deep but lets shapes show in them.
+    let bounce = saturate(dot(up, frame.sun_dir) * 2.0) * (0.5 - 0.35 * dot(n, up)) * bright;
+    return planet + bounce * vec3f(1.25, 2.3, 3.5);
 }
 
 // Light from the whole sky on a surface facing `normal`, including light bounced off the ground.

@@ -109,11 +109,16 @@ fn moon_star(n: vec3f, star: vec4f, size: f32) -> MoonGround {
 
 // Surface colour and slope at a point of the unit sphere. `size` is a pixel in radii.
 struct MoonSkin { albedo: vec3f, slope: vec3f };
-fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
+//
+// The planet's view of the moon is drawn bolder than the ground in moon_ground.rs could be.
+// `real` goes from 0 there to 1 where that ground takes over, with its heights and detail.
+fn moon_skin(n: vec3f, pixel: f32, real: f32) -> MoonSkin {
+    // The coarsest tiles hold detail down to this size.
+    let size = max(pixel, 0.029 * real);
     let wide = moon_noise(n * 1.7 + 4.0);
     let mid = moon_noise(n * 4.1 + 9.0);
     let fine = moon_noise(n * 11.0 + 2.0);
-    var slope = (wide.xyz * 1.7 * 0.030 + mid.xyz * 4.1 * 0.014 + fine.xyz * 11.0 * 0.006);
+    var slope = wide.xyz * 1.7 * mix(0.030, 0.0025, real) + mid.xyz * 4.1 * mix(0.014, 0.0018, real) + fine.xyz * 11.0 * mix(0.006, 0.0014, real);
     var low = smoothstep(0.02, 0.34, wide.w + 0.35 * mid.w + 0.12 * fine.w);
 
     // The basin: a dark floor inside three broken rings.
@@ -124,7 +129,7 @@ fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
     ring += (d - 0.27) * exp(-pow((d - 0.27) / 0.030, 2.0)) * 26.0;
     ring += (d - 0.41) * exp(-pow((d - 0.41) / 0.034, 2.0)) * 17.0;
     ring += (d - 0.60) * exp(-pow((d - 0.60) / 0.042, 2.0)) * 9.0;
-    slope += outward * ring * (0.75 + 0.6 * mid.w);
+    slope += outward * ring * (0.75 + 0.6 * mid.w) * mix(1.0, 0.4, real);
     low = max(low * smoothstep(0.42, 0.62, d), 1.0 - smoothstep(0.24, 0.29, d));
     low = max(low, 0.75 * (1.0 - smoothstep(0.0, 0.035, abs(d - 0.345))) * smoothstep(-0.2, 0.3, mid.w));
 
@@ -132,11 +137,13 @@ fn moon_skin(n: vec3f, size: f32) -> MoonSkin {
     let rough = 1.0 - 0.72 * low;
     var fresh = 0.0;
     var cells = 5.0;
+    var shallow = array(0.35, 0.45, 0.6, 0.8, 1.0);
     for (var i = 0; i < 8; i++) {
         let fade = 1.0 - smoothstep(0.2, 0.7, size * cells);
         if fade <= 0.0 { break; }
         let c = moon_craters(n, cells, 0.85, 0.17 * fade);
-        slope += c.slope * rough;
+        // The widest craters are shallow for their size.
+        slope += c.slope * rough * mix(1.0, shallow[min(i, 4)], real);
         fresh = max(fresh, c.fresh * fade);
         cells *= 1.7;
     }
@@ -177,7 +184,7 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
     let c = normalize(vec3f(-0.20, -0.26, 0.945));
     let b = normalize(cross(c, a));
     let turned = vec3f(dot(q, normalize(cross(b, c))), dot(q, b), dot(q, c));
-    let skin = moon_skin(turned, size);
+    let skin = moon_skin(turned, size, 1.0 - smoothstep(9.0, 16.0, dist / radius));
 
     let bump = normalize(cross(b, c)) * skin.slope.x + b * skin.slope.y + c * skin.slope.z;
     let tilt = east * bump.x + north * bump.y + home * bump.z;

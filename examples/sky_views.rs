@@ -91,7 +91,7 @@ fn main() {
             "moon-swap" => {
                 let home = -moon.center.normalize();
                 let side = home.cross(morning).normalize();
-                Some(from_moon(moon.center + (home + side * 0.6).normalize() * 8.0 * moon.radius, 16.0, morning))
+                Some(from_moon(moon.center + (home + side * 0.6).normalize() * 8.0 * moon.radius, 50.0, morning))
             }
             "moon-near" => Some(from_moon(moon.center * (1.0 - 3.6 * moon.radius / moon.center.length()), 40.0, morning)),
             _ => None,

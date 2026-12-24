@@ -51,7 +51,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
     // Close by the ground itself decides where the sun reaches, from space the round of the moon.
     let broad = normalize(mix(lie.ground, up, far));
-    let open = mix(saturate(g.open * (1.0 - 0.7 * max(hollow, 0.0))), 1.0, far);
+    let open = mix(saturate(g.open * (1.0 - 0.4 * max(hollow, 0.0))), 1.0, far);
     let direct = moon_sunlight(n, broad, v) * shadow_at(in.pos, lie.ground) * mix(g.sunny, 1.0, far);
     // No sky to light the shade. Only the planet's day side, and what sunlit ground around throws back.
     let around = moon_shade(in.pos, n, up, brightness(albedo)) * open;
