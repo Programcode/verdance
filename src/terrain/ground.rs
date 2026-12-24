@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3, vec3};
 use rayon::prelude::*;
 
 const N: usize = 512;
-const LAYERS: u32 = 11;
+const LAYERS: u32 = 12;
 
 /// One material before it becomes textures. Heights are metres.
 struct Patch {
@@ -22,7 +22,7 @@ pub struct GroundTextures {
 }
 
 pub fn create(gpu: &Gpu) -> GroundTextures {
-    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust];
+    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust, crust];
     let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
     let array = |label, format| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -422,6 +422,38 @@ fn sand() -> Patch {
     p
 }
 
+/// Silt that dried in the sun: plates of every size with curled edges, crumbs in the cracks between. 3 m across.
+fn crust() -> Patch {
+    let mut p = Patch::new(3.0, |p| {
+        let warp = p + Vec2::new(fbm(p, 9, 3, 121), fbm(p, 9, 3, 122)) * 0.045;
+        let (near, second, id) = cells(warp, 11, 123);
+        let (small, next, _) = cells(warp, 27, 124);
+        // Only some of the wide plates broke again.
+        let again = (unit(id) > 0.45) as u32 as f32;
+        let gap = (second - near).min((next - small) * 0.55 + 1.0 - again);
+        let open = 0.15 + 1.05 * smooth(-0.15, 0.30, fbm(p, 4, 3, 125));
+        let crack = 1.0 - smooth(0.01 * open, 0.085 * open, gap);
+        let curl = smooth(0.5, 0.12, gap) * 0.010;
+        let grain = fbm(p, 80, 3, 126);
+        let h = curl + fbm(p, 5, 4, 127) * 0.022 + grain * 0.003 + unit(id) * 0.006 - crack * 0.024;
+        let tone = 0.5 + 0.9 * fbm(p, 6, 4, 128) + 0.35 * grain + 0.25 * (unit(id.wrapping_mul(0x9E37_79B1)) - 0.5);
+        let color = vec3(0.135, 0.118, 0.094).lerp(vec3(0.245, 0.222, 0.184), tone.clamp(0.0, 1.0));
+        (h, color * (1.0 - 0.72 * crack), 0.93)
+    });
+    for (at, r, _) in p.scatter(240, 129) {
+        let size = 0.004 + 0.013 * r[0].powi(3);
+        let tone = vec3(0.17, 0.155, 0.135) * (0.5 + r[1]);
+        p.stamp(at, Vec2::new(size, size * (0.5 + 0.5 * r[2])), r[3] * 6.3, |q| {
+            let d = q.length_squared();
+            (d < 1.0).then(|| ((1.0 - d).sqrt() * size * 0.7, tone, 0.7))
+        });
+    }
+    for (at, r, _) in p.scatter(14, 130) {
+        twig(&mut p, at, r);
+    }
+    p
+}
+
 /// The top of the forest from above. 128 m across, crowns 6 to 14 m wide.
 fn canopy() -> Patch {
     let mut p = Patch::new(128.0, |p| (fbm(p, 9, 3, 81) * 3.0 - 6.0, vec3(0.008, 0.014, 0.005), 0.95));
@@ -609,6 +641,7 @@ pub fn save_previews(folder: &std::path::Path) {
         ("roots", roots),
         ("afloat", afloat),
         ("dust", dust),
+        ("crust", crust),
     ];
     makers.par_iter().for_each(|(name, make)| {
         let (color, shape) = &mips(make())[0];

@@ -9,6 +9,8 @@ struct Tile {
     @location(6) ids: vec4u,
     // The landmark relative to the eye, and what distances near it are multiplied by.
     @location(7) focus: vec4f,
+    // Height of the water nearest to each corner, far below when there is none.
+    @location(8) levels: vec4f,
 };
 
 const QUADS: f32 = 32.0;

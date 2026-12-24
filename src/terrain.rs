@@ -60,6 +60,8 @@ struct Instance {
     ids: [u32; 4],
     /// The landmark relative to the eye, and how much closer it counts.
     focus: [f32; 4],
+    /// Water level at the tile's corners, metres above height 0.
+    levels: [f32; 4],
 }
 
 struct Tile {
@@ -190,8 +192,8 @@ pub struct Terrain {
     pub stats: TerrainStats,
 }
 
-pub const TILE_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Uint32x4, 7 => Float32x4];
+pub const TILE_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Uint32x4, 7 => Float32x4, 8 => Float32x4];
 pub(crate) const TILE_STRIDE: u64 = size_of::<Instance>() as u64;
 
 impl Terrain {
@@ -593,6 +595,7 @@ impl Terrain {
                 id.y,
             ],
             focus: g.focus.at.extend(g.focus.closer).to_array(),
+            levels: tile.data.levels,
         }
     }
 

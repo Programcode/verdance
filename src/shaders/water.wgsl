@@ -161,7 +161,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     let back = mix(RIVER_BACK, SEA_BACK, sea);
     let down = max(dot(up, frame.sun_dir), 0.0);
     // Light crosses the water on the way in as well as out.
-    let left = exp(-loss * path * 1.4);
+    // Clear at the edge, where you see the bed, then quickly deep.
+    let left = exp(-loss * path * mix(1.4, 0.55, (1.0 - sea) * (1.0 - smoothstep(0.15, 1.6, thick))));
     let ground = textureSampleLevel(scene_color, scene_sampler, through, 0.0).rgb;
     let body = ground * left + back * (sunlight * down + sky) * (1.0 - left);
 
@@ -206,6 +207,16 @@ fn fs(in: Out) -> @location(0) vec4f {
         let lies = smoothstep(0.35, 0.65, leaf.a) * gather * near;
         let lit = leaf.rgb / PI * (sunlight * (down + 0.15) + sky);
         color = mix(color, lit + sky_radiance(reflect(-v, up)) * 0.04, lies);
+    }
+    if near > 0.0 && sea < 0.5 {
+        // A thin film of foam and pollen gathers where the water ends.
+        let k = 1.0 / 1.1;
+        let slide = vec2f(0.013, 0.021) * frame.time * (1.0 - puddle);
+        let lace = textureSampleGrad(ground_color, ripple_sampler, (in.place + slide * 0.4) * k, SNOW, dx * k, dy * k).a;
+        // By depth, not by how far you look through it: a line along the shore, not a sheet over the flats.
+        let deep = thick * max(dot(v, up), 0.03);
+        let foam = smoothstep(0.002, 0.008, deep) * (1.0 - smoothstep(0.010, 0.022, deep)) * smoothstep(0.44, 0.60, lace) * (1.0 - puddle);
+        color = mix(color, vec3f(0.20, 0.19, 0.145) / PI * (sunlight * (down + 0.1) + sky), 0.45 * foam * near);
     }
     // Thins out to nothing at the shore.
     color = mix(ground, color, smoothstep(0.0, 0.06, thick) * smoothstep(0.02, 0.4, in.wet) * mix(in.shown, 1.0, sea));

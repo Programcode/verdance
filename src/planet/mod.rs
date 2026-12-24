@@ -317,7 +317,14 @@ impl Planet {
         // At the clearing the near bank always slopes gently into the pool.
         let bar = smoothstep(-0.25, 0.6, wave * side.signum()).max(beach);
         let edge = half * (1.0 + 0.85 * ragged) + half.min(60.0) * 0.10 * wave - fine * (half * 0.12).min(2.2);
-        let d = dist - edge;
+        // Little inlets and spits where the bank is low and soft.
+        let seen = |w: f64| (w / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0);
+        let inlets = if beach > 0.0 && (dist - edge).abs() < 30.0 && seen(13.0) > 0.0 {
+            beach * smoothstep(30.0, 14.0, (dist - edge).abs()) * (2.3 * seen(13.0) * at(p, 13.0, self.seed + 134) + 1.0 * seen(4.7) * at(p, 4.7, self.seed + 135))
+        } else {
+            0.0
+        };
+        let d = dist - edge + inlets;
         let mut h = if d < 0.0 {
             let t = (-d / edge).min(1.0);
             let shallow = noise::lerp(1.0, 0.35, bar * (1.0 - t));
@@ -331,6 +338,11 @@ impl Planet {
         h -= 1.1 * smoothstep(0.0, 0.5, old) * smoothstep(14.0, 24.0, t) * smoothstep(40.0, 30.0, t);
         h -= 1.5 * smoothstep(0.1, 0.5, -old) * smoothstep(62.0, 78.0, t) * smoothstep(106.0, 88.0, t);
         h += 2.3 * smoothstep(34.0, 54.0, t) + 4.6 * smoothstep(128.0, 150.0, t) + 7.5 * smoothstep(255.0, 295.0, t);
+        if beach > 0.0 && d > -5.0 && d < 16.0 && seen(6.0) > 0.0 {
+            // Hollows that hold water and humps between them.
+            let soft = beach * smoothstep(-5.0, -0.5, d) * smoothstep(16.0, 7.0, d);
+            h += soft * (0.10 * seen(6.0) * at(p, 6.0, self.seed + 136) + 0.05 * seen(2.1) * at(p, 2.1, self.seed + 137));
+        }
         // Seen from afar the channel is narrower than a sample and only the flat remains.
         let wide = (4.0 * half / min_wavelength.max(1.0) - 1.0).clamp(0.0, 1.0);
         h = noise::lerp(level + 2.0, h, wide);
@@ -468,6 +480,13 @@ impl Planet {
         let snow = smooth(-0.5, -5.0, warmth + 2.0 * small) * smooth(1.5, 0.8, g.slope);
         let beach = smooth(7.0, 2.5, h as f32 + 2.0 * small) * smooth(0.25, 0.1, g.slope) * (h > -30.0) as u32 as f32 * narrow(140.0);
         let bar = smooth(1.5, 0.7, (h - g.river).min(1e6) as f32) * smooth(40.0, 20.0, g.bank) * narrow(30.0);
+        // The green comes down to the water in tongues, and creeps over what the river leaves alone.
+        let tongue = if min_wavelength < 18.0 && bar > 0.0 {
+            smooth(0.05, 0.36, at(p, 9.0, self.seed + 163) as f32 + 0.35 * at(p, 3.0, self.seed + 164) as f32) * smooth(2.0, 7.0, g.bank)
+        } else {
+            0.4 * smooth(2.0, 7.0, g.bank)
+        };
+        let bar = bar * (1.0 - 0.9 * tongue);
         let desert = smooth(0.24, 0.12, climate) * smooth(8.0, 14.0, warmth);
         let sand = beach.max(bar).max(desert * (1.0 - 0.8 * rock)) * (1.0 - snow);
         let trees = smooth(0.32, 0.55, rain + 0.10 * small) * smooth(2.0, 8.0, warmth + 2.0 * small);

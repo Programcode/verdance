@@ -15,6 +15,8 @@ struct Out {
     @location(2) height_morph: vec2f,
     @location(3) @interpolate(flat) ids: vec4u,
     @location(4) @interpolate(flat) corner_size: vec4f,
+    // Metres above the nearest water.
+    @location(5) rise: f32,
 };
 
 @vertex
@@ -27,6 +29,8 @@ fn vs(v: Vertex, tile: Tile) -> Out {
     let rise = dot(v.coarse - v.pos_height.xyz, body_up(p.pos));
     out.height_morph = vec2f(v.pos_height.w + rise * p.morph, p.morph);
     out.ids = tile.ids;
+    let level = mix(mix(tile.levels.x, tile.levels.y, out.uv.x), mix(tile.levels.z, tile.levels.w, out.uv.x), out.uv.y);
+    out.rise = out.height_morph.x - level;
     out.corner_size = vec4f(tile.corner_range.xy, tile.offset_size.w, tile.corner_range.w);
     return out;
 }
@@ -50,6 +54,7 @@ const CANOPY: i32 = 7;
 const ROOTS: i32 = 8;
 // 9 floats on water.
 const MOON_DUST: i32 = 10;
+const CRUST: i32 = 11;
 
 // How much closer things stand out: metres from lowest to highest point of each material.
 fn thickness(material: i32) -> f32 {
@@ -62,6 +67,7 @@ fn thickness(material: i32) -> f32 {
         case 6: { return 0.02; }
         case 8: { return 0.20; }
         case 10: { return 0.09; }
+        case 11: { return 0.035; }
         default: { return 0.0; }
     }
 }

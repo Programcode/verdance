@@ -306,7 +306,7 @@ const VIEWS: [(f64, f64, f64); 2] = [(0.0, 0.0, 15.0), (30.0, 28.0, 9.0)];
 /// Chosen pieces near the landing that give the ground something to walk towards: metres ahead
 /// and to the right, kind, which shape, scale, and where its long side points, in degrees from
 /// straight ahead to the right.
-const PROPS: [(f64, f64, Kind, usize, f32, f32); 7] = [
+const PROPS: [(f64, f64, Kind, usize, f32, f32); 19] = [
     // A fallen giant along the river bank: low in the landing view, across the walk.
     (47.0, -4.0, Kind::Giant, 2, 0.85, 212.0),
     (41.0, 2.5, Kind::Boulder, 3, 1.1, 30.0),
@@ -317,6 +317,19 @@ const PROPS: [(f64, f64, Kind, usize, f32, f32); 7] = [
     (41.5, 27.5, Kind::Boulder, 0, 1.2, 0.0),
     (21.0, -9.5, Kind::Boulder, 2, 1.8, 120.0),
     (27.0, 12.5, Kind::Log, 0, 1.5, 150.0),
+    // Driftwood and stones the river left along its edge, some reaching out over it.
+    (33.0, -2.0, Kind::Log, 1, 0.8, 24.0),
+    (34.0, 0.5, Kind::Log, 2, 0.45, 75.0),
+    (36.0, 17.0, Kind::Log, 2, 0.9, 340.0),
+    (31.0, -15.0, Kind::Log, 0, 0.7, 50.0),
+    (35.0, 7.0, Kind::Boulder, 1, 0.55, 40.0),
+    (33.6, 8.4, Kind::Boulder, 3, 0.30, 100.0),
+    (36.0, 9.3, Kind::Boulder, 2, 0.24, 10.0),
+    (30.0, -7.0, Kind::Boulder, 0, 0.42, 70.0),
+    (31.2, -8.6, Kind::Boulder, 1, 0.26, 200.0),
+    (37.0, 21.5, Kind::Boulder, 3, 0.65, 160.0),
+    (24.0, 4.0, Kind::Boulder, 2, 0.28, 0.0),
+    (26.0, -3.5, Kind::Log, 1, 0.35, 110.0),
 ];
 /// Metres other giants keep away from a chosen one.
 const HERO_ROOM: f64 = 15.0;

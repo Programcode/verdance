@@ -78,6 +78,8 @@ pub struct TileData {
     pub quarters: [Sphere; 4],
     /// Tight bounds for judging distance: 16 patches in each quarter, centre relative to `origin` and radius.
     pub patches: Vec<Vec4>,
+    /// Height of the nearest river or the sea at the corners: along u first, then v. Far below when there is none.
+    pub levels: [f32; 4],
     pub build_ms: f32,
 }
 
@@ -226,6 +228,12 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
         })
         .collect();
     let relief = slopes(id, radius, &around, ring);
+    let level = |k: usize| {
+        let s = &samples[[0, side - 1, side * (side - 1), side * side - 1][k]];
+        if s.bank < 600.0 { Some(s.river as f32) } else { (body.has_air() && s.height < 40.0).then_some(0.0) }
+    };
+    let any = (0..4).find_map(level).unwrap_or(-1e5);
+    let levels = std::array::from_fn(|k| level(k).unwrap_or(any));
     // A crest or gully cuts across the squares of the mesh. Fold each square the way the ground runs through
     // its middle, or crests break up into teeth.
     let folds = (0..QUADS * QUADS)
@@ -273,6 +281,7 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
         extra,
         quarters,
         patches,
+        levels,
         build_ms: start.elapsed().as_secs_f32() * 1e3,
     }
 }
@@ -346,11 +355,12 @@ fn water_mesh(
             // Past the bank the surface carries on under the ground, which draws the shoreline itself.
             // Rivers too narrow for this mesh are painted on the ground instead.
             let river = quad < RIVER_QUAD && (s.bank as f64) < quad * 2.5;
-            if s.water != f64::MIN && (s.height < 0.0 || river) { Some(s.water) } else { river.then_some(s.river) }
+            if s.water != f64::MIN && (s.height < 0.0 || river || quad < 1.3) { Some(s.water) } else { river.then_some(s.river) }
         })
         .collect();
     let mut puddle = vec![false; SIDE * SIDE];
-    if quad < PUDDLE_QUAD && levels.iter().all(Option::is_none) {
+    // Beside a river the ground shader fills its own.
+    if quad < PUDDLE_QUAD && levels.iter().all(Option::is_none) && surface.iter().all(|s| s.bank > 40.0) {
         puddles(body, id, quad, ground, &mut levels, &mut puddle);
     }
     if levels.iter().all(Option::is_none) {
