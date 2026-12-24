@@ -235,6 +235,9 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     var deck = base;
     deck.r = 0.9 + rolls * 0.4 + bands * 0.4;
     deck.g = 0.36 + hump(d, 1.22, 0.25) * 0.36 + rolls * 0.45 + bands * 0.5;
+    // The greatest height differs from place to place, or the tallest towers get flat tops.
+    let turrets = fbm(w / 4.6 + 4.0, 2);
+    deck.g = min(deck.g, 0.97 + turrets * 0.45);
     // High cloud keeps to one patch beyond the ridge on the right, towards the light.
     let patch_at = vec2f(dot(at, along) + 30.0, dot(at, vec2f(-along.y, along.x)) - 42.0) / vec2f(42.0, 30.0);
     let high = 0.7 * falling(0.3, 1.0, length(patch_at));
@@ -250,8 +253,9 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
     // One headland of the deck reaches in under the flight path: the way down goes
     // through its shoulder and out into the open with the ridge ahead.
     let q = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x))) - vec2f(paint.east.w + 17.0, -7.5);
-    let lobe = 1.0 - smoothstep(0.55, 1.0, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(4.6, 6.5)));
-    near = vec4f(max(near.r, lobe * 0.8), mix(near.g, 0.86, lobe), near.b, mix(near.a, 0.4, lobe));
+    // It thins and comes down slowly towards its rim: a steep rim stands there as a straight wall.
+    let lobe = 1.0 - smoothstep(0.25, 1.25, length((q + vec2f(rolls, fbm(w / 9.0, 4)) * 4.0) / vec2f(4.6, 6.5)));
+    near = vec4f(max(near.r, lobe * 0.92), mix(near.g, 0.88, lobe), near.b, mix(near.a, 0.4, lobe));
     // Towers behind the summit, for the ridge to stand against from the clearing.
     let stage = vec2f(dot(at, along), dot(at, vec2f(-along.y, along.x)));
     let bent = stage + vec2f(rolls * 1.5 + fbm(w / 5.0, 4), fbm(w / 6.0 + 2.0, 5)) * 4.5;
@@ -268,7 +272,7 @@ fn open_break(base: vec4f, dir: vec3f) -> vec4f {
         foot = max(foot, 1.0 - smoothstep(0.7, 1.05, r));
     }
     // Turrets, so that no peak is a plain cone.
-    tower = clamp(tower * (0.88 + fbm(w / 4.6 + 4.0, 2) * 0.55), 0.0, 1.0) * foot;
+    tower = clamp(tower * (0.88 + turrets * 0.55), 0.0, 1.0) * foot;
     near = vec4f(max(near.r, foot * (0.7 + tower * 0.25)), max(near.g, tower), near.b, mix(near.a, 0.3, foot));
     var out = mix(near, base, far);
     out.b = max(high, base.b * smoothstep(3.0, 6.0, d));

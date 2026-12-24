@@ -5,6 +5,20 @@
 @group(2) @binding(2) var history: texture_2d<f32>;
 @group(2) @binding(3) var blend_out: texture_storage_2d<rgba16float, write>;
 
+// A soft average around `at`, in traced pixels, that shows no grid.
+fn softened(at: vec2f, last: vec2i) -> vec4f {
+    let middle = floor(at + 0.5);
+    let f = at - middle;
+    let x = vec3f(0.5 * (0.5 - f.x) * (0.5 - f.x), 0.75 - f.x * f.x, 0.5 * (0.5 + f.x) * (0.5 + f.x));
+    let y = vec3f(0.5 * (0.5 - f.y) * (0.5 - f.y), 0.75 - f.y * f.y, 0.5 * (0.5 + f.y) * (0.5 + f.y));
+    var sum = vec4f(0.0);
+    for (var i = 0; i < 9; i++) {
+        let o = vec2i(i % 3, i / 3);
+        sum += x[o.x] * y[o.y] * textureLoad(light_new, clamp(vec2i(middle) + o - 1, vec2i(0), last), 0);
+    }
+    return sum;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn blend_frames(@builtin(global_invocation_id) id: vec3u) {
     let size = textureDimensions(blend_out);
@@ -27,6 +41,7 @@ fn blend_frames(@builtin(global_invocation_id) id: vec3u) {
     let exact = textureLoad(light_new, min(cell, traced - 1), 0);
     var now = select(spread, exact, fresh);
 
+    var alone = true;
     if field.pick.z > 0.5 {
         let away = textureLoad(distance_new, min(cell, traced - 1), 0).r;
         let uv = (vec2f(id.xy) + 0.5) * f32(field.steps.z) / frame.size;
@@ -48,8 +63,11 @@ fn blend_frames(@builtin(global_invocation_id) id: vec3u) {
             let spread_by = sqrt(max(square / 9.0 - mean * mean, vec4f(0.0))) * 1.6 + 0.01;
             old = clamp(old, mean - spread_by, mean + spread_by);
             now = mix(old, now, select(0.06, 0.3, fresh));
+            alone = false;
         }
     }
+    // Cloud that just came into view, at the edge of a turning picture, would stand there as blocks.
+    if alone && pattern > 1 { now = softened(at, traced - 1); }
     if field.pick.z < 0.5 && pattern == 1 {
         // A lone frame has nothing to average with, so soften the grain inside clouds.
         var sum = vec4f(0.0);

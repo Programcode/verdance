@@ -59,8 +59,22 @@ fn cross_height(ray: vec3f, height: f32) -> vec2f {
     return vec2f(min(q, other), max(q, other));
 }
 
+// Nearly a sine, one wave from 0 to 1, for far less work.
+fn wave(x: vec3f) -> vec3f {
+    let f = fract(x) * 2.0 - 1.0;
+    return 4.0 * f * (abs(f) - 1.0);
+}
+
+// The map has no height, so read straight it gives every cloud upright sides. Leaning the lookup
+// this way and that on the way up makes them swell and draw in.
+fn bulge(p: vec3f) -> vec3f {
+    // Whole waves in each tile of the noise, so that nothing shows where it repeats.
+    let at = field.big.xyz + p * field.big.w;
+    return wave(at.yzx * 3.0 + wave(at.zxy * 2.0) * 0.16) * 600.0 + wave(at.zxy * 7.0 + at.xyz * 2.0) * 220.0;
+}
+
 fn weather_at(p: vec3f) -> vec4f {
-    let dir = up_at(p);
+    let dir = up_at(p + bulge(p));
     if dot(dir, field.site.xyz) > 0.9 {
         let at = vec2f(dot(dir, field.east.xyz), dot(dir, field.north.xyz)) * frame.planet_radius / field.site.w;
         let edge = max(abs(at.x), abs(at.y));
