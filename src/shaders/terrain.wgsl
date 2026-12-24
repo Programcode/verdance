@@ -113,7 +113,7 @@ fn strongest(a: vec4f) -> vec4f {
     let high = max(a.xz, a.yw);
     let top = max(high.x, high.y);
     let next = max(max(low.x, low.y), min(high.x, high.y));
-    return select(vec4f(0.0), vec4f(min(top, (top - next) * 1.8)), a == vec4f(top));
+    return select(vec4f(0.0), vec4f(min(top, (top - next) * 3.0)), a == vec4f(top));
 }
 
 fn cover_z_or(b: Bank, sand: f32) -> f32 {
@@ -131,7 +131,7 @@ fn river_bank(s: Spot, rise: f32, edge: f32, wide: f32, small: f32, fine: f32, d
     // Where the damp ends wanders up and down the slope.
     let up_to = rise + wide * 0.55 + small * 0.30 + fine * 0.10;
     b.wet = (1.0 - smoothstep(0.15, 1.35, up_to)) * b.here;
-    b.flood = 1.15 - smoothstep(-0.02, 0.10, rise + small * 0.10) * 0.55 - smoothstep(0.06, 0.62, up_to + small * 0.35) * 0.75;
+    b.flood = 1.15 - smoothstep(-0.02, 0.08, rise + small * 0.10) * 0.72 - smoothstep(0.06, 0.62, up_to + small * 0.35) * 0.60;
     // Puddles stay behind higher up.
     let pool = smoothstep(0.08, 0.24, -small - wide * 0.35 - fine * 0.15) * (1.0 - smoothstep(0.7, 1.5, rise));
     b.flood = max(b.flood, mix(-0.2, 0.68, pool));
@@ -144,7 +144,7 @@ fn river_bank(s: Spot, rise: f32, edge: f32, wide: f32, small: f32, fine: f32, d
     let off = (vec3f(rise) - lines) / width;
     let left = exp(-off * off) * smoothstep(vec3f(-0.14), vec3f(0.04), vec3f(small, -wide, wide + small) + fine * 0.5);
     b.wrack = saturate(max(left.x, max(left.y, left.z)) * 1.5 + 0.45 * smoothstep(0.06, 0.26, fine + small * 0.4 - wide * 0.5)) * (1.0 - 0.8 * pool);
-    b.stones = smoothstep(0.04, 0.36, wide * 0.7 + small * 0.8 + fine * 0.35 - abs(rise - 0.25) * 0.25) * 0.72;
+    b.stones = smoothstep(0.0, 0.24, wide * 0.6 + small * 0.9 + fine * 0.35 - abs(rise - 0.25) * 0.20) * 0.80;
     // Ripples the shallow water pressed into the silt, across the way it runs.
     let clear = (1.0 - smoothstep(0.006, 0.022, footprint)) * smoothstep(-0.30, -0.02, rise) * (1.0 - smoothstep(0.22, 0.50, up_to));
     let along = normalize(s.n.xy + vec2f(0.004, 0.003));
