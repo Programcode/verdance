@@ -24,6 +24,7 @@ pub mod planet;
 pub mod post;
 pub mod props;
 pub mod quality;
+pub mod range_views;
 pub mod renderer;
 pub mod shadow;
 pub mod sky;

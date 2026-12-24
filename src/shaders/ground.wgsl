@@ -192,7 +192,7 @@ fn cover_share(a: Matter, b: Matter, amount: f32) -> f32 {
 
 // A tile's texture at this pixel, turning into its parent's as the shape does. `cell` is texels per tile.
 fn read_tile(atlas: texture_2d<f32>, cell: f32, in: Out) -> vec4f {
-    let own = textureSampleLevel(atlas, tile_sampler, atlas_uv(in.ids.x, in.uv, cell), 0.0);
+    let own = textureSampleLevel(atlas, tile_sampler, atlas_uv(tile_slot(in.ids), in.uv, cell), 0.0);
     let m = in.height_morph.y;
     if m <= 0.0 {
         return own;

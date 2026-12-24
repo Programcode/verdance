@@ -19,6 +19,7 @@ const CODE: &[&str] = &[
     include_str!("local.rs"),
     include_str!("noise.rs"),
     include_str!("pack.rs"),
+    include_str!("peaks.rs"),
     include_str!("region.rs"),
     include_str!("site.rs"),
 ];

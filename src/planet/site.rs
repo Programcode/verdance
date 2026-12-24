@@ -348,6 +348,11 @@ impl Reach {
 
 impl RiverField {
     pub fn new(lines: &[Vec<Bank>], n: usize, cell: f64, reach: f64) -> Self {
+        Self::around(lines, n, cell, reach, DVec2::ZERO)
+    }
+
+    /// On a grid centred somewhere else.
+    pub fn around(lines: &[Vec<Bank>], n: usize, cell: f64, reach: f64, centre: DVec2) -> Self {
         let pieces: Vec<Reach> = lines
             .iter()
             .flat_map(|l| l.windows(2))
@@ -357,7 +362,7 @@ impl RiverField {
             })
             .collect();
         let half = n as f64 * cell * 0.5;
-        let place = |x: usize, y: usize, size: usize| (DVec2::new(x as f64, y as f64) + size as f64 * 0.5) * cell - half;
+        let place = |x: usize, y: usize, size: usize| (DVec2::new(x as f64, y as f64) + size as f64 * 0.5) * cell - half + centre;
         let radius = |size: usize| size as f64 * cell * std::f64::consts::FRAC_1_SQRT_2;
         // Narrow the choice block by block: a few pieces are left to try for each cell.
         const BIG: usize = 64;

@@ -11,6 +11,7 @@ mod grid;
 mod local;
 pub(crate) mod noise;
 mod pack;
+mod peaks;
 mod region;
 mod site;
 #[cfg(test)]
@@ -71,6 +72,10 @@ pub struct Planet {
     /// How dry the ground is, around 0.
     country_dry: grid::Square,
     valley_dry: grid::Square,
+    /// The greatest of the snowy ranges.
+    range: grid::Square,
+    tarns: Vec<peaks::Tarn>,
+    pass: peaks::Pass,
 }
 
 /// Local axes at a direction: east, north, up.
@@ -95,6 +100,8 @@ struct Ground {
     rim: f32,
     /// 1 on a boulder.
     stone: f32,
+    /// Level of the mountain lake here, or `f64::MIN`.
+    lake: f64,
 }
 
 impl Planet {
@@ -107,6 +114,10 @@ impl Planet {
         let country = |data, levels| grid::Square::new(region::COUNTRY_N, region::COUNTRY_CELL, data, levels);
         let valley = |data, levels| grid::Square::new(region::VALLEY_N, region::VALLEY_CELL, data, levels);
         let (hard, country_dry, valley_dry) = (valley(grids.hard, 1), country(grids.country_dry, 6), valley(grids.valley_dry, 6));
+        let (tarns, pass) = grids.tarns.split_at(4 * peaks::TARNS);
+        let pass = peaks::Pass { at: DVec2::new(pass[0] as f64, pass[1] as f64), look: DVec2::new(pass[2] as f64, pass[3] as f64).normalize_or(DVec2::Y) };
+        let tarns = tarns.chunks_exact(4).filter(|t| t[3] > 0.0).map(|t| peaks::Tarn { at: DVec2::new(t[0] as f64, t[1] as f64), level: t[2] as f64, reach: t[3] as f64 }).collect();
+        let range = grid::Square::new(peaks::RANGE_N, peaks::RANGE_CELL, grids.range, 6);
         let (globe, (country, valley)) = rayon::join(
             || Globe::new(&grids.globe, &grids.relief, &grids.rain),
             || {
@@ -143,7 +154,33 @@ impl Planet {
             landing: local.to_dir(landing.x, landing.y),
             valley: local.to_dir(800.0, 2_500.0),
         };
-        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry }
+        Self { seed, site, local, landing, view: (summit - landing).normalize(), detail: Detail::new(seed), globe, country, valley, hard, country_dry, valley_dry, range, tarns, pass }
+    }
+
+    /// The middles of the lakes in it.
+    pub fn lakes(&self) -> Vec<DVec3> {
+        self.tarns.iter().map(|t| t.at + peaks::RANGE_MIDDLE).map(|p| self.local.to_dir(p.x, p.y)).collect()
+    }
+
+    /// A high saddle in the snowy range to land on, and the way to look from there.
+    pub fn pass(&self) -> (DVec3, DVec3) {
+        let at = self.pass.at + peaks::RANGE_MIDDLE;
+        let spot = self.local.to_dir(at.x, at.y);
+        (spot, (self.local.east * self.pass.look.x + self.local.north * self.pass.look.y).reject_from(spot).normalize())
+    }
+
+    /// How far the mountains here have been cut by rivers and ice, 0 to 1.
+    pub fn carved(&self, dir: DVec3) -> f64 {
+        if !self.local.faces(dir) {
+            return 0.0;
+        }
+        let (x, y) = self.local.to_local(dir);
+        peaks::away(DVec2::new(x, y)) * self.country.weight(x, y)
+    }
+
+    /// The middle of the great snowy range.
+    pub fn range(&self) -> DVec3 {
+        self.local.to_dir(peaks::RANGE_MIDDLE.x, peaks::RANGE_MIDDLE.y)
     }
 
     pub fn site(&self) -> &Site {
@@ -178,6 +215,9 @@ impl Planet {
             }
         }
 
+        let far = DVec2::new(x, y) - peaks::RANGE_MIDDLE;
+        let in_range = if in_country > 0.0 && in_valley == 0.0 { region::weight(self.range.half(), far.x, far.y) } else { 0.0 };
+
         let mut height = 0.0;
         let (mut gx, mut gy) = (0.0f32, 0.0f32);
         let mut hard = 0.0f32;
@@ -193,7 +233,13 @@ impl Planet {
         }
         if use_country > 0.0 && use_valley < 1.0 {
             let w = use_country * (1.0 - use_valley);
-            let (h, a, b) = self.country.height.sample(x, y, country_level);
+            let (mut h, mut a, mut b) = self.country.height.sample(x, y, country_level);
+            let level = grid::level_for(peaks::RANGE_CELL, min_wavelength, 8);
+            if in_range > 0.0 && level < 6 {
+                let (g, c, d) = self.range.sample(far.x, far.y, level);
+                let t = in_range as f32;
+                (h, a, b) = (h + (g - h) * t, a + (c - a) * t, b + (d - b) * t);
+            }
             height += h as f64 * w;
             gx += a * w as f32;
             gy += b * w as f32;
@@ -260,6 +306,8 @@ impl Planet {
                 let wild = 7.0 + 170.0 * relief.powf(1.3);
                 // The steeper the face, the taller a bump must be to stand out from it.
                 let home = 15.0 + 60.0 * steep.min(1.0) + cliff * (120.0 + 180.0 * (steep - 1.0).clamp(0.0, 5.0));
+                // The carving has already given the peaks their shape. What is left to add is broken rock.
+                let home = home + (9.0 + 26.0 * steep.min(1.2) + 60.0 * cliff - home) * in_range as f32;
                 let r = wild + (home - wild) * in_country as f32;
                 let r = r * (1.0 - 0.72 * calm) * (1.0 - 0.5 * clearing);
                 // Ocean floors are smooth, and coasts keep a little shape.
@@ -269,9 +317,31 @@ impl Planet {
             falloff: 0.84 + 0.28 * cliff,
             ridged: (relief * 0.9).max(cliff).min(0.85),
             country: in_country as f32,
-            valley: in_valley as f32,
+            fine: (in_valley + in_range) as f32,
+            finest: if in_range > 0.0 { 170.0 } else { 75.0 },
         };
         // On a cliff, neighbouring samples are far apart along the rock. Leave out what would only show as scales.
+        let mut lake = f64::MIN;
+        let away = if in_country > 0.0 { peaks::away(DVec2::new(x, y)) * in_country } else { 0.0 };
+        if away > 0.0 {
+            // Gullies stay off the shores of the lakes, so that these keep their water.
+            let mut calm = smoothstep(40.0, 170.0, far.distance(self.pass.at));
+            for t in &self.tarns {
+                if far.distance(t.at) < 3.6 * t.reach {
+                    let d = t.off(far, self.seed);
+                    calm = f64::min(calm, smoothstep(1.5, 2.6, d));
+                    if d < 1.2 {
+                        // Its shore is a bank like any river's.
+                        (lake, river, bank) = (t.level, t.level, ((d - 1.0) * t.reach) as f32);
+                    }
+                }
+            }
+            let (h, lean) = peaks::gullies(far, DVec2::new(gx as f64, gy as f64), 1.0 - in_range, min_wavelength, self.seed);
+            let own = calm * away;
+            height += h * own;
+            gx += (lean.x * own) as f32;
+            gy += (lean.y * own) as f32;
+        }
         let (bumps, g) = self.detail.sample(p, dir.as_vec3(), &rough, min_wavelength * (1.0 + 1.6 * cliff as f64));
         height += bumps as f64;
         let (mut sx, mut sy) = (gx, gy);
@@ -282,7 +352,7 @@ impl Planet {
         let mut slope = if x != f64::MAX { (sx * sx + sy * sy).sqrt() } else { g.length() };
 
         if cliff > 0.02 {
-            let (h, s) = self.strata(p, height, cliff, min_wavelength);
+            let (h, s) = self.strata(p, height, cliff * (1.0 - 0.65 * in_range as f32), min_wavelength);
             height = h;
             slope *= s;
         }
@@ -313,7 +383,7 @@ impl Planet {
             }
             rim = r as f32;
         }
-        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake }
     }
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
@@ -474,7 +544,9 @@ impl Planet {
         let small = if min_wavelength < 60.0 { at(p, 60.0, self.seed + 162) as f32 } else { 0.0 };
 
         let lat = dir.y.abs();
-        let warmth = 29.0 - 44.0 * (lat * lat) as f32 - 6.3e-3 * h.max(0.0) as f32 + 2.0 * patch;
+        // Great ranges make their own weather: the higher among their peaks, the more it freezes.
+        let frost = if h > 1_200.0 { 6.0 * self.carved(dir) * smoothstep(1_200.0, 3_200.0, h) } else { 0.0 };
+        let warmth = 29.0 - 44.0 * (lat * lat) as f32 - 6.3e-3 * h.max(0.0) as f32 + 2.0 * patch - frost as f32;
         let climate = self.globe.rain.sample(dir, 0) + 0.08 * patch;
         let (pale, dry) = self.drought(dir, p, min_wavelength);
         let rain = climate - 0.62 * dry * smooth(0.1, 0.5, climate);
@@ -484,6 +556,7 @@ impl Planet {
         // Strips narrower than a sample would show as scattered dots.
         let narrow = |w: f64| (2.0 * w / min_wavelength.max(1.0) - 1.0).clamp(0.0, 1.0) as f32;
         let river = if (g.bank < 10.0 || g.gully > 0.0) && g.river > h { g.river } else { f64::MIN };
+        let river = if g.lake > h { river.max(g.lake) } else { river };
         let water = if h < 0.0 { 0.0f64.max(river) } else { river };
         let depth = (water - h).max(0.0) as f32;
 

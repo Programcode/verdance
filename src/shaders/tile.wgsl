@@ -5,7 +5,7 @@ struct Tile {
     @location(4) offset_size: vec4f,
     // Face coordinates of the corner in metres, wrapped at 4096. Then this level's range and metres per cover texel.
     @location(5) corner_range: vec4f,
-    // Atlas slot, parent's slot | quadrant << 16 | face << 20 | level << 24, tile x and y.
+    // Atlas slot | how far mountains are carved at the corners << 16, parent's slot | quadrant << 16 | face << 20 | level << 24, tile x and y.
     @location(6) ids: vec4u,
     // The landmark relative to the eye, and what distances near it are multiplied by.
     @location(7) focus: vec4f,
@@ -62,6 +62,7 @@ fn parent_uv(uv: vec2f, quadrant: u32) -> vec2f {
     return (uv + vec2f(f32(quadrant & 1u), f32(quadrant >> 1u))) * 0.5;
 }
 
+fn tile_slot(ids: vec4u) -> u32 { return ids.x & 0xffffu; }
 fn tile_parent(ids: vec4u) -> u32 { return ids.y & 0xffffu; }
 fn tile_quadrant(ids: vec4u) -> u32 { return (ids.y >> 16u) & 3u; }
 fn tile_face(ids: vec4u) -> u32 { return (ids.y >> 20u) & 7u; }

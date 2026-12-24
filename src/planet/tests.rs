@@ -35,6 +35,23 @@ fn no_steps_across_cube_edges_or_grid_rims() {
         }
     }
     lines.push((DVec3::ONE, DVec3::new(1.0, -1.0, 0.0)));
+    // The rims of the fine mountains, where they begin, and the shores of their lakes.
+    let half = peaks::RANGE_CELL * peaks::RANGE_N as f64 * 0.5;
+    for k in 0..24 {
+        let turn = DVec2::from_angle(k as f64 * 0.27);
+        for m in [31_000.0, 47_000.0] {
+            lines.push((local.to_dir(turn.x * m, turn.y * m), local.east * turn.x + local.north * turn.y));
+        }
+        for edge in [0.86, 1.0] {
+            let q = peaks::RANGE_MIDDLE + DVec2::new(half * edge, half * turn.y);
+            lines.push((local.to_dir(q.x, q.y), local.east));
+        }
+        let t = p.tarns[k];
+        for off in [1.0, 1.2, 1.5, 2.6, 3.6] {
+            let q = peaks::RANGE_MIDDLE + t.at + turn * t.reach * off;
+            lines.push((local.to_dir(q.x, q.y), local.east * turn.x + local.north * turn.y));
+        }
+    }
     for min in [0.0, 300.0, 20_000.0] {
         for (mid, along) in &lines {
             let mid = mid.normalize();
@@ -128,4 +145,37 @@ fn every_sample_is_a_number_and_repeats() {
         }
         assert_eq!(s.height, p.height(d, 0.0));
     }
+}
+
+#[test]
+fn mountain_lakes_hold_their_water() {
+    let p = planet();
+    assert!(p.tarns.len() > 20);
+    for t in &p.tarns {
+        let at = |d: DVec2| p.surface(p.local.to_dir(peaks::RANGE_MIDDLE.x + d.x, peaks::RANGE_MIDDLE.y + d.y), 0.0);
+        let middle = at(t.at);
+        assert!((middle.water - t.level).abs() < 0.01 && middle.height < t.level - 5.0, "{t:?} is dry: {middle:?}");
+        for k in 0..72 {
+            let turn = DVec2::from_angle(k as f64 * std::f64::consts::TAU / 72.0);
+            // Some ground on the way out stands above the water, and no water stands beyond it.
+            let rim = (0..80).map(|i| at(t.at + turn * t.reach * (0.6 + i as f64 * 0.0125)).height).fold(f64::MIN, f64::max);
+            assert!(rim > t.level, "{t:?} runs out towards {turn}: rim {rim}");
+        }
+    }
+}
+
+#[test]
+fn the_pass_is_high_level_and_dry() {
+    let p = planet();
+    let (spot, look) = p.pass();
+    let here = p.surface(spot, 0.0);
+    assert!(here.height > 4_000.0 && here.water < here.height && here.forest < 0.05, "{here:?}");
+    let aside = look.cross(spot);
+    for i in 0..64 {
+        let a = i as f64 * 0.7;
+        let d = (spot * PLANET_RADIUS + (look * a.cos() + aside * a.sin()) * (i as f64 * 0.25)).normalize();
+        assert!((p.height(d, 0.0) - here.height).abs() < 2.5, "the pass should be flat enough to land on");
+    }
+    let ahead = p.height((spot * PLANET_RADIUS + look * 3_000.0).normalize(), 0.0);
+    assert!(here.height - ahead > 500.0, "the ground ahead should fall away, not {ahead}");
 }

@@ -5,6 +5,7 @@ use super::globe::{self, Draft, Plan};
 use super::grid::{Cube, Square, double};
 use super::noise::{at, fbm, lerp, simplex, smoothstep};
 use super::local::Local;
+use super::peaks;
 use super::pack::Layer;
 use super::site::{self, Bank, FLOOR, RiverField};
 use glam::{DVec2, DVec3};
@@ -291,15 +292,28 @@ pub struct Grids {
     pub country_dry: Vec<f32>,
     pub valley_dry: Vec<f32>,
     pub hard: Vec<f32>,
+    pub range: Vec<f32>,
+    /// Its lakes, four numbers each: where, level, reach. Unused ones reach nowhere. Last the pass: where, and the way to look.
+    pub tarns: Vec<f32>,
 }
 
 /// Grows all grids at once. Each finer place starts as soon as its surroundings are half done.
 pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grids {
+    let stage = std::env::var_os("VERDANCE_STAGE").map(std::path::PathBuf::from);
+    let kept = stage.as_ref().and_then(|p| std::fs::read(p).ok()).map(|b| bytemuck::pod_collect_to_vec::<u8, f32>(&b));
+    let (mut globe, relief, rain, mut country, valley) = if let Some(mut all) = kept {
+        let mut take = |n: usize| all.split_off(all.len() - n);
+        let valley = take(VALLEY_N * VALLEY_N);
+        let country = take(COUNTRY_N * COUNTRY_N);
+        let rain = take(6 * globe::CLIMATE_N * globe::CLIMATE_N);
+        let relief = take(6 * globe::RELIEF_N * globe::RELIEF_N);
+        (all, relief, rain, country, valley)
+    } else {
     let draft = Draft::new(plan);
     let relief = draft.relief();
     let (heights, steepness) = (draft.heights(), Cube::new(globe::RELIEF_N, &relief, 1));
     let ground = Ground { globe: &heights, relief: &steepness, local, rivers, seed };
-    let ((mut globe, rain), (mut country, valley)) = rayon::join(
+    let ((globe, rain), (country, valley)) = rayon::join(
         || rayon::join(|| draft.finish(plan), || draft.rain(plan)),
         || {
             let half = country(&ground, Vec::new(), COUNTRY_DRAFT);
@@ -307,6 +321,12 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
             rayon::join(|| country(&ground, half, COUNTRY_FINISH), || valley(&around, rivers, seed))
         },
     );
+
+    if let Some(p) = stage {
+        std::fs::write(p, bytemuck::cast_slice::<f32, u8>(&[&globe[..], &relief, &rain, &country, &valley].concat())).unwrap();
+    }
+    (globe, relief, rain, country, valley)
+    };
 
     // Coarser grids take their heights from finer ones, so every distance shows the same place.
     let fine = Square::new(VALLEY_N, VALLEY_CELL, valley.clone(), 5);
@@ -318,6 +338,22 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
             *h = lerp(own.sample(p.x, p.y, 0).0 as f64, fine.sample(p.x, p.y, 4).0 as f64, w) as f32;
         }
     });
+    let t0 = std::time::Instant::now();
+    let (range, lakes, pass) = peaks::raise(&mut country, COUNTRY_N, COUNTRY_CELL, local, rivers, seed);
+    eprintln!("  mountains {:.1} s", t0.elapsed().as_secs_f32());
+    let mut tarns: Vec<f32> = lakes.iter().flat_map(|t| [t.at.x as f32, t.at.y as f32, t.level as f32, t.reach as f32]).collect();
+    tarns.resize(4 * peaks::TARNS, 0.0);
+    tarns.extend([pass.at.x, pass.at.y, 1_000.0 * pass.look.x, 1_000.0 * pass.look.y].map(|v| v as f32));
+    let fine = Square::new(peaks::RANGE_N, peaks::RANGE_CELL, range.clone(), 4);
+    let own = Square::new(COUNTRY_N, COUNTRY_CELL, country.clone(), 1);
+    country.par_iter_mut().enumerate().for_each(|(i, h)| {
+        let p = centre(i, COUNTRY_N, COUNTRY_CELL) - peaks::RANGE_MIDDLE;
+        let w = weight(fine.half(), p.x, p.y);
+        if w > 0.0 {
+            let c = p + peaks::RANGE_MIDDLE;
+            *h = lerp(own.sample(c.x, c.y, 0).0 as f64, fine.sample(p.x, p.y, 3).0 as f64, w) as f32;
+        }
+    });
     let fine = Square::new(COUNTRY_N, COUNTRY_CELL, country.clone(), 6);
     globe::adopt(&mut globe, local, |x, y| (weight(fine.half(), x, y), fine.sample(x, y, 5).0));
     let dry = |height: &[f32], n, cell, wet: Vec<f32>, wave, skip| dryness(height, n, cell, Square::new(n, cell, wet, 1), wave, skip, &fine, local, seed);
@@ -325,12 +361,12 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
         || dry(&country, COUNTRY_N, COUNTRY_CELL, damp(&country, COUNTRY_N, COUNTRY_CELL, 5.0, 0.34), 7_000.0, 2),
         || dry(&valley, VALLEY_N, VALLEY_CELL, damp(&valley, VALLEY_N, VALLEY_CELL, 0.35, 0.15), 900.0, 8),
     );
-    Grids { globe, relief, rain, country, valley, country_dry, valley_dry, hard: hardness(seed) }
+    Grids { globe, relief, rain, country, valley, country_dry, valley_dry, hard: hardness(seed), range, tarns }
 }
 
 impl Grids {
     /// How they lie one after another, and how exactly each is kept.
-    pub const LAYERS: [Layer; 8] = [
+    pub const LAYERS: [Layer; 10] = [
         Layer { width: globe::N, rows: 6 * globe::N, step: 0.5 },
         Layer { width: globe::RELIEF_N, rows: 6 * globe::RELIEF_N, step: 1.0 / 512.0 },
         Layer { width: globe::CLIMATE_N, rows: 6 * globe::CLIMATE_N, step: 1.0 / 512.0 },
@@ -339,14 +375,18 @@ impl Grids {
         Layer { width: COUNTRY_N, rows: COUNTRY_N, step: 1.0 / 128.0 },
         Layer { width: VALLEY_N, rows: VALLEY_N, step: 1.0 / 128.0 },
         Layer { width: VALLEY_N, rows: VALLEY_N, step: 1.0 / 256.0 },
+        Layer { width: peaks::RANGE_N, rows: peaks::RANGE_N, step: 1.0 / 16.0 },
+        Layer { width: 4, rows: peaks::TARNS + 1, step: 1.0 / 16.0 },
     ];
 
     pub fn join(self) -> Vec<f32> {
-        [self.globe, self.relief, self.rain, self.country, self.valley, self.country_dry, self.valley_dry, self.hard].concat()
+        [self.globe, self.relief, self.rain, self.country, self.valley, self.country_dry, self.valley_dry, self.hard, self.range, self.tarns].concat()
     }
 
     pub fn split(mut all: Vec<f32>) -> Self {
         let mut take = |n: usize| all.split_off(all.len() - n);
+        let tarns = take(4 * (peaks::TARNS + 1));
+        let range = take(peaks::RANGE_N * peaks::RANGE_N);
         let hard = take(VALLEY_N * VALLEY_N);
         let valley_dry = take(VALLEY_N * VALLEY_N);
         let country_dry = take(COUNTRY_N * COUNTRY_N);
@@ -354,12 +394,12 @@ impl Grids {
         let country = take(COUNTRY_N * COUNTRY_N);
         let rain = take(6 * globe::CLIMATE_N * globe::CLIMATE_N);
         let relief = take(6 * globe::RELIEF_N * globe::RELIEF_N);
-        Self { globe: all, relief, rain, country, valley, country_dry, valley_dry, hard }
+        Self { globe: all, relief, rain, country, valley, country_dry, valley_dry, hard, range, tarns }
     }
 }
 
 /// 1 inside a grid, fading to 0 at its rim.
 #[inline]
-fn weight(half: f64, x: f64, y: f64) -> f64 {
+pub fn weight(half: f64, x: f64, y: f64) -> f64 {
     smoothstep(1.0, 0.86, x.abs().max(y.abs()) / half)
 }

@@ -24,9 +24,11 @@ pub struct Roughness {
     pub falloff: f32,
     /// 0 for rounded bumps, 1 for sharp crests.
     pub ridged: f32,
-    /// How far inside the country and valley grids this is. They already hold the bigger shapes.
+    /// How far inside the country grid and one of the fine grids this is. They already hold the bigger shapes.
     pub country: f32,
-    pub valley: f32,
+    pub fine: f32,
+    /// Widest shape in metres that the finest of them leaves to this.
+    pub finest: f32,
 }
 
 impl Detail {
@@ -58,7 +60,7 @@ impl Detail {
                 break;
             }
             let below = |top: f32| (2.0 * (top / w as f32 - 1.0)).clamp(0.0, 1.0);
-            let inner = below(1000.0) * (1.0 - r.valley) + below(75.0) * r.valley;
+            let inner = below(1000.0) * (1.0 - r.fine) + below(r.finest) * r.fine;
             let fade_in = 1.0 - r.country + inner * r.country;
             // Above a few kilometres hills stop growing in height.
             let amp = size / (1.0 + (w * 1.3e-4) as f32);

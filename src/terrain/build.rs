@@ -80,6 +80,8 @@ pub struct TileData {
     pub patches: Vec<Vec4>,
     /// Height of the nearest river or the sea at the corners: along u first, then v. Far below when there is none.
     pub levels: [f32; 4],
+    /// How far mountains have ridges of their own at the corners, 0 to 15, four bits each.
+    pub carved: u32,
     pub build_ms: f32,
 }
 
@@ -234,6 +236,7 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
     };
     let any = (0..4).find_map(level).unwrap_or(-1e5);
     let levels = std::array::from_fn(|k| level(k).unwrap_or(any));
+    let carved = (0..4).map(|k| (body.carved(id.dir((k & 1) as f64, (k >> 1) as f64)) * 15.0).round() as u32) .rev().fold(0, |all, c| all << 4 | c);
     // A crest or gully cuts across the squares of the mesh. Fold each square the way the ground runs through
     // its middle, or crests break up into teeth.
     let folds = (0..QUADS * QUADS)
@@ -282,6 +285,7 @@ pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileDa
         quarters,
         patches,
         levels,
+        carved,
         build_ms: start.elapsed().as_secs_f32() * 1e3,
     }
 }

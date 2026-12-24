@@ -687,7 +687,7 @@ impl Placement {
     /// Growth that spills down a bank to the water and hangs over it.
     fn verge(&self, planet: &Planet, layer: usize, dir: DVec3, s: &Surface, origin: DVec3, rng: &mut Rng) -> Option<Instance> {
         let deep = s.water - s.height;
-        if deep > 0.3 || self.shore(dir, s.bank, if layer == MID { 14.0 } else { 9.0 }) == 0.0 {
+        if deep > 0.3 || s.cold > 0.0 || self.shore(dir, s.bank, if layer == MID { 14.0 } else { 9.0 }) == 0.0 {
             return None;
         }
         let thick = smooth(0.25, 0.5, patches(dir, 13.0, 72));
@@ -954,7 +954,7 @@ impl Placement {
         let depth = s.water - s.height;
         let reeds = depth < 0.5;
         // Pads keep to the shallows by the bank, where the current is slow.
-        if !(0.02..1.6).contains(&depth) || rng.unit() > if reeds { 0.85 } else { 0.42 } {
+        if !(0.02..1.6).contains(&depth) || s.cold > 0.0 || rng.unit() > if reeds { 0.85 } else { 0.42 } {
             return None;
         }
         let shape = shapes[2 * reeds as usize + (rng.bits() & 1) as usize];

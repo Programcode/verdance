@@ -87,7 +87,7 @@ fn forest_roof(p: vec2f, footprint: f32) -> Roof {
     return roof;
 }
 
-// Ridges and gullies of mountains too far away, or too smooth, to show their own.
+// Ridges and gullies of mountains too smooth to have their own.
 struct Peaks {
     // Rise over run.
     lean: vec2f,
@@ -279,12 +279,20 @@ fn fs(in: Out) -> @location(0) vec4f {
     var peak = Peaks(vec2f(0.0), 0.0);
     var snow = 0.0;
     if cover.y > 0.004 {
-        peak = peaks(whole, footprint);
+        let corners = vec4f((vec4u(in.ids.x) >> vec4u(16u, 20u, 24u, 28u)) & vec4u(15u)) / 15.0;
+        let carved = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y);
+        if carved < 1.0 {
+            peak = peaks(whole, footprint);
+            peak.lean *= 1.0 - carved;
+            peak.crest *= 1.0 - carved;
+        }
         let high = smoothstep(1500.0, 3500.0, in.height_morph.x);
         peak.lean *= high;
-        let sunny = -dot(peak.lean, s.sun.xy);
+        let sunny = dot(s.n.xy * carved - peak.lean, s.sun.xy);
         let lies = cover.y + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
-        snow = smoothstep(0.22, 0.46, lies) * (1.0 - smoothstep(0.25, 0.45, steep));
+        // Seen from far off a face looks less steep than it is.
+        let eased = 0.09 * carved * smoothstep(4.0, 60.0, footprint) - uneven * 0.10 * carved;
+        snow = smoothstep(0.22, 0.46, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
     }
 
     // Rock keeps structure at every distance by fading between ever larger copies of itself.

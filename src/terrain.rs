@@ -56,7 +56,7 @@ struct Instance {
     range: f32,
     /// Texels of the cover textures, metres.
     cover_step: f32,
-    /// Atlas slot, parent's slot | quadrant << 16 | face << 20 | level << 24, tile x and y.
+    /// Atlas slot | carved << 16, parent's slot | quadrant << 16 | face << 20 | level << 24, tile x and y.
     ids: [u32; 4],
     /// The landmark relative to the eye, and how much closer it counts.
     focus: [f32; 4],
@@ -589,7 +589,7 @@ impl Terrain {
             range: g.ranges[id.level as usize].min(1e12) as f32,
             cover_step: (id.size(g.radius) / (COVER - 1) as f64) as f32,
             ids: [
-                tile.slot as u32,
+                tile.slot as u32 | tile.data.carved << 16,
                 parent as u32 | (id.quadrant() as u32) << 16 | (id.face as u32) << 20 | (id.level as u32) << 24,
                 id.x,
                 id.y,

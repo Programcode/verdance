@@ -24,6 +24,10 @@ pub trait Ground: Send + Sync {
     fn overhang(&self, _dir: DVec3, _height: f64) -> DVec3 {
         DVec3::ZERO
     }
+    /// How far mountains here have ridges of their own, 0 to 1. Elsewhere the shader paints them.
+    fn carved(&self, _dir: DVec3) -> f64 {
+        0.0
+    }
     /// Without air there is also no water, weather or life.
     fn has_air(&self) -> bool;
     /// Direction of the place made for landing.
@@ -64,6 +68,9 @@ impl Ground for Planet {
     }
     fn overhang(&self, dir: DVec3, height: f64) -> DVec3 {
         Planet::overhang(self, dir, height)
+    }
+    fn carved(&self, dir: DVec3) -> f64 {
+        Planet::carved(self, dir)
     }
     fn has_air(&self) -> bool {
         true

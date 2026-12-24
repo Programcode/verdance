@@ -158,7 +158,7 @@ fn view(planet: &dyn Ground, light_from: Option<DVec3>, v: &View, w: usize, h: u
                     if s.water > s.height {
                         c = c * 0.5 + sky * 0.35;
                     }
-                    let haze = if dust { 0.0 } else { 1.0 - (-(q.length() as f32) / 110_000.0).exp() };
+                    let haze = if dust { 0.0 } else { 1.0 - (-(q.length() as f32) / 260_000.0).exp() };
                     let c = c.lerp(sky, haze);
                     for r in row..painted {
                         col[r as usize] = c;
@@ -304,6 +304,50 @@ fn main() {
     let wanted = |n: &str| only.is_empty() || only.iter().any(|o| o == n);
     std::fs::create_dir_all(&out).unwrap();
     let site = *planet.site();
+    // The snowy range from where a player would come down on it.
+    {
+        let (e, n, up) = east_north_up(planet.range());
+        let from = |x: f64, y: f64, h: f64| {
+            let d = (up + (e * x + n * y) / R).normalize();
+            d * (R + h)
+        };
+        let ground = |x: f64, y: f64| planet.height((up + (e * x + n * y) / R).normalize(), 0.0);
+        let near = |x: f64, y: f64, h: f64| from(x, y, ground(x, y).max(0.0) + h);
+        // The highest ground close by, and the highest that stands well away from it.
+        let all: Vec<(f64, f64, f64)> = (0..14_400).into_par_iter().map(|k| ((k % 120) as f64 * 200.0 - 12e3, (k / 120) as f64 * 200.0 - 12e3)).map(|(x, y)| (x, y, ground(x, y))).collect();
+        let best = |from: (f64, f64)| *all.iter().filter(|p| (p.0 - from.0).hypot(p.1 - from.1) > 5e3).max_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
+        let high = best((1e6, 0.0));
+        let second = best((high.0, high.1));
+        let lakes = planet.lakes();
+        let tarn = lakes.iter().map(|d| (d.dot(e) / d.dot(up) * R, d.dot(n) / d.dot(up) * R)).min_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1))).unwrap_or((0.0, 0.0));
+        // The shore opposite the highest ground.
+        let towards = (high.0 - tarn.0).atan2(high.1 - tarn.1);
+        let mut shore = tarn;
+        while planet.surface((up + (e * shore.0 + n * shore.1) / R).normalize(), 0.0).water > ground(shore.0, shore.1) && (shore.0 - tarn.0).hypot(shore.1 - tarn.1) < 900.0 {
+            shore = (shore.0 - 4.0 * towards.sin(), shore.1 - 4.0 * towards.cos());
+        }
+        let (spot, ahead) = planet.pass();
+        let pass = (spot.dot(e) / spot.dot(up) * R, spot.dot(n) / spot.dot(up) * R);
+        let look = (ahead.dot(e), ahead.dot(n));
+        println!("pass at {:.0} {:.0}, {:.0} m up", pass.0, pass.1, ground(pass.0, pass.1));
+        println!("{} lakes, nearest at {:.0} {:.0}, shore {:.0} m from its middle", lakes.len(), tarn.0, tarn.1, (shore.0 - tarn.0).hypot(shore.1 - tarn.1));
+        println!("highest {:.0} m at {:.0} {:.0}, then {:.0} m", high.2, high.0, high.1, second.2);
+        for (name, eye, look, fov) in [
+            ("range-100", from(-20e3, 130e3, 100e3), from(0.0, 10e3, 2e3), 0.95),
+            ("range-30", from(10e3, 62e3, 30e3), from(0.0, 12e3, 3e3), 1.0),
+            ("range-7", from(4e3, 30e3, 8.5e3), from(-2e3, 8e3, 3.5e3), 1.1),
+            ("range-3", near(3e3, 9e3, 900.0), from(-3e3, -6e3, 4e3), 1.2),
+            ("range-lake", near(shore.0, shore.1, 1.7), near(high.0, high.1, 0.0), 1.3),
+            ("range-lake-high", near(shore.0 * 1.0 + 900.0, shore.1 - 700.0, 700.0), near(tarn.0, tarn.1, 0.0), 1.2),
+            ("range-foot", near(pass.0 + 110.0 * look.0, pass.1 + 110.0 * look.1, 1.7), near(pass.0 + 6e3 * look.0, pass.1 + 6e3 * look.1, -400.0), 1.25),
+            ("range-foot-back", near(pass.0, pass.1, 1.7), near(pass.0 - 6e3 * look.0, pass.1 - 6e3 * look.1, 1_500.0), 1.25),
+            ("range-pass", near(pass.0 - 1_400.0 * look.0, pass.1 - 1_400.0 * look.1, 1_500.0), near(pass.0 + 500.0 * look.0, pass.1 + 500.0 * look.1, 0.0), 1.2),
+        ] {
+            if wanted(name) {
+                save(&format!("{out}/view-{name}.png"), 1200, 675, &view(&*planet, None, &View { eye, look, fov }, 1200, 675, name.contains("lake")));
+            }
+        }
+    }
     if wanted("speed") {
         speed(&planet);
     }
@@ -336,6 +380,10 @@ fn main() {
         ("globe-west", (-DVec3::Y.cross(site.landmark) - site.landmark * 0.5).normalize(), 0.0),
         ("4000km", site.landmark, 4e6),
         ("1000km", site.landmark, 1e6),
+        ("range-330km", planet.range(), 3.3e5),
+        ("range-120km", planet.range(), 1.2e5),
+        ("range-30km", planet.range(), 3e4),
+        ("range-8km", planet.range(), 8e3),
         ("460km", site.landmark, 4.6e5),
         ("100km", site.landmark, 1e5),
         ("200km", site.landmark, 2e5),
