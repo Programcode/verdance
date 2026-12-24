@@ -4,6 +4,7 @@
 //! cloud shadow map, then `draw` marches the layer at low resolution, blends it
 //! with the last frame and lays it over the image.
 
+#[allow(unused_imports)] use crate::gpu::Salted as _;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, DVec4, Vec4};
 use wgpu::TextureFormat as Format;
@@ -628,7 +629,7 @@ fn begin<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str) -> wgpu::Comput
 }
 
 fn plain_shader(gpu: &Gpu, label: &str, source: &str) -> wgpu::ShaderModule {
-    gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    gpu.device.shad(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     })

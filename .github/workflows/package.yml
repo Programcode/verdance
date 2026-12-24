@@ -134,7 +134,7 @@ jobs:
   bench:
     if: inputs.job == 'bench'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       ARGUMENTS: ${{ inputs.arguments }}
       BASE: ${{ inputs.base }}
@@ -156,23 +156,12 @@ jobs:
             git checkout -q "$GITHUB_SHA"
           fi
           cargo build --profile fast && cp target/fast/verdance new
-      - name: Before
-        if: inputs.base != ''
+      - name: First frames
         run: |
-          ./base bench --cold descending
-          ./base bench --out numbers/before.json --pictures numbers/before $ARGUMENTS
-      - name: A cold descent, part by part
-        run: |
-          ./new bench --cold descending
-          ./new bench --cold walking
-      - name: Now
-        run: /usr/bin/time -l ./new bench --out numbers/now.json --pictures numbers/now $ARGUMENTS
-      - name: Minutes on end
-        if: inputs.minutes != ''
-        env: { MINUTES: '${{ inputs.minutes }}' }
-        run: |
-          ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-laptop.json
-          VERDANCE_QUALITY=high ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-high.json
+          cargo build --profile fast --example first
+          for k in 1 2; do for how in split whole; do for heat in new again; do
+            echo "== $how, shaders $heat, round $k"; SALT=$k$([ $how = split ] && echo 1 || echo 2) ./target/fast/examples/first $how
+          done; done; done | tee numbers/first.txt
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: numbers, path: numbers }

@@ -1,6 +1,7 @@
 //! The little that is ever written on screen: a ring on the place you aim at, a fainter one closing in on a place you
 //! have never been to as you look towards it, and one line naming the button, until you have shown you know it.
 
+#[allow(unused_imports)] use crate::gpu::Salted as _;
 use std::sync::mpsc::{Receiver, channel};
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, VariableFont};
@@ -108,7 +109,7 @@ pub struct Hud {
 impl Hud {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
         let device = &gpu.device;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.shad(wgpu::ShaderModuleDescriptor {
             label: Some("hud"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/hud.wgsl").into()),
         });
