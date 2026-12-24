@@ -137,10 +137,12 @@ What Metal on the hosted Mac taught us. A real Mac has not been measured.
 - **Memory that no frame has used for some seconds is put away.** The first pass that binds it again waits up to 0.3 s, even if it draws nothing. `Renderer::keep_at_hand` uses such things once in every frame. Anything big that can go undrawn for a while belongs there. Every mesh added to `props` is in it, listed or not. A program that draws with buffers or textures of its own has to use them in every frame itself.
 - **A long frame that comes back at the same moment on both flights of `--through` is ours.** One that does not is most likely the shared machine: there even an empty hand-in sometimes waits 40 to 80 ms.
 - **Only 16 bits of a draw's base vertex count.** Bind the buffer at an offset, or add the base to the indices. `examples/draw_offsets.rs` shows it.
-- **Each pipeline takes the driver a while.** Set them up side by side with `gpu::both`. One that does not show from orbit goes in `Gpu::later`: it is made once the player has the controls, and until then its part is not drawn. `Renderer::new`, which captures and `bench` use, waits for all of them.
+- **Each pipeline takes the driver a while.** Set them up side by side with `gpu::both`. One that does not show from orbit goes in `Gpu::later`, on a thread of its own. `Renderer::new`, which captures and `bench` use, waits for all of them.
+- **A pipeline's first use takes 0.1 to 0.2 s there, in every process.** So the game draws once with everything behind the opening (`Renderer::use_part`), then the real view until that goes smoothly, and only then hands over the controls. What is new and can be drawn with belongs in `use_part`.
+- **Frames pile up if nothing holds them back.** After a slow one 66 were waiting, 14 MB each. `app.rs` keeps to one ahead of the card. Two are no faster.
 - **An array indexed in a loop is slow in a fragment shader.** Vectors and a `switch` saved up to 1 ms on the ground.
 
-Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walking 25 in a 2880x1864 window. The ground is the dearest pass, 9 to 12. A start with planet and plants on disk takes about 4 s. Reading the ground textures from disk too would save 0.2 s of that for 19 MB, so they are still made at every start.
+Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walking 25 in a 2880x1864 window. The ground is the dearest pass, 9 to 12. Planet and plants come with the game. The ground textures and the clouds' maps are painted at the first start and kept in the cache folder, 109 MB. `kept.rs` does it for textures the card paints. The session notes list the start in parts.
 
 ## Ownership
 
