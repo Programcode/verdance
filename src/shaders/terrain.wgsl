@@ -327,6 +327,12 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Snow lies where it is cold enough, longer in gullies and on shaded sides, never on steep faces.
     let corners = vec4f((vec4u(in.ids.x) >> vec4u(16u, 20u, 24u, 28u)) & vec4u(15u)) / 15.0;
     let high_range = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y);
+    // 1 on frozen ground in the high ranges, where nothing grows. All of these save work that would not show.
+    let frozen = select(0.0, smoothstep(0.06, 0.14, cover.y), high_range > 0.5);
+    if frozen > 0.99 && depth > 7.0 && tile_level(in.ids) > RIVER_LEVEL {
+        // The bed of a lake, too deep to see through the water drawn over it.
+        return vec4f(vec3f(0.02, 0.03, 0.03) * frame.sun_illuminance * 0.1 * saturate(dot(ground, frame.sun_dir)), 0.0);
+    }
     var peak = Peaks(vec2f(0.0), 0.0);
     var snow = 0.0;
     if cover.y > 0.004 {
@@ -346,6 +352,11 @@ fn fs(in: Out) -> @location(0) vec4f {
         snow = smoothstep(0.22, 0.46, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
     }
 
+    if frozen > 0.0 {
+        // Nearly covered is covered, so that what lies beneath need not be drawn.
+        snow = saturate(mix(snow, snow * 1.2 - 0.06, frozen));
+    }
+
     // Rock keeps structure at every distance by fading between ever larger copies of itself.
     let octave = clamp(log2(dist / 11.0) * 0.5, -1.0, 4.999);
     let block = 4.0 * exp2(2.0 * floor(octave));
@@ -362,20 +373,20 @@ fn fs(in: Out) -> @location(0) vec4f {
     // From the ground up. Kept in vectors: an array indexed in a loop lives in slow memory.
     // The river swept its silt clean of what lies on a forest floor.
     let swept = 1.0 - bar.here * smoothstep(0.02, 0.15, cover.z);
-    let low_amounts = vec4f(1.0, litter * swept, tangle * swept, green);
+    let low_amounts = vec4f(1.0, vec3f(litter * swept, tangle * swept, green) * (1.0 - frozen));
     let middle_amounts = vec4f(pebbles, cover.z, bare, bare * grown);
     // Close to a river the last three are what lies on its bank. From afar they are treetops and snow.
     let on_bank = bar.here > 0.0 && painted <= 0.0;
     let lying = vec3f(bar.crust, bar.wrack, bar.stones) * cover_z_or(bar, cover.z);
     // Where the green ends its roots are washed bare and hang over the mud.
     let fringe = 0.9 * bar.here * smoothstep(0.08, 0.35, cover.z) * (1.0 - smoothstep(0.65, 0.97, cover.z)) * smoothstep(-0.25, 0.10, tuft + small - 0.5);
-    let high_amounts = select(vec4f(ledge, crown, crown * 0.5, snow), strongest(vec4f(max(ledge, fringe), lying)), on_bank);
+    let high_amounts = select(vec4f(ledge * (1.0 - frozen), crown, crown * 0.5, snow), strongest(vec4f(max(ledge, fringe), lying)), on_bank);
     // From the top down, find the first layer that still shows.
     var first = 11;
     var seen = 1.0;
     for (; first > 0; first--) {
         seen *= 1.0 - pick_amount(first, low_amounts, middle_amounts, high_amounts);
-        if seen < select(0.01, 0.06, on_bank) {
+        if seen < select(select(0.01, 0.05, frozen > 0.5), 0.06, on_bank) {
             break;
         }
     }
@@ -408,6 +419,10 @@ fn fs(in: Out) -> @location(0) vec4f {
         if i > first {
             // Thin scatterings need no depth of their own.
             at.close *= smoothstep(0.10, 0.30, amount);
+        }
+        if layer.material == SNOW {
+            // Wind has packed it: its drifts are in the ground itself.
+            at.close *= 1.0 - frozen;
         }
         var b = matter(at, layer.material, layer.period);
         if layer.turned {
@@ -479,7 +494,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         var split = 0.0;
         if high_range < 0.5 {
             split = joints(s, bed, grain) * wall;
-        } else {
+        } else if wall > 0.03 {
             // The higher the wall stands, the bolder its slabs.
             let slab = slabs(side, grain, mix(0.7, 1.25, smoothstep(3400.0, 5400.0, s.p.z)));
             // Where a face turns from one side of the map to the next, the pattern starts afresh: let it rest there.
@@ -559,7 +574,10 @@ fn fs(in: Out) -> @location(0) vec4f {
     // The ground's own shape decides whether light arrives at all, the detail how much.
     let facing = saturate(dot(n, frame.sun_dir)) * smoothstep(-0.05, 0.12, dot(ground, frame.sun_dir));
     let direct = sunlight * (g.color / 3.14159 * facing * mix(1.0, open, 0.35) * g.sunny + specular(n, v, frame.sun_dir, g.rough, 0.04) * step(0.0, dot(ground, frame.sun_dir)) + sparkle * 0.5);
-    var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * sky_open(in.pos) + glow_light(in.pos, n)) * open;
+    // No leaves hang over frozen ground. Only the lander shades it, close by.
+    var open_sky = 1.0;
+    if frozen < 1.0 || dist < 25.0 { open_sky = sky_open(in.pos); }
+    var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * open_sky + glow_light(in.pos, n)) * open;
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);
         around += sky_radiance(reflect(-v, up)) * shine * river;
