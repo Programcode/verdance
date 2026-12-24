@@ -1046,13 +1046,13 @@ impl Placement {
         let scale = (tree.yaw_scale >> 16) as f32 / 4096.0;
         let up = unpack_up(tree.up);
         let (east, north) = up.any_orthonormal_pair();
-        let count = (9.0 * smooth(0.05, 0.22, climb) * smooth(0.60, 0.42, climb) * rng.range(0.4, 1.3)) as usize;
+        let count = (15.0 * smooth(0.05, 0.22, climb) * smooth(0.60, 0.42, climb) * rng.range(0.4, 1.3)) as usize;
         for _ in 0..count {
             let (a, r) = (rng.range(0.0, std::f32::consts::TAU), p.crown_radius * scale * rng.range(0.15, 0.7));
-            let high = p.height * scale * rng.range(0.52, 0.74);
+            let high = p.height * scale * rng.range(0.44, 0.72);
             let at = Vec3::from(tree.pos) + up * high + (east * a.cos() + north * a.sin()) * r;
             let shape = shapes[(rng.bits() % shapes.len() as u64) as usize];
-            let long = rng.range(0.5, 1.5).min(0.7 * high / self.plants[shape].height);
+            let long = rng.range(0.6, 1.9).min(0.7 * high / self.plants[shape].height);
             let tint = BEARD * rng.range(0.85, 1.12);
             out.push(instance(at, up, a, long, shape, 0.6, tint, 0.55, &mut rng));
         }

@@ -55,7 +55,7 @@ impl RangeViews {
             let score = |d: &DVec3| {
                 let s = planet.surface(*d, 0.0);
                 let lie = |a: DVec3| (planet.height(walk_over(*d, a, 25.0), 8.0) - planet.height(walk_over(*d, -a, 25.0), 8.0)).abs() / 50.0;
-                -8.0 * (s.climb - climb).abs() as f64 - 3.0 * lie(tangent(east, *d)).max(lie(tangent(north, *d))) - 2.0 * (s.water > s.height) as u32 as f64
+                -8.0 * (s.climb - climb).abs() as f64 - 3.0 * lie(tangent(east, *d)).max(lie(tangent(north, *d))) - 2.0 * (s.water > s.height) as u32 as f64 + 1.5 * s.moisture as f64
             };
             let all = (0..6_000).map(|i| {
                 let (r, a) = (40_000.0 * (i as f64 / 6_000.0).sqrt(), i as f64 * 2.399_963);
@@ -85,7 +85,9 @@ impl RangeViews {
         let open = |r: f64| (1..30).all(|k| planet.height(walk_over(meadow, -ahead, r * k as f64 / 30.0), 60.0) < over - 520.0 * (1.0 - k as f64 / 30.0).max(0.3));
         let back = (4..12).map(|k| k as f64 * 300.0).take_while(|r| open(*r)).last().unwrap_or(900.0);
         eyes.push((walk_over(meadow, -ahead, back) * (PLANET_RADIUS + over), walk_over(meadow, ahead, 900.0) * (PLANET_RADIUS + over - 330.0)));
-        eyes.push(stand(spot(0.36)));
+        // A few steps on from there, past the trunk of a tree.
+        let woods = spot(0.30);
+        eyes.push(stand(walk_over(woods, skyline(woods), 9.0)));
         eyes.push((above(shore, 1.7), walk_over(shore, (ahead + 0.45 * water).normalize(), 1_500.0) * (PLANET_RADIUS + planet.height(shore, 0.0) + 170.0)));
         Self { planet, pass, sun, eyes }
     }
