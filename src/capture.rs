@@ -360,8 +360,8 @@ pub fn settle(gpu: &Gpu, renderer: &mut Renderer, view: &View) -> bool {
     while !renderer.stream(gpu, view) {
         gpu.device.poll(wgpu::PollType::Poll).ok();
         std::thread::sleep(Duration::from_millis(1));
-        if start.elapsed() > Duration::from_secs(120) {
-            eprintln!("Gave up waiting for the scene to load");
+        if start.elapsed() > Duration::from_secs(60) {
+            eprintln!("Gave up waiting for the scene to load: {:?}", renderer.terrain.stats);
             return false;
         }
     }

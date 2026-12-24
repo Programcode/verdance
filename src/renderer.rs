@@ -142,7 +142,8 @@ impl Renderer {
         let (clouds, terrain, lander, forest, sky, life, light, post) = std::thread::scope(|threads| {
             let clouds = threads.spawn(|| timed("clouds", || Clouds::new(gpu, g, t, shade, planet.site())));
             let terrain = threads.spawn(|| timed("terrain", || {
-                let terrain = Terrain::new(gpu, g, s, planet.clone());
+                let mut terrain = Terrain::new(gpu, g, s, planet.clone());
+                terrain.add(gpu, crate::trip::Sun::bodies(planet.clone()).moon);
                 let water = Water::new(gpu, g, t, s, &terrain);
                 (terrain, water)
             }));
@@ -268,10 +269,9 @@ impl Renderer {
         }
         Probe::cpu(&mut probe, "stream plants");
         self.update_globals(gpu, view);
-        let up = view.eye.normalize();
-        let ground = view.eye.length() - PLANET_RADIUS - self.planet.height(up, 0.0).max(0.0);
+        let (ground, up) = self.terrain.clearance(view.eye);
         self.shadow.glows = self.forest.glows(view.eye);
-        let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0));
+        let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0), up);
         self.light.update(gpu, &self.globals, &self.planet);
         self.lander.update(gpu, view);
         self.life.update(gpu, &self.globals, &self.planet);

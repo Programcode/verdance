@@ -1,7 +1,8 @@
-//! Turns the planet into tiles on background threads.
+//! Turns planet and moon into tiles on background threads.
 
-use super::tree::TileId;
-use crate::planet::{PLANET_RADIUS, Planet, Surface};
+use super::tree::{TileId, finest_level};
+use crate::body::Ground;
+use crate::planet::Surface;
 use crossbeam_channel::{Receiver, Sender};
 use glam::{DVec3, Vec3, Vec4};
 use std::collections::HashSet;
@@ -24,8 +25,10 @@ const REACH: usize = 3;
 const RIVER_QUAD: f64 = 12.0;
 /// Widest quad that can hold a puddle, metres. Matches the level in tile.wgsl.
 const PUDDLE_QUAD: f64 = 1.3;
-/// From this level down one sample per mesh vertex is enough to say what the ground is made of.
-const SPARSE_LEVEL: u8 = 16;
+/// How much closer to the ground, in quads, the other fold must bring a quad's middle.
+const FOLD_GAIN: f64 = 0.02;
+/// On tiles up to this size, metres, one sample per mesh vertex is enough to say what the ground is made of.
+const SPARSE_SIZE: f64 = 200.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, Default)]
@@ -51,7 +54,7 @@ pub struct WaterVertex {
 pub struct Sphere {
     pub center: DVec3,
     pub radius: f64,
-    /// Highest point inside, metres from the planet's centre.
+    /// Highest point inside, metres from the body's centre.
     pub top: f64,
 }
 
@@ -59,6 +62,8 @@ pub struct TileData {
     pub id: TileId,
     pub origin: DVec3,
     pub verts: Vec<Vertex>,
+    /// Quads folded along the other diagonal, from the bottom right corner to the top left.
+    pub folds: Vec<bool>,
     pub water: Option<Vec<WaterVertex>>,
     /// Slope along the face's u and v axes, as half floats.
     pub relief: Vec<[u16; 2]>,
@@ -116,22 +121,23 @@ pub fn unhalf(v: u16) -> f32 {
     sign * if exp == 0 { mantissa * 2f32.powi(-24) } else { (1.0 + mantissa / 1024.0) * 2f32.powi(exp - 15) }
 }
 
-pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData {
+pub fn build(body: &dyn Ground, id: TileId, parent: Option<&TileData>) -> TileData {
     let start = Instant::now();
-    let size = id.size();
+    let (center, radius) = (body.center(), body.radius());
+    let size = id.size(radius);
     let quad = size / QUADS as f64;
     let texel = size / (RELIEF - 1) as f64;
     let at = |i: usize, j: usize| id.dir(i as f64 / QUADS as f64, j as f64 / QUADS as f64);
 
-    // One pass over the planet serves the ground cover, the mesh and the water. It leaves out detail
+    // One pass over the body serves the ground cover, the mesh and the water. It leaves out detail
     // the mesh's vertices cannot carry.
-    let finest = id.level == super::tree::MAX_LEVEL;
-    let stride = if id.level < SPARSE_LEVEL { 2 } else { 1 };
+    let finest = id.level == finest_level(radius);
+    let stride = if size > SPARSE_SIZE { 2 } else { 1 };
     let side = QUADS * stride + 1;
     let samples: Vec<Surface> = (0..side * side)
         .map(|k| {
             let at = |c: usize| c as f64 / (side - 1) as f64;
-            planet.surface(id.dir(at(k % side), at(k / side)), quad * 2.0)
+            body.surface(id.dir(at(k % side), at(k / side)), quad * 2.0)
         })
         .collect();
     let mesh_sample = |k: usize| &samples[(k / SIDE * stride) * side + k % SIDE * stride];
@@ -140,8 +146,8 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
         for i in 0..SIDE {
             let dir = at(i, j);
             // The finest level keeps everything, because feet stand on it.
-            let height = if finest { planet.height(dir, 0.0) } else { mesh_sample(grid_index(i, j)).height };
-            world.push((dir * (PLANET_RADIUS + height) + planet.overhang(dir, height), height as f32));
+            let height = if finest { body.height(dir, 0.0) } else { mesh_sample(grid_index(i, j)).height };
+            world.push((center + dir * (radius + height) + body.overhang(dir, height), height as f32));
         }
     }
     let origin = world[grid_index(QUADS / 2, QUADS / 2)].0;
@@ -152,7 +158,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
             let (p, height) = world[grid_index(i, j)];
             let pos = p - origin;
             let coarse = parent.map_or(pos, |parent| {
-                let p = on_parent(id, i, j, |k| DVec3::from(glam::Vec3::from(parent.verts[k].pos).as_dvec3()));
+                let p = on_parent(id, i, j, &parent.folds, |k| DVec3::from(glam::Vec3::from(parent.verts[k].pos).as_dvec3()));
                 p + (parent.origin - origin)
             });
             verts.push(Vertex {
@@ -177,7 +183,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
             center: origin + mid,
             radius: points().map(|p| p.distance(mid)).fold(0.0, f64::max),
             // Coarse tiles miss the sharpest peaks, so leave room for them.
-            top: points().map(|p| (origin + p).length()).fold(PLANET_RADIUS, f64::max) + (size * 0.02).min(1_500.0),
+            top: points().map(|p| (origin + p).distance(center)).fold(radius, f64::max) + (size * 0.02).min(1_500.0),
         }
     });
     let mut patches = Vec::with_capacity(4 * PATCHES_PER_QUARTER);
@@ -196,7 +202,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
             patches.push(mid.extend(points().map(|p| p.distance(mid)).fold(0.0, f32::max)));
         }
     }
-    let drop = (origin.normalize() * size * 0.015).as_vec3();
+    let drop = ((origin - center).normalize() * size * 0.015).as_vec3();
     for edge in 0..4 {
         for k in 0..SIDE {
             let (i, j) = edge_vertex(edge, k);
@@ -213,10 +219,19 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
     let around: Vec<f64> = (0..ring * ring)
         .map(|k| {
             let at = |c: usize| (c as f64 - REACH as f64) / (COVER - 1) as f64;
-            planet.height(id.dir(at(k % ring), at(k / ring)), texel * RIPPLE)
+            body.height(id.dir(at(k % ring), at(k / ring)), texel * RIPPLE)
         })
         .collect();
-    let relief = slopes(id, &around, ring);
+    let relief = slopes(id, radius, &around, ring);
+    // A crest or gully cuts across the squares of the mesh. Fold each square the way the ground runs through
+    // its middle, or crests break up into teeth.
+    let folds = (0..QUADS * QUADS)
+        .map(|k| {
+            let at = |x: usize, y: usize| around[(k / QUADS * 2 + y + REACH) * ring + k % QUADS * 2 + x + REACH];
+            let miss = |a: f64, b: f64| ((a + b) * 0.5 - at(1, 1)).abs();
+            miss(at(2, 0), at(0, 2)) + quad * FOLD_GAIN < miss(at(0, 0), at(2, 2))
+        })
+        .collect();
 
     let cover = to_cover(side, |k| {
         let s = &samples[k];
@@ -240,11 +255,13 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
 
     let surface: Vec<&Surface> = (0..SIDE * SIDE).map(mesh_sample).collect();
     let ground: Vec<f32> = world.iter().map(|w| w.1).collect();
-    let water = water_mesh(planet, id, origin, parent, quad, &surface, &ground);
+    let water =
+        body.has_air().then(|| water_mesh(body, id, origin, parent, quad, &surface, &ground)).flatten();
     TileData {
         id,
         origin,
         verts,
+        folds,
         water,
         relief,
         cover,
@@ -257,7 +274,7 @@ pub fn build(planet: &Planet, id: TileId, parent: Option<&TileData>) -> TileData
 
 /// Slopes at every relief texel from heights at every other one. A cubic through them loses nothing
 /// that `RIPPLE` had left in. Neighbouring tiles share the heights, so they agree along their border.
-fn slopes(id: TileId, heights: &[f64], ring: usize) -> Vec<[u16; 2]> {
+fn slopes(id: TileId, radius: f64, heights: &[f64], ring: usize) -> Vec<[u16; 2]> {
     // Value and change per step on a node, or halfway to the next one.
     let value = |h: [f64; 4], halfway: bool| {
         if halfway { (9.0 * (h[1] + h[2]) - h[0] - h[3]) / 16.0 } else { h[1] }
@@ -277,7 +294,7 @@ fn slopes(id: TileId, heights: &[f64], ring: usize) -> Vec<[u16; 2]> {
             // Metres in a step, which varies a little across a cube face.
             let (u, v) = (i as f64 * 0.5 * step, j as f64 * 0.5 * step);
             let here = id.dir(u, v);
-            let metres = |d: DVec3| here.distance(d) * PLANET_RADIUS;
+            let metres = |d: DVec3| here.distance(d) * radius;
             out.push([
                 half((change(along_u, mid_x) / metres(id.dir(u + step, v))) as f32),
                 half((change(along_v, mid_y) / metres(id.dir(u, v + step))) as f32),
@@ -298,17 +315,19 @@ pub fn edge_vertex(edge: usize, k: usize) -> (usize, usize) {
 }
 
 /// The point on the parent's drawn triangles above a child's grid vertex.
-fn on_parent(id: TileId, i: usize, j: usize, mut at: impl FnMut(usize) -> DVec3) -> DVec3 {
+fn on_parent(id: TileId, i: usize, j: usize, folds: &[bool], mut at: impl FnMut(usize) -> DVec3) -> DVec3 {
     let q = id.quadrant();
     let (a, b) = ((q & 1) * QUADS + i, (q >> 1) * QUADS + j);
-    let low = grid_index(a / 2, b / 2);
-    // Quads split along the diagonal from low to high corner, so midpoints on it stay on the surface.
-    let high = grid_index(a.div_ceil(2), b.div_ceil(2));
+    let (mut low, mut high) = (grid_index(a / 2, b / 2), grid_index(a.div_ceil(2), b.div_ceil(2)));
+    // The middle of a quad lies on its fold.
+    if a % 2 == 1 && b % 2 == 1 && folds.get(b / 2 * QUADS + a / 2) == Some(&true) {
+        (low, high) = (grid_index(a / 2 + 1, b / 2), grid_index(a / 2, b / 2 + 1));
+    }
     if low == high { at(low) } else { (at(low) + at(high)) * 0.5 }
 }
 
 fn water_mesh(
-    planet: &Planet,
+    body: &dyn Ground,
     id: TileId,
     origin: DVec3,
     parent: Option<&TileData>,
@@ -327,7 +346,7 @@ fn water_mesh(
         .collect();
     let mut puddle = vec![false; SIDE * SIDE];
     if quad < PUDDLE_QUAD && levels.iter().all(Option::is_none) {
-        puddles(planet, id, quad, ground, &mut levels, &mut puddle);
+        puddles(body, id, quad, ground, &mut levels, &mut puddle);
     }
     if levels.iter().all(Option::is_none) {
         return None;
@@ -357,10 +376,10 @@ fn water_mesh(
             .map(|(k, level)| {
                 let (i, j) = (k % SIDE, k / SIDE);
                 let dir = id.dir(i as f64 / QUADS as f64, j as f64 / QUADS as f64);
-                let pos = dir * (PLANET_RADIUS + level.unwrap_or(0.0)) - origin;
+                let pos = body.center() + dir * (body.radius() + level.unwrap_or(0.0)) - origin;
                 let coarse = parent_water.map_or(pos, |(parent_origin, water)| {
                     let mut dry = false;
-                    let p = on_parent(id, i, j, |k| {
+                    let p = on_parent(id, i, j, &[], |k| {
                         dry |= water[k].wet == 0.0;
                         glam::Vec3::from(water[k].pos).as_dvec3()
                     });
@@ -378,7 +397,7 @@ fn water_mesh(
 }
 
 /// Damp level ground holds water where it dips below its own average.
-fn puddles(planet: &Planet, id: TileId, quad: f64, ground: &[f32], levels: &mut [Option<f64>], puddle: &mut [bool]) {
+fn puddles(body: &dyn Ground, id: TileId, quad: f64, ground: &[f32], levels: &mut [Option<f64>], puddle: &mut [bool]) {
     const BROAD: f64 = 9.0;
     // The surface is smooth over metres, so a few points and straight lines between them will do.
     let mut stride = 1;
@@ -392,9 +411,9 @@ fn puddles(planet: &Planet, id: TileId, quad: f64, ground: &[f32], levels: &mut 
             let at = |i: f64, j: f64| id.dir(i / QUADS as f64, j / QUADS as f64);
             let step = 3.0 / quad;
             // Judged coarsely, so a puddle's edge comes from the ground and not from this test.
-            let damp = planet.surface(at(i, j), BROAD);
+            let damp = body.surface(at(i, j), BROAD);
             let here = damp.height;
-            let (east, north) = (planet.height(at(i + step, j), BROAD), planet.height(at(i, j + step), BROAD));
+            let (east, north) = (body.height(at(i + step, j), BROAD), body.height(at(i, j + step), BROAD));
             let slope = (east - here).hypot(north - here) / 3.0;
             // On dry or tilted ground the surface sinks out of sight.
             let hold = (damp.moisture as f64 - 0.45).clamp(-0.5, 0.3) - slope * 1.6 - damp.snow as f64;
@@ -441,6 +460,7 @@ fn to_cover(side: usize, pack: impl Fn(usize) -> [u8; 4]) -> Vec<[u8; 4]> {
 }
 
 pub struct Want {
+    pub body: Arc<dyn Ground>,
     pub id: TileId,
     pub urgency: f64,
     pub parent: Option<Arc<TileData>>,
@@ -461,16 +481,16 @@ pub struct Builders {
 }
 
 impl Builders {
-    pub fn new(planet: Arc<Planet>) -> Self {
+    pub fn new() -> Self {
         let shared = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let (send, done) = crossbeam_channel::unbounded();
         // Leave room for the frame itself, the system and plant placement.
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         for _ in 0..cores.saturating_sub(3).clamp(2, 6) {
-            let (shared, send, planet) = (shared.clone(), send.clone(), planet.clone());
+            let (shared, send) = (shared.clone(), send.clone());
             std::thread::Builder::new()
                 .name("terrain".into())
-                .spawn(move || work(&shared, &send, &planet))
+                .spawn(move || work(&shared, &send))
                 .expect("could not start a terrain thread");
         }
         Self { shared, done }
@@ -498,7 +518,7 @@ impl Drop for Builders {
     }
 }
 
-fn work(shared: &(Mutex<Queue>, Condvar), done: &Sender<TileData>, planet: &Planet) {
+fn work(shared: &(Mutex<Queue>, Condvar), done: &Sender<TileData>) {
     loop {
         let want = {
             let mut queue = shared.0.lock().unwrap();
@@ -513,7 +533,7 @@ fn work(shared: &(Mutex<Queue>, Condvar), done: &Sender<TileData>, planet: &Plan
                 queue = shared.1.wait(queue).unwrap();
             }
         };
-        if done.send(build(planet, want.id, want.parent.as_deref())).is_err() {
+        if done.send(build(&*want.body, want.id, want.parent.as_deref())).is_err() {
             return;
         }
     }

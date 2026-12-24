@@ -1,13 +1,10 @@
 //! Tile addresses on the cube sphere, and the ranges that decide which level is drawn where.
 
-use crate::planet::PLANET_RADIUS;
 use glam::{DVec3, Vec3};
 use std::f64::consts::FRAC_PI_4;
 
-/// The finest tiles are about 9.5 m across, so mesh vertices sit 0.3 m apart.
+/// The most levels any body has. The planet needs them all.
 pub const MAX_LEVEL: u8 = 20;
-/// Length of a cube face along the ground, metres.
-pub const FACE_METRES: f64 = PLANET_RADIUS * 2.0 * FRAC_PI_4;
 /// Repeating ground detail is anchored to positions wrapped at this length.
 pub const WRAP: f64 = 4096.0;
 
@@ -23,6 +20,8 @@ pub const FACES: [[DVec3; 3]; 6] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct TileId {
+    /// Place in the list of bodies.
+    pub body: u8,
     pub face: u8,
     pub level: u8,
     pub x: u32,
@@ -30,13 +29,14 @@ pub struct TileId {
 }
 
 impl TileId {
-    pub fn root(face: u8) -> Self {
-        Self { face, level: 0, x: 0, y: 0 }
+    pub fn root(body: u8, face: u8) -> Self {
+        Self { body, face, level: 0, x: 0, y: 0 }
     }
 
     /// Quadrant 0..4: bit 0 is the upper half in u, bit 1 in v.
     pub fn child(self, quadrant: usize) -> Self {
         Self {
+            body: self.body,
             face: self.face,
             level: self.level + 1,
             x: self.x * 2 + (quadrant as u32 & 1),
@@ -45,15 +45,16 @@ impl TileId {
     }
 
     pub fn parent(self) -> Option<Self> {
-        (self.level > 0).then(|| Self { face: self.face, level: self.level - 1, x: self.x / 2, y: self.y / 2 })
+        (self.level > 0).then(|| Self { level: self.level - 1, x: self.x / 2, y: self.y / 2, ..self })
     }
 
     pub fn quadrant(self) -> usize {
         (self.x & 1) as usize | ((self.y & 1) as usize) << 1
     }
 
-    pub fn size(self) -> f64 {
-        tile_size(self.level)
+    /// Metres along an edge, on a body of this radius.
+    pub fn size(self, radius: f64) -> f64 {
+        tile_size(radius, self.level)
     }
 
     /// Direction at tile coordinates 0..1. Values outside continue smoothly past the edge.
@@ -63,13 +64,18 @@ impl TileId {
     }
 
     /// Metres along the face's u and v axes at the tile corner, wrapped.
-    pub fn wrapped_corner(self) -> [f32; 2] {
-        [self.x, self.y].map(|i| (i as f64 * self.size()).rem_euclid(WRAP) as f32)
+    pub fn wrapped_corner(self, radius: f64) -> [f32; 2] {
+        [self.x, self.y].map(|i| (i as f64 * self.size(radius)).rem_euclid(WRAP) as f32)
     }
 }
 
-pub fn tile_size(level: u8) -> f64 {
-    FACE_METRES / (1u64 << level) as f64
+pub fn tile_size(radius: f64, level: u8) -> f64 {
+    radius * 2.0 * FRAC_PI_4 / (1u64 << level) as f64
+}
+
+/// The level whose tiles are about 10 m across, so mesh vertices sit 0.3 m apart.
+pub fn finest_level(radius: f64) -> u8 {
+    (tile_size(radius, 0) / 9.6).log2().round() as u8
 }
 
 pub fn face_dir(face: u8, a: f64, b: f64) -> DVec3 {
@@ -98,15 +104,14 @@ pub fn morph(distance: f64, range: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// True when a piece of ground is entirely behind the curve of the planet. `top` is its highest
-/// point, measured from the planet's centre.
-pub fn below_horizon(eye: DVec3, center: DVec3, radius: f64, top: f64) -> bool {
-    const SOLID: f64 = PLANET_RADIUS - 200.0;
+/// True when a piece of ground is entirely behind the curve of its body. All positions are measured
+/// from the body's centre, `top` is the highest point, and everything within `solid` of the centre is rock.
+pub fn below_horizon(eye: DVec3, center: DVec3, radius: f64, top: f64, solid: f64) -> bool {
     let (e, c) = (eye.length(), center.length());
-    if e <= SOLID || radius > PLANET_RADIUS * 0.5 {
+    if e <= solid || radius > solid * 0.5 {
         return false;
     }
-    let reach = (SOLID / e).acos() + (SOLID / top.max(SOLID)).acos();
+    let reach = (solid / e).acos() + (solid / top.max(solid)).acos();
     eye.angle_between(center) - (radius / c).asin() > reach
 }
 
@@ -123,10 +128,9 @@ impl Focus {
     const NEAR: f32 = 24_000.0;
     const FAR: f32 = 120_000.0;
 
-    pub fn new(landmark: DVec3, eye: DVec3) -> Self {
+    pub fn new(landmark: DVec3, eye: DVec3, height: f64) -> Self {
         // From 150 km down to 25 km the landmark keeps the same tiles, then ordinary distance takes over.
-        let height = eye.length() - PLANET_RADIUS;
-        Self { at: (landmark * PLANET_RADIUS - eye).as_vec3(), closer: (25_000.0 / height).clamp(1.0 / 6.0, 1.0) as f32 }
+        Self { at: (landmark - eye).as_vec3(), closer: (25_000.0 / height.max(1.0)).clamp(1.0 / 6.0, 1.0) as f32 }
     }
 
     fn factor(&self, from_landmark: f32) -> f32 {

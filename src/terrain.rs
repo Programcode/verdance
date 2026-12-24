@@ -1,4 +1,4 @@
-//! Ground as a cube-sphere quadtree that is refined by distance.
+//! Ground of the planet and its moon, each a cube-sphere quadtree that is refined by distance.
 //!
 //! Every level of detail has a range. A tile is drawn at a level only inside that level's range,
 //! and each vertex slides onto the parent tile's surface before it reaches the range's edge, so
@@ -18,16 +18,17 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3, Vec4, Vec4Swizzles};
 use rayon::prelude::*;
 
+use crate::body::Ground;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT};
-use crate::planet::{PLANET_RADIUS, Planet};
+use crate::planet::Planet;
 use crate::renderer::Globals;
 use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
 use build::{Builders, COVER, PATCHES_PER_QUARTER, QUADS, RELIEF, SIDE, TileData, VERTS, Vertex, Want, WaterVertex, grid_index};
 pub use ground::save_previews;
-use tree::{Focus, GROWTH, MAX_LEVEL, TileId, MORPH_START, below_horizon, morph, tile_size};
+use tree::{Focus, GROWTH, MAX_LEVEL, MORPH_START, TileId, below_horizon, finest_level, morph, tile_size};
 
-/// Tiles held at once. With their textures this is about 230 MB.
+/// Tiles held at once. With their textures this is about 250 MB.
 const SLOTS: usize = COLUMNS * 46;
 const COLUMNS: usize = 33;
 /// Tiles that may also carry a water surface.
@@ -38,6 +39,8 @@ const QUAD_PIXELS: f64 = 8.0;
 const AHEAD: f64 = 1.1;
 /// Tiles are ordered for where the camera will be this many seconds from now.
 const FORESIGHT: f64 = 1.2;
+/// An airless body is drawn from this many of its radii away. Matches moon_ground.wgsl.
+const SHOWN: f64 = 9.0;
 /// Most tiles handed to the graphics card in one frame, about 150 KB each.
 const UPLOADS_PER_FRAME: usize = 6;
 
@@ -113,8 +116,47 @@ impl TerrainStats {
     }
 }
 
+/// One body's ground, and how finely each level of it is drawn this frame.
+struct Globe {
+    body: Arc<dyn Ground>,
+    center: DVec3,
+    radius: f64,
+    finest: u8,
+    /// From further away the sky draws it.
+    shown: bool,
+    /// Range of each level, metres. Zero when the level is not used.
+    ranges: [f64; MAX_LEVEL as usize + 1],
+    focus: Focus,
+}
+
+impl Globe {
+    fn new(body: Arc<dyn Ground>) -> Self {
+        let radius = body.radius();
+        Self {
+            center: body.center(),
+            radius,
+            finest: finest_level(radius),
+            shown: true,
+            ranges: [0.0; MAX_LEVEL as usize + 1],
+            focus: Focus::default(),
+            body,
+        }
+    }
+
+    fn focus(&self, eye: DVec3) -> Focus {
+        Focus::new(self.center + self.body.landmark() * self.radius, eye, self.body.altitude(eye))
+    }
+
+    /// True when ground around `at` is behind the curve of this body.
+    fn hides(&self, eye: DVec3, at: DVec3, radius: f64, top: f64) -> bool {
+        below_horizon(eye - self.center, at - self.center, radius, top, self.radius - self.body.lowest())
+    }
+}
+
 pub struct Terrain {
     pipeline: wgpu::RenderPipeline,
+    /// For ground without air: grey dust, no sky light.
+    dust_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     ground: wgpu::BindGroup,
     /// Close-up materials, which also supply what floats on water.
@@ -132,16 +174,13 @@ pub struct Terrain {
     tiles: HashMap<TileId, Tile>,
     free: Vec<usize>,
     free_water: Vec<usize>,
-    /// Range of each level this frame, metres. Zero when the level is not used.
-    ranges: [f64; MAX_LEVEL as usize + 1],
+    globes: Vec<Globe>,
     drawn: Vec<Drawn>,
     eye: DVec3,
     /// Metres per second.
     velocity: DVec3,
     /// Just started or cut to another place, so there is no earlier picture to blend from.
     arriving: bool,
-    landmark: DVec3,
-    focus: Focus,
     tick: u64,
     last_update: Option<(Instant, f64)>,
     pub stats: TerrainStats,
@@ -235,7 +274,9 @@ impl Terrain {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&repeat) },
             ],
         });
-        let module = gpu.shader_parts("terrain", &[shadow::WGSL, TILE_SHADER, include_str!("shaders/terrain.wgsl")]);
+        let common = include_str!("shaders/ground.wgsl");
+        let module = gpu.shader_parts("terrain", &[shadow::WGSL, TILE_SHADER, common, include_str!("shaders/terrain.wgsl")]);
+        let dust = gpu.shader_parts("moon ground", &[shadow::WGSL, TILE_SHADER, common, include_str!("shaders/moon_ground.wgsl")]);
         let greater = wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
@@ -244,6 +285,7 @@ impl Terrain {
             bias: Default::default(),
         };
         let groups = [Some(&globals.layout), Some(&shadow.layout), Some(&ground_layout)];
+        let dust_pipeline = pipeline(gpu, "moon ground", &dust, &groups, Some("fs"), greater.clone());
         let pipeline = pipeline(gpu, "terrain", &module, &groups, Some("fs"), greater);
         let casting = gpu.shader_parts(
             "terrain shadow",
@@ -261,12 +303,14 @@ impl Terrain {
                 mapped_at_creation: false,
             })
         };
-        let index = quarter_indices();
-        let indices = buffer("tile indices", index.len() * 2, wgpu::BufferUsages::INDEX);
-        gpu.queue.write_buffer(&indices, 0, bytemuck::cast_slice(&index));
+        // One list for each slot, then one for water, which is never folded.
+        let index = quarter_indices(&[]);
+        let indices = buffer("tile indices", (SLOTS + 1) * index.len() * 2, wgpu::BufferUsages::INDEX);
+        gpu.queue.write_buffer(&indices, (SLOTS * index.len() * 2) as u64, bytemuck::cast_slice(&index));
 
         let mut terrain = Self {
             pipeline,
+            dust_pipeline,
             shadow_pipeline,
             ground,
             materials: textures.color,
@@ -282,26 +326,41 @@ impl Terrain {
             instances: buffer("tiles", SLOTS * size_of::<Instance>(), wgpu::BufferUsages::VERTEX),
             indices,
             quarter_indices: index.len() as u32 / 4,
-            builders: Builders::new(planet.clone()),
+            builders: Builders::new(),
             tiles: HashMap::new(),
             free: (0..SLOTS).rev().collect(),
             free_water: (0..WATER_SLOTS).rev().collect(),
-            ranges: [0.0; MAX_LEVEL as usize + 1],
+            globes: Vec::new(),
             drawn: Vec::new(),
             eye: DVec3::ZERO,
             velocity: DVec3::ZERO,
             arriving: true,
-            landmark: planet.site().landmark,
-            focus: Focus::default(),
             tick: 0,
             last_update: None,
             stats: TerrainStats::default(),
         };
-        let roots: Vec<_> = (0..6u8).into_par_iter().map(|f| build::build(&planet, TileId::root(f), None)).collect();
-        for root in roots {
-            terrain.insert(gpu, root);
-        }
+        terrain.add(gpu, planet);
         terrain
+    }
+
+    /// Draw this body too. The planet is the first, and later ones count on in the order of `Bodies::list`.
+    pub fn add(&mut self, gpu: &Gpu, body: Arc<dyn Ground>) {
+        let n = self.globes.len() as u8;
+        let roots: Vec<_> = (0..6u8).into_par_iter().map(|f| build::build(&*body, TileId::root(n, f), None)).collect();
+        for root in roots {
+            self.insert(gpu, root);
+        }
+        self.globes.push(Globe::new(body));
+    }
+
+    /// Metres between a position and the ground or sea of the nearest body, and which way is up there.
+    pub fn clearance(&self, position: DVec3) -> (f64, DVec3) {
+        let above = |g: &Globe| {
+            let ground = g.body.height(g.body.up(position), 0.0);
+            let ground = if g.body.has_air() { ground.max(0.0) } else { ground };
+            (g.body.altitude(position) - ground, g.body.up(position))
+        };
+        self.globes.iter().map(above).min_by(|a, b| a.0.total_cmp(&b.0)).expect("there is always a planet")
     }
 
     /// Follow the camera: ask for missing tiles, take in finished ones and choose what to draw.
@@ -311,7 +370,10 @@ impl Terrain {
         self.tick += 1;
         let moved = view.eye - self.eye;
         self.eye = view.eye;
-        self.focus = Focus::new(self.landmark, view.eye);
+        for g in &mut self.globes {
+            g.focus = g.focus(view.eye);
+            g.shown = g.body.has_air() || view.eye.distance(g.center) < SHOWN * g.radius;
+        }
         // Blend on the trip clock, or on real time while the clock is held.
         let step = self.last_update.map_or(0.0, |(at, clock)| {
             let trip = view.time - clock;
@@ -319,7 +381,7 @@ impl Terrain {
         });
         self.last_update = Some((start, view.time));
         // A cut to another place is not movement.
-        let height = (self.eye.length() - PLANET_RADIUS).max(100.0);
+        let height = self.globes.iter().map(|g| g.body.altitude(view.eye)).fold(f64::MAX, f64::min).max(100.0);
         let cut = moved.length() > height;
         self.arriving |= cut;
         self.velocity = if step > 1e-4 && !cut { moved / step } else { DVec3::ZERO };
@@ -362,83 +424,91 @@ impl Terrain {
         let mut in_use = 0;
         // Loading ahead is the first thing to go when space runs short.
         let ahead = if self.stats.tiles_wanted > SLOTS * 9 / 10 { 1.0 } else { AHEAD };
-        let mut inside: Vec<TileId> = (0..6).map(TileId::root).collect();
-        self.ranges[0] = f64::MAX;
         let soon = self.eye + self.velocity * FORESIGHT;
-        let focus_soon = Focus::new(self.landmark, soon);
         let mut late = 0;
-        for level in 1..=MAX_LEVEL {
-            let full = reach * tile_size(level);
-            // Borders need the finer side fully turned into its parent and the coarser side not yet
-            // begun. So a tile may only appear if all of it is closer than where its parent's level begins.
-            let begins = self.ranges[level as usize - 1] * MORPH_START * 0.99;
-            let old = self.ranges[level as usize];
-            let mut limit = full.min(begins);
-            let mut next = Vec::new();
-            let mut nearest_child = f64::MAX;
-            for id in &inside {
-                let tile = self.tiles.get_mut(id).expect("parents stay loaded");
-                tile.wanted = self.tick;
-                let data = tile.data.clone();
-                let mut nearest = [f64::MAX; 4];
-                for q in 0..4 {
-                    let bounds = data.quarters[q];
-                    let relative = (bounds.center - self.eye).as_vec3();
-                    let mut distance = self.focus.judge_sphere(relative, bounds.radius as f32).0 as f64;
-                    if distance < full * ahead {
-                        let offset = (data.origin - self.eye).as_vec3();
-                        let patches = &data.patches[q * PATCHES_PER_QUARTER..][..PATCHES_PER_QUARTER];
-                        let (near, far) = patches.iter().fold((f32::MAX, 0.0f32), |(near, far), p| {
-                            let (a, b) = self.focus.judge_sphere(p.xyz() + offset, p.w);
-                            (near.min(a), far.max(b))
-                        });
-                        distance = near as f64;
-                        // Close in on that limit gradually. A sudden one would make the ground jump.
-                        let room = (begins - far as f64).max(0.0) / (0.1 * begins);
-                        limit = limit.min(distance + room * full);
-                    }
-                    nearest[q] = distance;
-                    nearest_child = nearest_child.min(distance);
-                    // Not needed yet, but it will be by the time it is built.
-                    let coming = ahead > 1.0
-                        && (focus_soon.judge_sphere((bounds.center - soon).as_vec3(), bounds.radius as f32).0 as f64) < full;
-                    // Climbing brings ground over the horizon, so look from there too.
-                    let hidden = below_horizon(self.eye, bounds.center, bounds.radius, bounds.top);
-                    let rising = hidden && ahead > 1.0 && !below_horizon(soon, bounds.center, bounds.radius, bounds.top);
-                    if (distance > full * ahead && !coming) || (hidden && !rising) {
-                        continue;
-                    }
-                    let child = id.child(q);
-                    if self.tiles.contains_key(&child) {
-                        next.push(child);
-                    } else {
-                        // At the edge of what is drawn, wait for it. Well inside, its parent covers for it alone:
-                        // drawing in a whole level, and all finer ones with it, would lose the ground everywhere.
-                        if !hidden && (self.arriving || distance > old / GROWTH) {
-                            limit = limit.min(distance);
-                        }
-                        let needed = distance < full && !hidden;
-                        settled &= !needed;
-                        late += needed as usize;
-                        let urgency = full / (distance + 0.05 * full) + if needed { 1e3 } else { 0.0 };
-                        wants.push(Want { id: child, urgency, parent: Some(data.clone()) });
-                    }
-                }
-                self.tiles.get_mut(id).expect("still loaded").near = nearest;
+        let mut globes = std::mem::take(&mut self.globes);
+        for (n, g) in globes.iter_mut().enumerate() {
+            g.ranges = if g.shown { g.ranges } else { [0.0; MAX_LEVEL as usize + 1] };
+            g.ranges[0] = f64::MAX;
+            if !g.shown {
+                continue;
             }
-            // Growing up to the nearest tile shows nothing, so that part can happen at once.
-            let hidden = nearest_child.min(full).max(0.3);
-            let grown = if self.arriving { full } else { old.max(hidden) * (3.0 * step).exp().min(GROWTH) };
-            let range = limit.min(grown).max(0.0);
-            settled &= range >= limit;
-            self.ranges[level as usize] = range;
-            in_use += next.len();
-            inside = next;
+            let mut inside: Vec<TileId> = (0..6).map(|face| TileId::root(n as u8, face)).collect();
+            let focus_soon = g.focus(soon);
+            for level in 1..=g.finest {
+                let full = reach * tile_size(g.radius, level);
+                // Borders need the finer side fully turned into its parent and the coarser side not yet
+                // begun. So a tile may only appear if all of it is closer than where its parent's level begins.
+                let begins = g.ranges[level as usize - 1] * MORPH_START * 0.99;
+                let old = g.ranges[level as usize];
+                let mut limit = full.min(begins);
+                let mut next = Vec::new();
+                let mut nearest_child = f64::MAX;
+                for id in &inside {
+                    let tile = self.tiles.get_mut(id).expect("parents stay loaded");
+                    tile.wanted = self.tick;
+                    let data = tile.data.clone();
+                    let mut nearest = [f64::MAX; 4];
+                    for q in 0..4 {
+                        let bounds = data.quarters[q];
+                        let relative = (bounds.center - self.eye).as_vec3();
+                        let mut distance = g.focus.judge_sphere(relative, bounds.radius as f32).0 as f64;
+                        if distance < full * ahead {
+                            let offset = (data.origin - self.eye).as_vec3();
+                            let patches = &data.patches[q * PATCHES_PER_QUARTER..][..PATCHES_PER_QUARTER];
+                            let (near, far) = patches.iter().fold((f32::MAX, 0.0f32), |(near, far), p| {
+                                let (a, b) = g.focus.judge_sphere(p.xyz() + offset, p.w);
+                                (near.min(a), far.max(b))
+                            });
+                            distance = near as f64;
+                            // Close in on that limit gradually. A sudden one would make the ground jump.
+                            let room = (begins - far as f64).max(0.0) / (0.1 * begins);
+                            limit = limit.min(distance + room * full);
+                        }
+                        nearest[q] = distance;
+                        nearest_child = nearest_child.min(distance);
+                        // Not needed yet, but it will be by the time it is built.
+                        let coming = ahead > 1.0
+                            && (focus_soon.judge_sphere((bounds.center - soon).as_vec3(), bounds.radius as f32).0 as f64) < full;
+                        // Climbing brings ground over the horizon, so look from there too.
+                        let hidden = g.hides(self.eye, bounds.center, bounds.radius, bounds.top);
+                        let rising = hidden && ahead > 1.0 && !g.hides(soon, bounds.center, bounds.radius, bounds.top);
+                        if (distance > full * ahead && !coming) || (hidden && !rising) {
+                            continue;
+                        }
+                        let child = id.child(q);
+                        if self.tiles.contains_key(&child) {
+                            next.push(child);
+                        } else {
+                            // At the edge of what is drawn, wait for it. Well inside, its parent covers for it alone:
+                            // drawing in a whole level, and all finer ones with it, would lose the ground everywhere.
+                            if !hidden && (self.arriving || distance > old / GROWTH) {
+                                limit = limit.min(distance);
+                            }
+                            let needed = distance < full && !hidden;
+                            settled &= !needed;
+                            late += needed as usize;
+                            let urgency = full / (distance + 0.05 * full) + if needed { 1e3 } else { 0.0 };
+                            wants.push(Want { body: g.body.clone(), id: child, urgency, parent: Some(data.clone()) });
+                        }
+                    }
+                    self.tiles.get_mut(id).expect("still loaded").near = nearest;
+                }
+                // Growing up to the nearest tile shows nothing, so that part can happen at once.
+                let hidden = nearest_child.min(full).max(0.3);
+                let grown = if self.arriving { full } else { old.max(hidden) * (3.0 * step).exp().min(GROWTH) };
+                let range = limit.min(grown).max(0.0);
+                settled &= range >= limit;
+                g.ranges[level as usize] = range;
+                in_use += next.len();
+                inside = next;
+            }
+            // The finest tiles have no children to visit them.
+            for id in inside {
+                self.tiles.get_mut(&id).expect("just listed").wanted = self.tick;
+            }
         }
-        // The finest tiles have no children to visit them.
-        for id in inside {
-            self.tiles.get_mut(&id).expect("just listed").wanted = self.tick;
-        }
+        self.globes = globes;
         self.stats.tiles_missing = wants.len();
         self.stats.tiles_late = late;
         self.stats.tiles_wanted = in_use + wants.len();
@@ -448,19 +518,21 @@ impl Terrain {
 
     /// True when quarter `q` of a tile is handed to the finer tile covering it.
     fn split(&self, tile: &Tile, q: usize) -> bool {
-        let level = tile.data.id.level as usize + 1;
-        level <= MAX_LEVEL as usize && tile.near[q] < self.ranges[level]
+        let level = tile.data.id.level + 1;
+        let g = &self.globes[tile.data.id.body as usize];
+        level <= g.finest && tile.near[q] < g.ranges[level as usize]
     }
 
     fn choose_tiles(&mut self) {
         let mut drawn = Vec::new();
-        let mut stack: Vec<TileId> = (0..6).map(TileId::root).collect();
+        let shown = (0..self.globes.len()).filter(|n| self.globes[*n].shown);
+        let mut stack: Vec<TileId> = shown.flat_map(|n| (0..6).map(move |face| TileId::root(n as u8, face))).collect();
         while let Some(id) = stack.pop() {
             let tile = &self.tiles[&id];
             let data = &tile.data;
             let mut quarters = 0;
             for (q, bounds) in data.quarters.iter().enumerate() {
-                if below_horizon(self.eye, bounds.center, bounds.radius, bounds.top) {
+                if self.globes[id.body as usize].hides(self.eye, bounds.center, bounds.radius, bounds.top) {
                     continue;
                 }
                 if self.split(tile, q) && self.tiles.contains_key(&id.child(q)) {
@@ -488,28 +560,29 @@ impl Terrain {
     fn measure_coarse(&mut self, reach: f64) {
         let coarse = |d: &Drawn| {
             let tile = &self.tiles[&d.id];
-            let finer = d.id.level + 1;
-            (0..4).filter(|q| d.quarters >> q & 1 == 1 && finer <= MAX_LEVEL && tile.near[*q] < reach * tile_size(finer) * 0.7).count()
+            let (finer, g) = (d.id.level + 1, &self.globes[d.id.body as usize]);
+            (0..4).filter(|q| d.quarters >> q & 1 == 1 && finer <= g.finest && tile.near[*q] < reach * tile_size(g.radius, finer) * 0.7).count()
         };
         self.stats.quarters_coarse = self.drawn.iter().map(coarse).sum();
     }
 
     fn instance(&self, id: TileId) -> Instance {
         let tile = &self.tiles[&id];
+        let g = &self.globes[id.body as usize];
         let parent = id.parent().map_or(tile.slot, |p| self.tiles[&p].slot);
         Instance {
             offset: (tile.data.origin - self.eye).as_vec3(),
-            size: id.size() as f32,
-            corner: id.wrapped_corner(),
-            range: self.ranges[id.level as usize].min(1e12) as f32,
-            cover_step: (id.size() / (COVER - 1) as f64) as f32,
+            size: id.size(g.radius) as f32,
+            corner: id.wrapped_corner(g.radius),
+            range: g.ranges[id.level as usize].min(1e12) as f32,
+            cover_step: (id.size(g.radius) / (COVER - 1) as f64) as f32,
             ids: [
                 tile.slot as u32,
                 parent as u32 | (id.quadrant() as u32) << 16 | (id.face as u32) << 20 | (id.level as u32) << 24,
                 id.x,
                 id.y,
             ],
-            focus: self.focus.at.extend(self.focus.closer).to_array(),
+            focus: g.focus.at.extend(g.focus.closer).to_array(),
         }
     }
 
@@ -538,6 +611,10 @@ impl Terrain {
         let slot = self.free.pop().expect("a slot was just freed");
         let data = bytemuck::cast_slice(&tile.verts);
         gpu.queue.write_buffer(&self.vertices, (slot * data.len()) as u64, data);
+        self.stats.upload_bytes += data.len();
+        let index = quarter_indices(&tile.folds);
+        let data = bytemuck::cast_slice(&index);
+        gpu.queue.write_buffer(&self.indices, (slot * data.len()) as u64, data);
         self.stats.upload_bytes += data.len();
         let (column, row) = (slot % COLUMNS, slot / COLUMNS);
         for (texture, cell, data) in [
@@ -578,15 +655,21 @@ impl Terrain {
         true
     }
 
-    /// Height of the drawn ground along `dir`, metres above sea level.
+    /// Height of the planet's drawn ground along `dir`, metres above sea level.
     pub fn drawn_height(&self, dir: DVec3) -> Option<f64> {
-        self.drawn_point(dir).map(|p| p.length() - PLANET_RADIUS)
+        self.drawn_height_on(0, dir)
+    }
+
+    /// The same on any body, by its place in `Bodies::list`. None while it is too far away to be drawn.
+    pub fn drawn_height_on(&self, body: usize, dir: DVec3) -> Option<f64> {
+        let g = self.globes.get(body).filter(|g| g.shown)?;
+        self.drawn_point(body, dir).map(|p| g.body.altitude(p))
     }
 
     /// The drawn ground belonging to `dir`. Straight below it, except where rock leans out.
-    fn drawn_point(&self, dir: DVec3) -> Option<DVec3> {
+    fn drawn_point(&self, body: usize, dir: DVec3) -> Option<DVec3> {
         let (face, a, b) = tree::locate(dir);
-        let mut id = TileId::root(face);
+        let mut id = TileId::root(body as u8, face);
         loop {
             let tile = self.tiles.get(&id)?;
             let data = &tile.data;
@@ -601,10 +684,14 @@ impl Terrain {
             let (x, y) = (u * QUADS as f64, v * QUADS as f64);
             let (i, j) = ((x as usize).min(QUADS - 1), (y as usize).min(QUADS - 1));
             let (x, y) = (x - i as f64, y - j as f64);
-            let side = if x > y { (i + 1, j) } else { (i, j + 1) };
-            let [p, q, r] =
-                [(i, j), (i + 1, j + 1), side].map(|(i, j)| self.drawn_vertex(data, grid_index(i, j)));
-            let point = p + if x > y { (r - p) * (x - y) + (q - p) * y } else { (r - p) * (y - x) + (q - p) * x };
+            let [a, b, c, d] = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)]
+                .map(|(i, j)| self.drawn_vertex(data, grid_index(i, j)));
+            let point = match (data.folds[j * QUADS + i], x > y, x + y < 1.0) {
+                (false, true, _) => a + (b - a) * (x - y) + (d - a) * y,
+                (false, false, _) => a + (c - a) * (y - x) + (d - a) * x,
+                (true, _, true) => a + (b - a) * x + (c - a) * y,
+                (true, _, false) => d + (c - d) * (1.0 - x) + (b - d) * (1.0 - y),
+            };
             return Some(data.origin + point);
         }
     }
@@ -613,8 +700,9 @@ impl Terrain {
     fn drawn_vertex(&self, tile: &TileData, k: usize) -> DVec3 {
         let v = &tile.verts[k];
         let (pos, coarse) = (Vec3::from(v.pos).as_dvec3(), Vec3::from(v.coarse).as_dvec3());
-        let distance = self.focus.judge((tile.origin - self.eye + coarse).as_vec3()) as f64;
-        pos.lerp(coarse, morph(distance, self.ranges[tile.id.level as usize]))
+        let g = &self.globes[tile.id.body as usize];
+        let distance = g.focus.judge((tile.origin - self.eye + coarse).as_vec3()) as f64;
+        pos.lerp(coarse, morph(distance, g.ranges[tile.id.level as usize]))
     }
 
     /// The widest step in the drawn ground across any border between tiles, in pixels. For tests.
@@ -622,6 +710,7 @@ impl Terrain {
         let pixels = height as f64 * 0.5 / (view.fov_y as f64 * 0.5).tan();
         let mut widest = 0.0f64;
         for id in self.drawn.iter().map(|d| d.id) {
+            let (n, g) = (id.body as usize, &self.globes[id.body as usize]);
             for k in 0..4 * 40 {
                 let along = (k % 40) as f64 / 40.0 + 0.0117;
                 let near = 1e-6;
@@ -632,10 +721,10 @@ impl Terrain {
                     _ => id.dir(1.0 + out, along),
                 };
                 let (inside, outside) = (at(-near), at(near));
-                let (Some(a), Some(b)) = (self.drawn_point(inside), self.drawn_point(outside)) else { continue };
-                if !below_horizon(self.eye, a, 0.0, a.length()) {
+                let (Some(a), Some(b)) = (self.drawn_point(n, inside), self.drawn_point(n, outside)) else { continue };
+                if !g.hides(self.eye, a, 0.0, a.distance(g.center)) {
                     // The two samples are a hair apart along the ground, which is not a gap.
-                    let apart = (a.distance(b) - 4.0 * near * id.size()).max(0.0);
+                    let apart = (a.distance(b) - 4.0 * near * id.size(g.radius)).max(0.0);
                     widest = widest.max(apart / a.distance(self.eye) * pixels);
                 }
             }
@@ -643,9 +732,9 @@ impl Terrain {
         widest
     }
 
-    /// Range of every level, metres. For tests.
+    /// Range of every level of the planet, metres. For tests.
     pub fn ranges(&self) -> &[f64] {
-        &self.ranges
+        &self.globes[0].ranges
     }
 
     fn measure_switches(&mut self, before: &[Drawn], pixels: f32) {
@@ -662,7 +751,8 @@ impl Terrain {
                 let (id, part) = if old.contains_key(&child) { (child, None) } else { (d.id, Some(q)) };
                 let Some(tile) = self.tiles.get(&id) else { continue };
                 count += 1;
-                let range = self.ranges[id.level as usize].max(1.0);
+                let g = &self.globes[id.body as usize];
+                let range = g.ranges[id.level as usize].max(1.0);
                 for k in 0..SIDE * SIDE {
                     let (i, j) = (k % SIDE, k / SIDE);
                     if part.is_some_and(|q| (i > QUADS / 2) as usize != q & 1 || (j > QUADS / 2) as usize != q >> 1) {
@@ -671,7 +761,7 @@ impl Terrain {
                     let v = &tile.data.verts[k];
                     let (pos, coarse) = (Vec3::from(v.pos), Vec3::from(v.coarse));
                     let distance = (tile.data.origin + coarse.as_dvec3()).distance(self.eye);
-                    let judged = self.focus.judge((tile.data.origin - self.eye).as_vec3() + coarse) as f64;
+                    let judged = g.focus.judge((tile.data.origin - self.eye).as_vec3() + coarse) as f64;
                     let left = 1.0 - morph(judged, range) as f32;
                     let jump = left * pos.distance(coarse) / distance.max(0.1) as f32 * pixels;
                     if jump > worst {
@@ -686,25 +776,31 @@ impl Terrain {
     }
 
     pub fn draw(&mut self, globals: &Globals, shadow: &Shadow, pass: &mut wgpu::RenderPass<'_>) {
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &globals.bind_group, &[]);
         pass.set_bind_group(1, &shadow.bind_group, &[]);
         pass.set_bind_group(2, &self.ground, &[]);
-        let (draws, triangles) = self.draw_tiles(pass, &globals.frame.view_proj);
+        let (draws, triangles) = self.draw_tiles(pass, &globals.frame.view_proj, true);
         (self.stats.draws, self.stats.triangles) = (draws, triangles);
     }
 
     /// Groups 0 and 1 are already bound by `Shadow::begin`.
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
         pass.set_pipeline(&self.shadow_pipeline);
-        self.draw_tiles(pass, &cascade.view_proj);
+        self.draw_tiles(pass, &cascade.view_proj, false);
     }
 
-    fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) -> (u32, u32) {
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+    fn draw_tiles(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4, shaded: bool) -> (u32, u32) {
         let mut count = (0, 0);
+        let mut body = None;
         self.for_each_visible(matrix, |d, quarters| {
-            self.bind_tile(pass, d, &self.vertices, self.tiles[&d.id].slot * VERTS * size_of::<Vertex>());
+            if shaded && body != Some(d.id.body) {
+                body = Some(d.id.body);
+                let air = self.globes[d.id.body as usize].body.has_air();
+                pass.set_pipeline(if air { &self.pipeline } else { &self.dust_pipeline });
+            }
+            let slot = self.tiles[&d.id].slot;
+            self.bind_tile(pass, d, &self.vertices, slot * VERTS * size_of::<Vertex>());
+            self.bind_indices(pass, slot);
             self.draw_quarters(pass, quarters);
             count.0 += 1;
             count.1 += quarters.count_ones() * self.quarter_indices / 3;
@@ -717,6 +813,11 @@ impl Terrain {
     fn bind_tile(&self, pass: &mut wgpu::RenderPass<'_>, d: &Drawn, vertices: &wgpu::Buffer, offset: usize) {
         pass.set_vertex_buffer(0, vertices.slice(offset as u64..));
         pass.set_vertex_buffer(1, self.instances.slice((d.instance as usize * size_of::<Instance>()) as u64..));
+    }
+
+    fn bind_indices(&self, pass: &mut wgpu::RenderPass<'_>, slot: usize) {
+        let size = self.quarter_indices as u64 * 8;
+        pass.set_index_buffer(self.indices.slice(slot as u64 * size..(slot as u64 + 1) * size), wgpu::IndexFormat::Uint16);
     }
 
     fn draw_quarters(&self, pass: &mut wgpu::RenderPass<'_>, quarters: u8) {
@@ -750,7 +851,7 @@ impl Terrain {
 
     /// The water surfaces of the tiles in view. The caller sets the pipeline and its other bindings.
     pub(crate) fn draw_water(&self, pass: &mut wgpu::RenderPass<'_>, matrix: &Mat4) {
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        self.bind_indices(pass, SLOTS);
         let grid = (QUADS * QUADS / 4 * 6) as u32;
         self.for_each_visible(matrix, |d, quarters| {
             let Some(slot) = self.tiles[&d.id].water_slot else { return };
@@ -821,7 +922,8 @@ fn pipeline(
 }
 
 /// Triangles of each quarter in turn: its grid first, then the skirt on its outer edges.
-fn quarter_indices() -> Vec<u16> {
+/// Triangles of a tile, a quarter at a time: its squares, then its skirts.
+fn quarter_indices(folds: &[bool]) -> Vec<u16> {
     let half = QUADS / 2;
     let mut out = Vec::new();
     for q in 0..4 {
@@ -829,7 +931,8 @@ fn quarter_indices() -> Vec<u16> {
         for j in j0..j0 + half {
             for i in i0..i0 + half {
                 let [a, b, c, d] = [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| grid_index(i, j) as u16);
-                out.extend([a, b, d, a, d, c]);
+                let folded = folds.get(j * QUADS + i) == Some(&true);
+                out.extend(if folded { [a, b, c, b, d, c] } else { [a, b, d, a, d, c] });
             }
         }
         for (edge, start) in [(q >> 1, i0), (2 + (q & 1), j0)] {

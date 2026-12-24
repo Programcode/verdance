@@ -1,16 +1,24 @@
 use super::*;
+use crate::planet::PLANET_RADIUS;
 
 /// Neighbours on different cube faces must agree exactly on where their shared border is.
 #[test]
 fn tiles_meet_across_every_face_border() {
-    let planet = Planet::new(1);
+    let planet = Arc::new(Planet::new(1));
+    let bodies = crate::body::Bodies::new(planet, DVec3::X);
+    for body in bodies.list() {
+        meet_everywhere(&*body);
+    }
+}
+
+fn meet_everywhere(body: &dyn Ground) {
     let level = 3;
     let edges: Vec<Vec<DVec3>> = (0..6)
         .flat_map(|face| (0..4).map(move |edge| (face, edge)))
         .map(|(face, edge)| {
             let last = (1 << level) - 1;
             let (x, y) = [(2, 0), (2, last), (0, 2), (last, 2)][edge];
-            let tile = build::build(&planet, TileId { face, level, x, y }, None);
+            let tile = build::build(body, TileId { body: 0, face, level, x, y }, None);
             (0..SIDE)
                 .map(|k| {
                     let (i, j) = build::edge_vertex(edge, k);
@@ -54,7 +62,7 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
     let (face, a, b) = tree::locate(planet.site().landmark);
     for level in [10u8, 14, 17] {
         let cells = (1u32 << level) as f64;
-        let id = TileId { face, level, x: ((a * 0.5 + 0.5) * cells) as u32, y: ((b * 0.5 + 0.5) * cells) as u32 };
+        let id = TileId { body: 0, face, level, x: ((a * 0.5 + 0.5) * cells) as u32, y: ((b * 0.5 + 0.5) * cells) as u32 };
         let start = Instant::now();
         let tile = build::build(&planet, id, None);
         let took = start.elapsed();
@@ -63,7 +71,7 @@ fn interpolated_slopes_match_the_planet_on_cliffs() {
         for k in (0..RELIEF * RELIEF).step_by(7) {
             let (u, v) = ((k % RELIEF) as f64 * texel, (k / RELIEF) as f64 * texel);
             let (low, high) = (id.dir(u - texel, v), id.dir(u + texel, v));
-            let wave = id.size() * texel * 4.0;
+            let wave = id.size(PLANET_RADIUS) * texel * 4.0;
             let rise = planet.height(high, wave) - planet.height(low, wave);
             let straight = rise / (low.distance(high) * PLANET_RADIUS);
             let drawn = build::unhalf(tile.relief[k][0]) as f64;
@@ -95,29 +103,27 @@ fn climbing_away_keeps_the_ground() {
         time,
     };
     let size = (1920, 1080);
-    let mut step = |view: &View| {
+    let load = |terrain: &mut Terrain, view: &View| {
         let done = terrain.update(&gpu, view, size);
         gpu.queue.submit([]);
         gpu.device.poll(wgpu::PollType::Poll).unwrap();
-        (done, terrain.stats.clone())
+        done
     };
-    // Fill the store on the way to the landing.
-    for k in (0..5).rev() {
-        let dir = (site.landing + site.landing.any_orthonormal_vector() * k as f64 * 0.004).normalize();
-        let start = Instant::now();
-        while !step(&at(dir, 2.0, 0.0)).0 {
-            assert!(start.elapsed().as_secs() < 60, "the ground never loaded");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+    let start = Instant::now();
+    while !load(&mut terrain, &at(site.landing, 2.0, 0.0)) {
+        assert!(start.elapsed().as_secs() < 60, "the ground never loaded");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    assert_eq!(step(&at(site.landing, 2.0, 0.0)).1.tiles_loaded, SLOTS, "the store should be full");
-    // Up to 100 km in ten seconds, faster than the trip.
-    let frames = 300;
+    // From here on every new tile has to take an old one's place.
+    terrain.free.clear();
+    // Up to 100 km in six seconds, much faster than the trip.
+    let frames = 180;
     let start = Instant::now();
     for n in 1..=frames {
         let s = n as f64 / frames as f64;
-        let stats = step(&at(site.landing, 2.0 * 50_000f64.powf(s), s * 10.0)).1;
+        load(&mut terrain, &at(site.landing, 2.0 * 50_000f64.powf(s), s * 6.0));
+        let stats = &terrain.stats;
         assert!(stats.coarse_share() < 0.1, "frame {n}: {} of {} tiles drawn too coarse", stats.quarters_coarse, stats.tiles_drawn);
-        std::thread::sleep(std::time::Duration::from_secs_f64(s * 10.0).saturating_sub(start.elapsed()));
+        std::thread::sleep(std::time::Duration::from_secs_f64(s * 6.0).saturating_sub(start.elapsed()));
     }
 }

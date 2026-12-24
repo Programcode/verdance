@@ -117,6 +117,8 @@ pub struct Shadow {
     /// The sun the maps are drawn for. It moves in steps too small to see, because
     /// any turn of the light shifts the texel grid and makes edges crawl.
     sun: DVec3,
+    /// Away from the ground of the nearest body, last frame.
+    up: DVec3,
     /// Redraw every map every frame, so a capture never depends on what came before.
     pub redraw_all: bool,
 }
@@ -241,16 +243,19 @@ impl Shadow {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&point) },
             ], &clouds.entries()[..]].concat(),
         });
-        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), resolution, taps, turn: 0, sun: DVec3::ZERO, redraw_all: false }
+        Self { layout, bind_group, caster_layout, buffer, levels, zenith, glows: Vec::new(), resolution, taps, turn: 0, sun: DVec3::ZERO, up: DVec3::ZERO, redraw_all: false }
     }
 
     /// Place the maps for this frame. Returns the ones that need drawing: the finest
     /// always, the others in turn, and any that fell too far behind.
-    /// `ground` is the eye's height above the terrain.
-    pub fn update(&mut self, gpu: &Gpu, globals: &Globals, ground: f64) -> Vec<Cascade> {
+    /// `ground` is the eye's height above the terrain and `up` points away from it.
+    pub fn update(&mut self, gpu: &Gpu, globals: &Globals, ground: f64, up: DVec3) -> Vec<Cascade> {
         let view = &globals.view;
         let sun = view.sun_dir.as_dvec3().normalize();
-        if self.redraw_all || self.sun.dot(sun) < SUN_STEP.cos() {
+        // Another body is the nearest now, or the eye has jumped. Nothing drawn before fits.
+        let redraw_all = self.redraw_all || self.up.dot(up) < 0.5;
+        self.up = up;
+        if redraw_all || self.sun.dot(sun) < SUN_STEP.cos() {
             self.sun = sun;
         }
         let sun = self.sun;
@@ -261,7 +266,6 @@ impl Shadow {
         let side = if sun.y.abs() < 0.9 { DVec3::Y } else { DVec3::X };
         let right = side.cross(sun).normalize();
         let axes = DMat3::from_cols(right, sun.cross(right), sun);
-        let up = view.eye.normalize();
         let forward = view.forward();
 
         let mut redraw = Vec::new();
@@ -281,7 +285,7 @@ impl Shadow {
             // these fall on the same frame.
             let turn = self.turn % 12;
             let due = level.at.rung != rung
-                || self.redraw_all
+                || redraw_all
                 || drift > 0.3
                 || match (step, rung) {
                     (0, 0) => true,
@@ -320,7 +324,7 @@ impl Shadow {
         // The canopy hardly changes, so this map is only drawn again after a few steps.
         let canopy = ground < 250.0;
         let z = &mut self.zenith;
-        if canopy && (self.redraw_all || z.at.rung < 0 || z.at.center.distance(view.eye) > ZENITH_RADIUS * 0.15) {
+        if canopy && (redraw_all || z.at.rung < 0 || z.at.center.distance(view.eye) > ZENITH_RADIUS * 0.15) {
             let right = side.cross(up).normalize();
             z.at = Placement {
                 rung: 0,

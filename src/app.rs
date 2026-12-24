@@ -12,7 +12,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::body::Bodies;
-use crate::flight::{self, PLANET, Player};
+use crate::flight::{self, Player};
 use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
@@ -204,7 +204,7 @@ impl App {
             let controls = self.input.poll(dt);
             if self.settled {
                 let terrain = &world.renderer.terrain;
-                let drawn = |body, dir| (body == PLANET).then(|| terrain.drawn_height(dir)).flatten();
+                let drawn = |body, dir| terrain.drawn_height_on(body, dir);
                 world.trees.follow(&world.renderer.forest, world.player.eye().position);
                 let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &world.trees.near };
                 world.player.step(&around, &controls, dt);
