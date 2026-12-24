@@ -33,6 +33,8 @@ The snowy range is the second place made for landing (`src/planet/peaks.rs`). It
 
 `body::Bodies` lists everything there is to land on, and `Ground` is what each one can say about itself: height, surface, gravity, where to land and what to face there. Tiles, flight and collision go through that list. Its order is also the order of the ground pipelines in `src/terrain.rs`. The planet comes first, then the moon (`src/moon_ground.rs`), then a small burning world 75,000 km out (`src/ember.rs`).
 
+Life climbs that range in belts: forest hung with moss, low bent trees, tussocks, cushions, bare rock. `Surface::climb` says how far up them a spot is, from its height, how far it lies sheltered in a gully, which side of the ridge the clouds come from, and noise. The ground's colours and the choice of plants both follow it, and it is 0 everywhere else. `Planet::meadow` is a level place by a brook where the trees end.
+
 The moon is painted by the sky from far away and only becomes tiles from nine radii. The burning world is tiles from any distance: its six coarsest are always loaded and are drawn when they are in view, so the point of light in the jungle's sky is the world itself. It has no air. What hangs over it is smoke with a pass of its own (`src/smoke.rs`), which does not run anywhere else. Its light comes from the lake of fire (`ember_glow` in `atmosphere.wgsl`), and the sun is down where you land. The teeth of its crown lean: `overhang` bends them for drawing and `leaning` is the way back, so the rock you see is the rock that stops you.
 
 ## Precision
@@ -84,7 +86,7 @@ cargo run --release -- capture --out DIR     fly the scripted trip without a win
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --moon, --ember                        the trip to the moon, or to the burning world, and back
       --ship                                 the trip to the ship, flown by hand, in and up to its window
-      --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake
+      --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake, over and in the belts of life below
       --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
       --played                               a stand-in player presses the real controls, hints included
