@@ -263,7 +263,7 @@ fn parched_at(whole: vec2f, footprint: f32, here: f32, patches: vec3f, broad: f3
     // Seen from high up their edges are too fine to make out.
     let soft = 0.10 * smoothstep(0.5, 6.0, footprint);
     let shelf = smoothstep(0.62 - soft, 0.67 + soft, wide * 0.72 + close.x * 0.20 + close.y * 0.08);
-    let sand = smoothstep(0.50 - soft, 0.60 + soft, other * 0.62 + broad * 0.23 + close.y * 0.15) * (1.0 - shelf);
+    let sand = smoothstep(0.45 - soft, 0.55 + soft, other * 0.62 + broad * 0.23 + close.y * 0.15) * (1.0 - shelf);
     let gravel = smoothstep(0.42, 0.62, close.x * 0.35 + close.y * 0.30 + close.z * 0.15 + wide * 0.20) * (1.0 - 0.8 * sand);
     let plates = smoothstep(0.54 - soft, 0.61 + soft, (1.0 - wide) * 0.75 + (1.0 - close.x) * 0.25) * (1.0 - gravel);
     return Parched(here, gravel, plates, shelf, sand);
