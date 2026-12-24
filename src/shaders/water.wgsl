@@ -35,6 +35,12 @@ fn vs(v: Vertex, tile: Tile) -> Out {
         let lift = select(sea.level * (1.0 - smoothstep(0.4 * SURF_FAR, 0.8 * SURF_FAR, dist)), sea.level + 0.0004 * dist * step(-4.0, sea.inside), out.depth < 0.0);
         pos += up_at(pos) * lift;
     }
+    if out.depth < 1000.0 && out.depth > SURF_DEEP && dist < ROLLER_FAR {
+        let reef = shelf_at(pos);
+        if reef.inside > -200.0 && reef.inside < 700.0 {
+            pos += up_at(pos) * roller(reef).lift * (1.0 - smoothstep(0.6 * ROLLER_FAR, ROLLER_FAR, dist));
+        }
+    }
     out.clip = frame.view_proj * vec4f(pos, 1.0);
     out.pos = pos;
     out.face = tile_face(tile.ids);
@@ -64,6 +70,8 @@ const RIVER_BACK: vec3f = vec3f(0.0035, 0.0100, 0.0070);
 const SURF_DEEP: f32 = 30.0;
 // Metres from which they are only shaded, not raised.
 const SURF_FAR: f32 = 2200.0;
+// The same for those on the reef, which are higher and longer.
+const ROLLER_FAR: f32 = 4000.0;
 
 struct Waves {
     slope: vec2f,
@@ -219,6 +227,22 @@ fn fs(in: Out) -> @location(0) vec4f {
         w.slope = w.slope * mix(0.12, 0.75, smoothstep(0.0, 60.0, shore.off)) + steep * min(1.0, 0.9 / max(length(steep), 1e-3)) * (1.0 - smoothstep(2500.0, 6000.0, dist));
         w.hidden = w.hidden * mix(0.1, 1.0, smoothstep(0.0, 40.0, shore.off));
     }
+    let reef = shelf_at(in.pos);
+    let blur = max(length(dx), length(dy));
+    let on_edge = reef.own * sea > 0.0 && reef.inside > -200.0 && reef.inside < 700.0;
+    var swell: Roller;
+    if on_edge {
+        swell = roller(reef);
+        // The lie of a breaker, seen until it is finer than a pixel.
+        let across = abs(dot(pos_x, SHELF_EAST)) + abs(dot(pos_y, SHELF_EAST));
+        let step = max(1.5, across);
+        var ahead = reef;
+        ahead.inside += step;
+        let rise = clamp((roller(ahead).lift - swell.lift) / step, -0.8, 0.8) * (1.0 - smoothstep(8.0, 25.0, across));
+        let turn = (shelf_edge(reef.at.y + 20.0) - shelf_edge(reef.at.y - 20.0)) / 40.0;
+        let climb = (SHELF_EAST - SHELF_NORTH * turn) * 0.86 * rise;
+        w.slope += vec2f(dot(climb, eu), dot(climb, ev));
+    }
     let n = normalize(up - (eu * w.slope.x + ev * w.slope.y));
 
     // What lies under the surface, seen through it.
@@ -243,8 +267,6 @@ fn fs(in: Out) -> @location(0) vec4f {
         path = min(path, max(in.depth + shore.level, 0.0) / sqrt(1.0 - (1.0 - nv * nv) / 1.77) * 1.15);
     }
 
-    let reef = shelf_at(up);
-    let blur = max(length(dx), length(dy));
     if reef.own * sea > 0.0 && dist < 1000.0 {
         let nv = max(dot(up, v), 0.0);
         path = min(path, mix(path, reef.depth * 0.75 / sqrt(1.0 - (1.0 - nv * nv) / 1.77), reef.own * (1.0 - reef.bowl)));
@@ -268,10 +290,14 @@ fn fs(in: Out) -> @location(0) vec4f {
         let big = mix(wide_noise(in.whole, 640.0), 0.5, smoothstep(200.0, 500.0, blur));
         let mid = mix(wide_noise(in.whole, 170.0), 0.5, smoothstep(50.0, 130.0, blur));
         // Seen through ripples the bed sways.
-        let at = (in.place + w.slope * 6.0) / 64.0;
-        let small = textureSampleGrad(ground_color, ripple_sampler, at, SNOW, dx / 64.0, dy / 64.0).a;
-        let heads = smoothstep(0.47, 0.68, 0.45 * big + 0.27 * mid + 0.28 * mix(small, 0.5, smoothstep(2.0, 7.0, blur)));
-        let sand = mix(vec3f(0.56, 0.53, 0.44) * (1.0 + 0.5 * smoothstep(60000.0, 250000.0, dist)), vec3f(0.12, 0.15, 0.10), heads * 0.75 * smoothstep(100.0, 500.0, reef.inside));
+        let at = in.place + w.slope * 6.0;
+        let small = 0.5 * textureSampleGrad(ground_color, ripple_sampler, at / 64.0, SNOW, dx / 64.0, dy / 64.0).a
+            + 0.5 * textureSampleGrad(ground_color, ripple_sampler, vec2f(at.x + at.y, at.y - at.x) / 256.0, SNOW, (dx + vec2f(dx.y, -dx.x)) / 256.0, (dy + vec2f(dy.y, -dy.x)) / 256.0).a;
+        let heads = smoothstep(0.47, 0.68, 0.45 * big + 0.27 * mid + 0.28 * mix(small, 0.5, smoothstep(0.8, 3.0, blur)));
+        var sand = mix(vec3f(0.56, 0.53, 0.44) * (1.0 + 0.5 * smoothstep(60000.0, 250000.0, dist)), vec3f(0.12, 0.15, 0.10), heads * 0.75 * smoothstep(100.0, 500.0, reef.inside));
+        // The edge itself is living rock, brown with weed.
+        let ridge = smoothstep(-60.0, 10.0, reef.inside) * (1.0 - smoothstep(120.0, 330.0, reef.inside + 60.0 * (small - 0.5)));
+        sand = mix(sand, vec3f(0.20, 0.19, 0.12) * (0.7 + 0.6 * small), 0.75 * ridge);
         let clear = exp(-SEA_LOSS * reef.depth * 1.5);
         let deep = 1.0 - exp(-0.06 * reef.depth);
         body = mix(body, (sand / PI * clear + mix(vec3f(0.004, 0.026, 0.032), SEA_BACK, deep) * (1.0 - clear)) * (sunlight * down + sky), far);
@@ -311,21 +337,30 @@ fn fs(in: Out) -> @location(0) vec4f {
         color = whiten(color, in, shore, fall, thick, dx, dy, sunlight, sky, v, n);
     }
     if reef.own * sea > 0.0 {
-        // The swell breaks on the edge of the reef in lines that roll in one behind the other. Far away what they
-        // cover stays a good part of a pixel wide.
+        // White where the swell of the reef has broken: thick on the front of each breaker, in torn streaks behind it.
+        // Far away what it covers stays a good part of a pixel wide.
         let along = reef.at.y;
-        let i = reef.inside - 20.0 + 22.0 * sin(along / 143.0 + 1.2 * sin(along / 61.0));
         let across = abs(dot(pos_x, SHELF_EAST)) + abs(dot(pos_y, SHELF_EAST));
         let wide = max(1.0, across / 160.0);
-        let band = smoothstep(-40.0 * wide, 15.0, i) * exp(-max(i, 0.0) / (95.0 * wide)) * pow(wide, -0.4) * (1.0 - reef.gap);
-        let roll = fract(i / 62.0 - frame.time / 10.5);
-        let crest = roll * roll * (1.0 - smoothstep(0.93, 1.0, roll));
+        let i = reef.inside - 20.0;
+        let band = smoothstep(-40.0 * wide, 15.0, i) * exp(-max(i, 0.0) / (110.0 * wide)) * pow(wide, -0.4) * (1.0 - reef.gap);
         let k = vec2f(1.0 / 9.0, 1.0 / 37.0);
         let lace = 0.5 * textureSampleGrad(ground_color, ripple_sampler, in.place * k.x, SNOW, dx * k.x, dy * k.x).a
             + 0.5 * textureSampleGrad(ground_color, ripple_sampler, in.place.yx * k.y, SNOW, dx.yx * k.y, dy.yx * k.y).a;
-        let covered = band * mix(0.25 + 1.1 * crest, 0.62, smoothstep(14.0, 40.0, across));
-        let foam = mix(smoothstep(0.86 - 0.66 * covered, 0.98 - 0.60 * covered, lace), covered, smoothstep(4.0, 20.0, across));
-        color = mix(color, vec3f(0.80, 0.83, 0.84) / PI * (sunlight * down + sky), saturate(foam) * reef.own * sea);
+        // Sets come in here and there along the reef, so the line is never whole.
+        let sets = 0.5 + 0.5 * sin(along / 210.0 + 1.3 * sin(along / 87.0 + frame.time * 0.11) - frame.time * 0.23);
+        var covered = band * mix(0.35 + 0.75 * sets, 0.75, smoothstep(150.0, 400.0, blur));
+        if on_edge {
+            let front = smoothstep(0.62, 0.84, swell.phase) * (1.0 - smoothstep(0.96, 1.0, swell.phase));
+            let trail = 0.62 * exp(-2.4 * (1.0 - swell.phase)) + 0.34 * exp(-4.0 * swell.phase);
+            let near = saturate(swell.here * 1.5) * swell.broken * max(0.74 * front, trail);
+            covered = mix(near, covered, smoothstep(9.0, 28.0, across));
+        }
+        let foam = mix(smoothstep(0.80 - 0.80 * covered, 0.95 - 0.70 * covered, lace), covered, smoothstep(5.0, 20.0, across));
+        // A heap of bubbles, lit where it faces the sun and grey in its hollows.
+        let heap = mix(0.45 + 0.95 * smoothstep(0.30, 0.72, lace), 1.0, smoothstep(5.0, 20.0, across));
+        let facing_sun = mix(saturate(dot(n, frame.sun_dir)) * 0.85 + 0.10, down, smoothstep(8.0, 25.0, across));
+        color = mix(color, vec3f(0.80, 0.83, 0.84) * heap / PI * (sunlight * facing_sun + sky), saturate(foam) * reef.own * sea);
     }
     // Leaves drift on still water, thickest by the bank.
     let near = 1.0 - smoothstep(60.0, 160.0, dist);
