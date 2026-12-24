@@ -19,8 +19,9 @@ serde_json = "1"
 wgpu = "31"
 winit = "0.30"
 
-# Controllers. Linux needs libudev headers to build this, and Linux is only used to test.
+# Controllers and the sound card. Linux needs system headers to build these, and Linux is only used to test.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18"
 gilrs = "0.11"
 
 # How warm the Mac says it is.

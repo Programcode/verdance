@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::body::Bodies;
 use crate::flight::{EMBER, Ground, MOON, Player, SHIP, World};
-use crate::forest::Trees;
+use crate::forest::{Placement, Trees};
 use crate::forest::PlantsMissing;
 use crate::gpu::Gpu;
 use crate::curious::{self, Curious};
@@ -52,6 +52,7 @@ capture --out DIR
   --curious SEED         let a stand-in who was told nothing look for places for ten minutes
   --at-lake              start that by the mountain lake
   --played               fly with the real controls and a stand-in player, and show the hints
+  --sound FILE           write what the trip sounds like as a WAV file instead of pictures
   --jpeg                 small files instead of exact ones
   --live-streaming       load on the clock instead of waiting, to show stalls and popping
 compare A B --out DIR    differences between two capture folders
@@ -77,6 +78,7 @@ struct Options {
     curious: Option<u64>,
     at_lake: bool,
     jpeg: bool,
+    sound: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +164,7 @@ fn parse(args: &[String]) -> Options {
         curious: None,
         at_lake: false,
         jpeg: false,
+        sound: None,
     };
     let mut all = false;
     let mut args = args.iter();
@@ -207,6 +210,7 @@ fn parse(args: &[String]) -> Options {
             }
             "--samples" => o.samples = number(value()) as u32,
             "--jpeg" => o.jpeg = true,
+            "--sound" => o.sound = Some(value().into()),
             "--played" => o.played = true,
             "--curious" => o.curious = Some(number(value()) as u64),
             "--at-lake" => o.at_lake = true,
@@ -235,6 +239,9 @@ fn fail(message: &str) -> ! {
 
 pub fn run(args: &[String]) {
     let o = parse(args);
+    if let Some(file) = &o.sound {
+        return listen(&o, file);
+    }
     std::fs::create_dir_all(&o.out).expect("could not create the output folder");
     let instance = crate::gpu::instance();
     let gpu = Gpu::new(&instance, None);
@@ -251,20 +258,7 @@ pub fn run(args: &[String]) {
     if o.played {
         return play(&gpu, Sun::bodies(planet), &mut renderer, &target, &o);
     }
-    let trip: Box<dyn Script> = if let Some(to) = o.away {
-        away_trip::script(Sun::bodies(planet.clone()), to)
-    } else if o.anywhere {
-        Box::new(anywhere::Anywhere::new(planet.clone()))
-    } else if o.storm {
-        Box::new(storm::StormTrip::new(planet.clone()))
-    } else if o.range {
-        Box::new(RangeViews::new(planet.clone()))
-    } else if o.jungle {
-        Box::new(JungleViews::new(planet.clone(), &renderer.forest.placement))
-    } else {
-        Box::new(Trip::through(&planet, &renderer.forest.placement))
-    };
-    let trip = &*trip;
+    let trip = &*script(&o, &planet, &renderer.forest.placement);
 
     // Frame numbers count from the start of the trip, whatever part is drawn.
     let moments: Vec<(String, usize, f64)> = if o.moments.is_empty() {
@@ -349,6 +343,36 @@ pub fn run(args: &[String]) {
     write_json(&o.out.join("metrics.json"), &metrics);
     contact_sheet(&o.out, &metrics.frames.iter().map(|f| f.file.as_str()).collect::<Vec<_>>());
     println!("Wrote {} pictures to {}", metrics.frames.len(), o.out.display());
+}
+
+/// The trip that was asked for.
+fn script<'a>(o: &Options, planet: &'a Arc<Planet>, forest: &Placement) -> Box<dyn Script + 'a> {
+    if let Some(to) = o.away {
+        away_trip::script(Sun::bodies(planet.clone()), to)
+    } else if o.anywhere {
+        Box::new(anywhere::Anywhere::new(planet.clone()))
+    } else if o.storm {
+        Box::new(storm::StormTrip::new(planet.clone()))
+    } else if o.range {
+        Box::new(RangeViews::new(planet.clone()))
+    } else if o.jungle {
+        Box::new(JungleViews::new(planet.clone(), forest))
+    } else {
+        Box::new(Trip::through(planet, forest))
+    }
+}
+
+/// Write the sound of a trip. Needs no graphics card.
+fn listen(o: &Options, file: &Path) {
+    let planet = Arc::new(Planet::new(1));
+    let forest = crate::forest::placement(&planet);
+    let trip = script(o, &planet, &forest);
+    let start = Instant::now();
+    let states = crate::sound::states(&*trip, &Sun::bodies(planet.clone()), o.from, o.to);
+    let heard = start.elapsed();
+    crate::sound::track(&states, file).expect("could not write the sound");
+    let seconds = states.len() as f64 / 60.0;
+    println!("Wrote {seconds:.1} s of sound to {}. Listening took {:.3} ms a frame, making it {:.2} % of one core", file.display(), ms(heard) / states.len().max(1) as f64, (start.elapsed() - heard).as_secs_f64() / seconds * 100.0);
 }
 
 /// Fly the real controls with a stand-in player at 60 steps a second.

@@ -11,6 +11,7 @@ use crate::ship::{State, lift};
 use crate::ship::voyage::{self, Carry, Course as Voyage};
 use crate::places::{Place, SPOTS, Sight, Spot};
 use crate::planet::{PLANET_RADIUS, Planet};
+use crate::sound::Stance;
 use crate::view::View;
 use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
 
@@ -324,6 +325,9 @@ struct Walker {
     sunk: bool,
     dip: DVec2,
     steps: u32,
+    /// How often a foot has come down, after a jump too, and how hard the last time.
+    treads: u32,
+    tread: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1668,6 +1672,19 @@ impl Player {
         }
     }
 
+    /// How they sit or stand, for the ear.
+    pub fn stance(&self) -> Stance {
+        let aloft = self.aloft();
+        match &self.mode {
+            Mode::Fly | Mode::Parked => Stance { aloft, ..Default::default() },
+            Mode::Climb { out, time, .. } => {
+                let t = smooth(time / CLIMB_SECONDS);
+                Stance { aloft, out: if *out { t } else { 1.0 - t }, ..Default::default() }
+            }
+            Mode::Walk(w) => Stance { aloft, out: 1.0, steps: w.treads, force: w.tread },
+        }
+    }
+
     pub fn steps_taken(&self) -> u32 {
         match &self.mode {
             Mode::Walk(w) => w.steps,
@@ -1738,6 +1755,8 @@ impl Walker {
             sunk: false,
             dip: DVec2::ZERO,
             steps: 0,
+            treads: 0,
+            tread: 0.0,
         }
     }
 
@@ -1874,6 +1893,8 @@ impl Walker {
                 }
                 // Knees bend only so far.
                 self.dip.y = v.max(-30.0) * if light { 0.4 } else { 0.55 };
+                self.treads += 1;
+                self.tread = (-v / 2.4).clamp(0.4, 3.0);
                 (self.ride, self.from, self.to) = (solid, solid, solid);
                 self.phase = 0.0;
                 self.feet = dir * solid;
@@ -1895,6 +1916,8 @@ impl Walker {
                     self.phase -= 1.0;
                     self.left = !self.left;
                     self.steps += 1;
+                    self.treads += 1;
+                    self.tread = 0.6 + 0.17 * speed;
                     self.dip.y -= 0.05 + 0.035 * speed;
                 }
                 self.from = solid;

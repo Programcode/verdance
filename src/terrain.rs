@@ -27,6 +27,7 @@ use crate::shadow::{self, Cascade, Shadow};
 use crate::view::View;
 use build::{Builders, COVER, PATCHES_PER_QUARTER, QUADS, RELIEF, SIDE, TileData, VERTS, Vertex, Want, WaterVertex, grid_index};
 pub use ground::save_previews;
+pub use tree::locate;
 use tree::{Focus, GROWTH, MAX_LEVEL, MORPH_START, TileId, below_horizon, finest_level, morph, tile_size};
 
 /// Tiles held at once. With their textures this is about 250 MB.

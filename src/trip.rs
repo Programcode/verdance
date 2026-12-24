@@ -15,6 +15,7 @@ use crate::flight::{Ground, arc, parked, surface_point, tangent, walk_over};
 use crate::gpu::Gpu;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::renderer::Renderer;
+use crate::sound::Stance;
 use crate::view::View;
 
 pub const SHOTS: [&str; 8] = ["orbit", "break", "descent", "approach", "landing", "canopy", "walk", "takeoff"];
@@ -33,6 +34,8 @@ pub const DURATION: f64 = 214.0;
 
 const COCKPIT: f64 = 2.6;
 const EYE: f64 = 1.68;
+/// Metres from one footfall to the next.
+const STRIDE: f64 = 0.92;
 /// Pictures are composed for this shape.
 const ASPECT: f64 = 16.0 / 9.0;
 
@@ -59,6 +62,11 @@ pub trait Script: Send + Sync {
     /// Metres along the ground to the landing.
     fn distance(&self, eye: DVec3) -> f64;
     fn on_foot(&self, time: f64) -> bool;
+    /// How the one who travels sits or stands, for the ear.
+    fn stance(&self, time: f64) -> Stance {
+        let foot = self.on_foot(time);
+        Stance { aloft: !foot, out: foot as u32 as f64, ..Default::default() }
+    }
     /// Metres from the eye to the nearest bark.
     fn nearest_trunk(&self, _eye: DVec3) -> Option<f64> {
         None
@@ -96,6 +104,11 @@ impl Script for Trip<'_> {
     }
     fn on_foot(&self, time: f64) -> bool {
         Trip::on_foot(time)
+    }
+    fn stance(&self, time: f64) -> Stance {
+        let leg = self.legs.iter().rfind(|l| time >= l.start);
+        let steps = leg.map_or(0.0, |l| (l.before + l.walked(time).0) / STRIDE) as u32;
+        Stance { aloft: !(TOUCHDOWN..LIFT_OFF).contains(&time), out: outside(time), steps, force: 0.9 }
     }
     fn nearest_trunk(&self, eye: DVec3) -> Option<f64> {
         self.nearest_trunk(eye)
@@ -687,7 +700,6 @@ impl<'a> Trip<'a> {
         }
         let heading = self.along(heading, self.spot(here));
 
-        const STRIDE: f64 = 0.92;
         let step = (leg.before + walked) / STRIDE;
         let w = smooth(speed / 1.4);
         // One full sway every two steps, two dips: no corners anywhere.
@@ -699,8 +711,7 @@ impl<'a> Trip<'a> {
 
         // Out of the cockpit at the start of the walk and back in at the end.
         let seat = self.landing * (PLANET_RADIUS + self.base + COCKPIT);
-        let out = smooth((time - STEP_OUT) / 2.2) * (1.0 - smooth((time - 167.2) / 2.2));
-        (seat.lerp(eye, out), heading, sway * 0.004)
+        (seat.lerp(eye, outside(time)), heading, sway * 0.004)
     }
 
     pub fn view(&self, time: f64) -> View {
@@ -785,6 +796,11 @@ impl<'a> Trip<'a> {
     pub fn distance(&self, eye: DVec3) -> f64 {
         arc(eye.normalize(), self.landing)
     }
+}
+
+/// 0 in the lander, 1 out of it.
+fn outside(time: f64) -> f64 {
+    smooth((time - STEP_OUT) / 2.2) * (1.0 - smooth((time - 167.2) / 2.2))
 }
 
 /// The sun as seen from the site, moving as fast as Earth's.

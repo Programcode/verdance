@@ -8,6 +8,7 @@ use glam::{DVec2, DVec3, dvec2};
 use crate::gpu::{Gpu, HDR_FORMAT, Later, OVER_BACKGROUND, texture_entry};
 use crate::planet::{PLANET_RADIUS, Planet, east_north_up};
 use crate::renderer::{Globals, Targets, color_pass};
+use crate::sound::Stance;
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
@@ -144,6 +145,12 @@ impl Now {
         }
         now
     }
+}
+
+/// The same for whoever listens: darkness, rain, flash and wind as in `Now::here`, and the lightning.
+pub fn heard(view: &View) -> ([f32; 4], [glam::Vec4; BOLTS]) {
+    let now = Now::at(view, DVec3::ZERO, 0.0);
+    (now.here, now.bolts.map(glam::Vec4::from_array))
 }
 
 /// Rain close to the eye.
@@ -381,6 +388,12 @@ impl Script for StormTrip {
 
     fn on_foot(&self, _time: f64) -> bool {
         false
+    }
+
+    /// It ends standing on the grass.
+    fn stance(&self, time: f64) -> Stance {
+        let down = (104.8..LANDED).contains(&time);
+        Stance { aloft: !down, out: if down { smooth(105.0, 107.0, time) } else { 0.0 }, ..Default::default() }
     }
 }
 

@@ -189,6 +189,12 @@ pub struct Forest {
     crowd: f32,
 }
 
+/// Where everything grows, for those who need no picture of it.
+pub fn placement(planet: &Planet) -> Placement {
+    let flora = Flora::load(SEED).map_or_else(|| Flora::build(SEED), |(flora, _)| flora);
+    Placement::new(planet, place::plants(&flora))
+}
+
 impl Forest {
     pub fn new(gpu: &Gpu, globals: &Globals, shadow: &Shadow, planet: Arc<Planet>) -> Self {
         let device = &gpu.device;

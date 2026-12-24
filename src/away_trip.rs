@@ -11,6 +11,7 @@ use crate::flight::{EMBER, MOON, PLANET, Player, SHIP, World};
 use crate::pilot::{AwayPilot, AwayStage};
 use crate::ship_trip::{self, ShipTrip};
 use crate::terrain::rocks::solid;
+use crate::sound::Stance;
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
@@ -54,6 +55,7 @@ struct Moment {
     stage: AwayStage,
     body: usize,
     on_foot: bool,
+    stance: Stance,
 }
 
 pub struct AwayTrip {
@@ -84,6 +86,7 @@ impl AwayTrip {
                 stage: pilot.stage,
                 body: player.body(),
                 on_foot: player.walking(),
+                stance: player.stance(),
             });
         }
         let sun = Sun::new(&bodies.planet);
@@ -172,5 +175,9 @@ impl Script for AwayTrip {
 
     fn on_foot(&self, time: f64) -> bool {
         self.at(time).on_foot
+    }
+
+    fn stance(&self, time: f64) -> Stance {
+        self.at(time).stance
     }
 }

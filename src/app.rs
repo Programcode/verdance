@@ -24,6 +24,7 @@ use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
 use crate::session::{Place, Session};
+use crate::sound::{Here, Sound};
 use crate::renderer::{Probe, Renderer};
 use crate::away_trip;
 use crate::trip::{Script, Sun, Trip};
@@ -138,6 +139,8 @@ struct App {
     /// The opening has been seen, and the first view has everything it needs.
     opened: bool,
     settled: bool,
+    /// Silent until the player has the controls.
+    sound: Option<Sound>,
 }
 
 pub fn run(watch: Option<Watch>) {
@@ -159,6 +162,7 @@ pub fn run(watch: Option<Watch>) {
         world: None,
         opened: false,
         settled: false,
+        sound: None,
     };
     events.run_app(&mut app).unwrap();
     if let Some(tour) = app.tour {
@@ -284,6 +288,14 @@ impl App {
                 time: self.time,
             }
         };
+        if self.settled {
+            let (stance, lander) = match (&self.tour, &world.script) {
+                (Some(_), Some(trip)) => (trip.stance(self.time), trip.lander(self.time)),
+                _ => (world.player.stance(), Some(world.player.lander())),
+            };
+            let here = Here { bodies: world.bodies, view: &view, stance, lander: lander.map(|l| l.0), ship: world.renderer.ship.state() };
+            self.sound.get_or_insert_with(|| Sound::new(s.window.has_focus())).hear(&here, dt);
+        }
         // Nobody is waiting at the controls of a tour, so it starts complete.
         let patience = if self.tour.is_some() { 90.0 } else { SETTLE_SECONDS };
         // Behind the opening there is nothing to draw yet, so load as much as fits in a frame.
@@ -448,7 +460,14 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::Focused(false) => self.capture_mouse(false),
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.capture_mouse(false);
+                }
+                if let Some(sound) = &mut self.sound {
+                    sound.focus(focused);
+                }
+            }
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
                 let Some(screen) = &mut self.screen else { return };
                 (screen.config.width, screen.config.height) = (s.width, s.height);
@@ -469,6 +488,11 @@ impl ApplicationHandler for App {
                 let down = event.state == ElementState::Pressed;
                 match key {
                     KeyCode::Escape if down => self.capture_mouse(false),
+                    KeyCode::KeyM if down && !event.repeat => {
+                        if let Some(sound) = &mut self.sound {
+                            sound.toggle();
+                        }
+                    }
                     KeyCode::F11 if down && !event.repeat => {
                         let Some(r) = &self.screen else { return };
                         let full = r.window.fullscreen().is_none().then_some(Fullscreen::Borderless(None));

@@ -428,6 +428,10 @@ impl Ship {
         self.berth = state.now.unwrap_or(self.home);
     }
 
+    pub fn state(&self) -> State {
+        self.state
+    }
+
     /// From its first berth to where it is now, for an eye that is with it.
     pub fn carry(&self, eye: DVec3) -> Option<Carry> {
         self.state.now.filter(|now| now.position.distance(eye) < NEARBY).map(|now| Carry { home: self.home, now })

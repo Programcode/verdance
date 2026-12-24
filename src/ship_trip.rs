@@ -11,6 +11,7 @@ use crate::input::Controls;
 use crate::pilot::face;
 use crate::ship::design::{BACK, GLOBES, HELM_FLOOR, OUT, PAD, WAY};
 use crate::ship::{lift, voyage};
+use crate::sound::Stance;
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
@@ -323,6 +324,7 @@ struct Moment {
     ship: crate::ship::State,
     stage: Stage,
     on_foot: bool,
+    stance: Stance,
 }
 
 pub struct ShipTrip {
@@ -365,6 +367,7 @@ impl ShipTrip {
                 ship: player.ship(),
                 stage: pilot.stage,
                 on_foot: player.walking(),
+                stance: player.stance(),
             });
         }
         let sun = Sun::new(&bodies.planet);
@@ -472,6 +475,10 @@ impl Script for ShipTrip {
 
     fn on_foot(&self, time: f64) -> bool {
         self.at(time).on_foot
+    }
+
+    fn stance(&self, time: f64) -> Stance {
+        self.at(time).stance
     }
 }
 
