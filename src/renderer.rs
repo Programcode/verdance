@@ -156,7 +156,7 @@ impl Renderer {
             let sky = threads.spawn(|| timed("sky", || Sky::new(gpu, g, t, s)));
             let life = threads.spawn(|| timed("life", || Life::new(gpu, g, s, &planet)));
             let light = threads.spawn(|| timed("light", || Light::new(gpu, g, t, s, quality)));
-            let post = threads.spawn(|| timed("post", || Post::new(gpu, g, t, size, output)));
+            let post = threads.spawn(|| timed("post", || Post::new(gpu, g, t, (quality.picture_size(size), size), output)));
             macro_rules! join {
                 ($($part:ident),*) => { ($($part.join().expect("a part of the scene could not be made")),*) };
             }
@@ -243,7 +243,7 @@ impl Renderer {
         self.sky.resize(gpu, t);
         self.clouds.resize(gpu, t);
         self.light.resize(gpu, t);
-        self.post.resize(gpu, t, size);
+        self.post.resize(gpu, t, (self.quality.picture_size(size), size));
     }
 
     /// Average `samples` frames of a frozen moment into one clean picture.

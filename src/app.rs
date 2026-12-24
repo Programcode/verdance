@@ -300,8 +300,7 @@ impl ApplicationHandler for App {
         let surface = instance.create_surface(window.clone()).unwrap();
         let gpu = Arc::new(Gpu::new(&instance, Some(&surface)));
         let size = window.inner_size();
-        let (width, height) = Quality::chosen(&gpu).output_size((size.width.max(1), size.height.max(1)));
-        let mut config = surface.get_default_config(&gpu.adapter, width, height).unwrap();
+        let mut config = surface.get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1)).unwrap();
         config.format = config.format.add_srgb_suffix();
         surface.configure(&gpu.device, &config);
         let (send, receive) = channel();
@@ -322,11 +321,10 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => self.capture_mouse(false),
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
                 let Some(screen) = &mut self.screen else { return };
-                let size = Quality::chosen(&screen.gpu).output_size((s.width, s.height));
-                (screen.config.width, screen.config.height) = size;
+                (screen.config.width, screen.config.height) = (s.width, s.height);
                 screen.surface.configure(&screen.gpu.device, &screen.config);
                 if let Some(world) = &mut self.world {
-                    world.renderer.resize(&screen.gpu, size);
+                    world.renderer.resize(&screen.gpu, (s.width, s.height));
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {

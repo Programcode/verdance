@@ -5,6 +5,8 @@ struct Hud {
     fill: f32,
     hint_alpha: f32,
     scale: f32,
+    // Plate pixels per design pixel.
+    fine: f32,
 };
 @group(0) @binding(0) var<uniform> hud: Hud;
 @group(0) @binding(1) var plate: texture_2d<f32>;
@@ -39,6 +41,12 @@ fn ink(line: f32, shade: f32, alpha: f32) -> vec4f {
     return vec4f(vec3f(0.96, 0.95, 0.90) * line * alpha, a);
 }
 
+fn letters(at: vec2f) -> f32 {
+    let inside = all(abs(at) < PLATE * 0.5);
+    let uv = (at + PLATE * 0.5) * hud.fine / vec2f(textureDimensions(plate));
+    return textureSampleLevel(plate, smooth_sampler, uv, 0.0).r * f32(inside);
+}
+
 @fragment
 fn fs(in: Quad) -> @location(0) vec4f {
     let px = 1.0 / hud.scale;
@@ -53,14 +61,12 @@ fn fs(in: Quad) -> @location(0) vec4f {
         let shade = 1.0 - smoothstep(0.0, 7.0, abs(r - radius));
         return ink(max(thin * 0.75, swept), shade * 0.7, hud.ring_alpha);
     }
-    let uv = in.at / PLATE + 0.5;
-    let inside = f32(all(uv > vec2f(0.0)) && all(uv < vec2f(1.0)));
-    let line = textureSampleLevel(plate, smooth_sampler, uv, 0.0).r * inside;
+    let line = letters(in.at);
     var shade = 0.0;
     for (var i = 0; i < 12; i++) {
         let a = f32(i) * 2.39996;
         let o = vec2f(cos(a), sin(a)) * (1.5 + f32(i) * 0.6);
-        shade += textureSampleLevel(plate, smooth_sampler, (in.at + o) / PLATE + 0.5, 0.0).r;
+        shade += letters(in.at + o);
     }
     return ink(line, min(shade / 5.0, 1.0), hud.hint_alpha);
 }

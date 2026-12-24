@@ -2,10 +2,10 @@
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Quality {
-    /// Share of the output resolution the scene is drawn at. The temporal filter makes up the rest.
+    /// Share of the picture's resolution the scene is drawn at. The temporal filter makes up the rest.
     pub render_scale: f32,
-    /// Most pixels a Mac's window is drawn with. A Retina screen has three times as many, and the
-    /// system scales the picture up to it for free.
+    /// Most pixels the picture is made with. A Retina screen has three to four times as many, and
+    /// one last pass stretches the picture over them.
     pub most_pixels: u32,
     pub shadow_resolution: u32,
     pub shadow_levels: usize,
@@ -39,18 +39,19 @@ impl Quality {
     };
 
     /// The picture to make for a window of this size.
-    pub fn output_size(&self, window: (u32, u32)) -> (u32, u32) {
+    pub fn picture_size(&self, window: (u32, u32)) -> (u32, u32) {
         let pixels = window.0 as f32 * window.1 as f32;
-        if !cfg!(target_os = "macos") || pixels <= self.most_pixels as f32 {
+        if pixels <= self.most_pixels as f32 {
             return window;
         }
         let shrink = (self.most_pixels as f32 / pixels).sqrt();
         ((window.0 as f32 * shrink) as u32, (window.1 as f32 * shrink) as u32)
     }
 
-    pub fn drawn_size(&self, output: (u32, u32)) -> (u32, u32) {
+    pub fn drawn_size(&self, window: (u32, u32)) -> (u32, u32) {
+        let picture = self.picture_size(window);
         let scale = |v: u32| ((v as f32 * self.render_scale).round() as u32).max(1);
-        (scale(output.0), scale(output.1))
+        (scale(picture.0), scale(picture.1))
     }
 
     /// Macs and graphics built into the processor start on `laptop`. `VERDANCE_QUALITY=laptop` or
