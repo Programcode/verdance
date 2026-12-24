@@ -275,6 +275,66 @@ fn torn_root(b: &mut Builder, rng: &mut Rng, mut p: Vec3, mut d: Vec3, r: f32, l
     }
 }
 
+/// A long sliver of torn wood, pale towards its point. `across` is the way it is wide.
+fn splinter(b: &mut Builder, rng: &mut Rng, at: Vec3, d: Vec3, across: Vec3, len: f32, wide: f32, lod: usize) {
+    let mut part = Builder::default();
+    let kink = rng.dir() * len * 0.05;
+    let (phase, tone) = (rng.f(), rng.range(0.8, 1.25));
+    let thin = across.cross(d).normalize_or(Vec3::Y) * 0.45;
+    let rings: &[f32] = if lod == 0 { &[0.0, 0.5] } else { &[0.0] };
+    for &t in rings {
+        for c in 0..=4 {
+            let (sn, cs) = (c as f32 / 4.0 * TAU).sin_cos();
+            let out = across * cs + thin * sn;
+            part.push(V {
+                p: at + d * len * t + kink * t + out * wide * (1.0 - 0.45 * t),
+                n: out.normalize(),
+                uv: Vec2::new(phase + c as f32 * 0.12, t * len),
+                layer: layer::WOOD,
+                tint: Vec3::new(1.15, 1.0, 0.85) * tone * (1.0 + 0.5 * t),
+                ao: mix(0.55, 1.0, t.max(0.3)),
+                ..V::default()
+            });
+        }
+    }
+    let rows = rings.len() as u32 - 1;
+    if rows > 0 {
+        part.grid(0, 4, rows, false);
+    }
+    for c in 0..4 {
+        let last = part.verts[(rows * 5 + c) as usize];
+        let tip = part.push(V {
+            p: at + d * len + kink,
+            uv: Vec2::new(phase + c as f32 * 0.12 + 0.06, len),
+            tint: Vec3::new(1.95, 1.75, 1.5) * tone.min(1.0),
+            ao: 1.0,
+            ..last
+        });
+        part.solid.extend([rows * 5 + c, rows * 5 + c + 1, tip]);
+    }
+    orient(&mut part);
+    b.append(&part);
+}
+
+/// What is left of a branch as thick as a tree, snapped off.
+fn stub(b: &mut Builder, rng: &mut Rng, at: Vec3, d: Vec3, r: f32, len: f32, lod: usize) {
+    let bend = rng.dir() * 0.6;
+    let mut p = at - d * r;
+    let mut path = Vec::new();
+    for t in [0.0f32, 0.25, 0.6, 1.0] {
+        path.push(Knot { p, r: r * mix(1.0, 0.72, t) + r * 0.7 * (1.0 - t * 4.0).max(0.0), sway: 0.0 });
+        p += (d + bend * t).normalize() * (len + r) * 0.35;
+    }
+    let (end, d) = (path[3].p, (path[3].p - path[2].p).normalize());
+    b.tube(&path, [9, 6, 5][lod], layer::BARK, 2.0, rng.f(), |v| v.ao = 0.9);
+    let side = perp(d);
+    for i in 0..[9, 6, 3][lod] {
+        let out = turn(side, d, i as f32 * 2.3999);
+        let (long, wide) = (rng.range(0.4, 1.5) * r * 2.0, r * rng.range(0.2, 0.4));
+        splinter(b, rng, end + out * r * 0.45 - d * 0.1, (d + out * 0.12).normalize(), d.cross(out), long, wide, lod.max(1));
+    }
+}
+
 fn fallen_giant(seed: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let len = rng.range(24.0, 32.0);
@@ -290,6 +350,17 @@ fn fallen_giant(seed: u32) -> Built {
         Vec3::new((t - 0.5) * len, y, bow * (1.0 - (2.0 * t - 1.0).powi(2)))
     };
     // Board roots still swell the foot of the trunk, which spreads into a ragged plate of earth and roots.
+    // Cords of bark run the length of the log with sharp furrows between: 0 in a furrow, 1 on a crest.
+    let cord = |along: f32, a: f32| {
+        let q = Vec3::new(along * 0.16, a.cos() * 1.2, a.sin() * 1.2);
+        (a * 5.5 + 1.5 * noise3(q, seed + 31) + along * 0.03).sin().abs()
+    };
+    // Moss lies in cushions on top and runs down the sides in tongues. Between them the bark is bare.
+    let mossy = |along: f32, a: f32| {
+        let q = Vec3::new(along * 0.42, a.cos() * 1.1, a.sin() * 1.1);
+        let patch = 1.5 * fbm3(q, 3, seed + 33) + 0.5 * noise3(Vec3::new(along * 1.5, a.cos() * 3.0, a.sin() * 3.0), seed + 34);
+        smooth(0.34, 0.62, 0.80 * a.sin() + patch - 0.22 * cord(along, a) + 0.10)
+    };
     let skin = |t: f32, a: f32| {
         let along = t * len;
         let mut r = taper(t);
@@ -302,7 +373,10 @@ fn fallen_giant(seed: u32) -> Built {
         let ragged = 0.75 + 0.9 * fbm3(rim * 1.3, 2, seed + 21) + 0.42 * fbm3(rim * 4.5, 2, seed + 22);
         r += r0 * 1.2 * (ragged / 1.2).tanh() * (1.0 - along.max(0.0) / 2.2).max(0.0).powi(3);
         let q = Vec3::new(along * 0.35, a.cos() * 1.8, a.sin() * 1.8);
-        r *= 1.0 + 0.10 * fbm3(q, 4, seed) + 0.05 * (a * 9.0 + along * 0.5 + 2.0 * noise3(q, seed + 2)).sin();
+        let log = smooth(0.0, 3.5, along);
+        let swell = 0.05 * (a * 9.0 + along * 0.5 + 2.0 * noise3(q, seed + 2)).sin();
+        r *= 1.0 + 0.10 * fbm3(q, 4, seed) + mix(swell, 0.17 * (cord(along, a).powf(0.7) - 0.75), log);
+        r += log * (0.12 + 0.08 * a.sin().max(0.0)) * mossy(along, a);
         mid(t) + Vec3::new(0.0, a.sin(), a.cos()) * r
     };
     // How far the packed earth stands out from the foot, `k` from its edge inwards.
@@ -315,9 +389,9 @@ fn fallen_giant(seed: u32) -> Built {
     let mut lamps = Vec::new();
     for lod in 0..3usize {
         let mut b = Builder::default();
-        let (cols, rows) = [(80u32, 52u32), (28, 22), (12, 8)][lod];
-        let torn = |a: f32| 0.05 * noise3(Vec3::new(a.cos() * 3.0, a.sin() * 3.0, 4.0), seed + 7)
-            + 0.02 * noise3(Vec3::new(a.cos() * 11.0, a.sin() * 11.0, 4.0), seed + 8);
+        let (cols, rows) = [(88u32, 58u32), (44, 28), (33, 13)][lod];
+        // It broke from the top down, so the underside reaches further out.
+        let torn = |a: f32| 0.012 * noise3(Vec3::new(a.cos() * 2.5, a.sin() * 2.5, 4.0), seed + 7) - 0.022 * a.sin() - 0.01;
         for i in 0..=rows {
             let t0 = (i as f32 / rows as f32).powf(1.25);
             for c in 0..=cols {
@@ -333,6 +407,7 @@ fn fallen_giant(seed: u32) -> Built {
         }
         b.grid(0, cols, rows, false);
         face(&mut b, |v| Vec3::new(0.0, v.p.y - r0, v.p.z - bow * 0.5));
+        let shell = b.verts.len();
         // The root end: a wall of packed earth and root stumps, bulging out.
         let mut wall = Builder::default();
         let rings = [9u32, 4, 2][lod];
@@ -355,31 +430,46 @@ fn fallen_giant(seed: u32) -> Built {
         wall.grid(0, cols, rings, false);
         face(&mut wall, |_| -Vec3::X);
         b.append(&wall);
-        // The hollow, broken end.
+        // The broken end: a thick wall of torn wood around a rotten hollow that runs deep into the log.
         let mut hollow = Builder::default();
-        let rings = [6u32, 3, 1][lod];
-        for i in 0..=rings {
-            let k = i as f32 / rings as f32;
+        let steps: &[f32] = [&[0.0, 0.12, 0.25, 0.38, 0.5, 0.7, 0.99, 1.0][..], &[0.0, 0.2, 0.38, 0.55, 0.99, 1.0], &[0.0, 0.38, 0.99, 1.0]][lod];
+        for &k in steps {
             for c in 0..=cols {
                 let a = c as f32 / cols as f32 * TAU;
                 let rim = skin(1.0 + torn(a), a);
                 let m = mid(1.0);
                 let ray = Vec3::new(0.0, a.sin(), a.cos());
-                let shrink = 1.0 - 0.24 * smooth(0.0, 0.2, k) - 0.22 * smooth(0.3, 1.0, k) - 0.5 * smooth(0.94, 1.0, k);
-                let p = m + (rim - m).with_x(0.0) * shrink + Vec3::X * ((rim.x - m.x) * (1.0 - k) - 5.0 * smooth(0.12, 1.0, k));
+                let across = smooth(0.0, 0.38, k);
+                let deep = smooth(0.38, 1.0, k);
+                let rot = 0.10 * noise3(ray * 2.2 + Vec3::X * k * 2.0, seed + 35);
+                let shrink = (1.0 - (0.40 + rot) * across - 0.14 * deep) * if k == 1.0 { 0.0 } else { 1.0 };
+                let chewed = across * (0.35 + 0.5 * noise3(ray * 5.0 + Vec3::X * k * 3.0, seed + 36));
                 hollow.push(V {
-                    p,
-                    n: (Vec3::X * (1.0 - k) - ray * smooth(0.0, 0.3, k)).normalize_or(Vec3::X),
+                    p: m + (rim - m).with_x(0.0) * shrink + Vec3::X * (rim.x - m.x - chewed - 6.0 * deep),
                     uv: Vec2::new(c as f32 / cols as f32 * 8.0, k * 3.0),
                     layer: layer::WOOD,
-                    ao: mix(0.9, 0.05, k),
+                    tint: Vec3::new(1.6, 1.4, 1.2).lerp(Vec3::new(0.5, 0.40, 0.33), smooth(0.25, 0.6, k)),
+                    ao: mix(0.95, 0.03, smooth(0.25, 0.8, k)),
                     ..V::default()
                 });
             }
         }
-        hollow.grid(0, cols, rings, false);
-        orient(&mut hollow);
+        hollow.grid(0, cols, steps.len() as u32 - 1, false);
+        face(&mut hollow, |v| Vec3::X + (mid(1.0) - v.p).with_x(0.0));
         b.append(&hollow);
+        // Splinters of every length stand around it, the longest first and mostly low down.
+        for i in 0..[52, 30, 17][lod] {
+            let mut rng = Rng::new(seed, 300 + i);
+            let long = i < 17;
+            let a = if long { 4.4 + rng.signed() * 2.2 } else { rng.angle() };
+            let edge = skin(1.0 + torn(a), a);
+            let ray = Vec3::new(0.0, a.sin(), a.cos());
+            let at = edge - (edge - mid(1.0)).with_x(0.0) * rng.range(0.05, 0.36) - Vec3::X * 0.35;
+            let d = (Vec3::X + ray * rng.range(-0.15, 0.22) + rng.dir() * 0.18).normalize();
+            let reach = if long { mix(0.6, 2.1, rng.f().powi(2)) } else { rng.range(0.25, 0.9) };
+            let wide = if long { rng.range(0.10, 0.24) } else { rng.range(0.06, 0.14) };
+            splinter(&mut b, &mut rng, at, d, Vec3::X.cross(ray), reach + 0.35, wide, lod);
+        }
         // The torn-up root plate: roots crawl over the earth and reach past its edge.
         for i in (0..30).step_by([1, 1, 2][lod]) {
             let mut rng = Rng::new(seed, 100 + i);
@@ -394,17 +484,43 @@ fn fallen_giant(seed: u32) -> Built {
             torn_root(&mut b, &mut rng, p, d, r, len, 0, lod);
         }
         let mut rng = Rng::new(seed, 3);
-        for v in &mut b.verts {
-            if v.layer == layer::BARK {
+        // Stubs of great branches, and one dead limb that still has its twigs.
+        for (i, (t, a, r, long)) in [(0.63, 1.15, 0.46, 1.5), (0.80, 2.30, 0.30, 1.1), (0.34, 0.80, 0.36, 0.9)].into_iter().enumerate() {
+            let mut rng = Rng::new(seed, 400 + i as u32);
+            let a = a + rng.signed() * 0.15;
+            let d = (Vec3::new(0.0, a.sin(), a.cos()) + Vec3::X * rng.range(0.5, 1.0)).normalize();
+            let long = long * rng.range(0.85, 1.15);
+            stub(&mut b, &mut rng, skin(t, a), d, r, long, lod);
+        }
+        let mut limb = Rng::new(seed, 410);
+        torn_root(&mut b, &mut limb, skin(0.47, 1.5) - Vec3::Y * 0.2, Vec3::new(0.55, 1.0, 0.25).normalize(), 0.20, 3.4, 1, lod);
+        for (i, v) in b.verts.iter_mut().enumerate() {
+            if i < shell {
+                let c = i as u32 % (cols + 1);
+                let a = c as f32 / cols as f32 * TAU;
+                let along = ((v.p.x / len + 0.5) * len).max(0.0);
+                let (cord, moss) = (cord(along, a), mossy(along, a));
+                let foot = smooth(4.0, 1.0, along);
+                v.moss = mix(moss, moss_on(v, seed, -0.25), foot);
+                // Bare bark is dark and wet, a little paler on the crests. Moss is young and bright in one place, old in another.
+                let age = 0.5 + 0.9 * fbm3(v.p * 0.55, 3, seed + 37);
+                let bark = Vec3::new(0.38, 0.32, 0.30).lerp(Vec3::new(0.84, 0.72, 0.68), smooth(0.35, 0.95, cord));
+                let green = Vec3::new(0.50, 0.62, 0.50).lerp(Vec3::new(1.15, 1.10, 0.75), age.clamp(0.0, 1.0));
+                v.tint = bark.lerp(green, v.moss);
+                let furrow = mix(0.32, 1.0, smooth(0.0, 0.55, cord));
+                v.ao = mix(furrow, 1.0, 0.5 * v.moss.max(foot)) * mix(0.45, 1.0, smooth(-0.8, 0.55, a.sin()));
+            } else if v.layer == layer::BARK {
                 v.moss = moss_on(v, seed, 0.10);
                 v.tint = Vec3::splat(0.85);
             }
         }
-        // A garden along the back.
-        for i in 0..[46, 20, 7][lod] {
-            let (t, a) = (rng.range(0.06, 0.97), std::f32::consts::FRAC_PI_2 + rng.signed() * 0.95);
+        // Gardens along the back, in a few places where enough earth has gathered.
+        for i in 0..[46, 24, 13][lod] {
+            let mut rng = Rng::new(seed, 500 + i);
+            let nest = [0.82, 0.27, 0.55, 0.13, 0.71][i as usize % 5];
+            let (t, a) = (nest + rng.signed() * 0.05, std::f32::consts::FRAC_PI_2 + rng.signed() * 0.7);
             let p = skin(t, a) - Vec3::Y * 0.05;
-            let size = rng.range(0.5, 1.5);
+            let size = rng.range(0.7, 1.8) * [1.0, 1.1, 1.3][lod];
             match i % 9 {
                 4 => ember_rosette(&mut b, rng.u32(), p, size * 0.7, [12, 7, 5][lod], [2, 1, 1][lod]),
                 _ => fern_rosette(&mut b, rng.u32(), p, size, [10, 6, 4][lod], [4, 2, 1][lod]),
@@ -447,7 +563,7 @@ fn fallen_giant(seed: u32) -> Built {
         if lod < 2 {
             for k in 0..4 {
                 let p = Vec3::new(0.5 * len - 1.0 - k as f32 * 1.1, 0.0, mid(1.0).z + rng.signed() * 0.6);
-                let floor = mid(1.0).y - taper(1.0) * 0.66;
+                let floor = mid(1.0).y - taper(1.0) * 0.50;
                 let tall = rng.range(0.18, 0.42);
                 trumpets(&mut b, rng.u32(), p.with_y(floor), tall, 6, lod);
                 if lod == 0 {
