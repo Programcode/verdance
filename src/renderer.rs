@@ -430,6 +430,54 @@ impl Renderer {
 
     /// Use everything that is made after the first view once, where nobody sees it. Drivers finish a pipeline or make room
     /// for a buffer when it is first used, and that held the way down for a fifth of a second at the first trees.
+    pub fn use_rest_split(&self, gpu: &Gpu) {
+        let alone = |name: &str, draw: &dyn Fn(&mut wgpu::CommandEncoder)| {
+            let mut both = [0.0; 2];
+            for ms in &mut both {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                draw(&mut encoder);
+                let start = Instant::now();
+                gpu.queue.submit([encoder.finish()]);
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                *ms = start.elapsed().as_secs_f64() * 1e3;
+            }
+            println!("     {name}: {:.0} ms, again {:.0}", both[0], both[1]);
+        };
+        let lit = |name: &str, touch: &dyn Fn(&mut wgpu::RenderPass<'_>)| alone(name, &|encoder| {
+            let mut pass = opaque_pass(encoder, &self.corner, true);
+            pass.set_bind_group(0, &self.globals.bind_group, &[]);
+            pass.set_bind_group(1, &self.shadow.bind_group, &[]);
+            touch(&mut pass);
+        });
+        lit("nothing", &|_| ());
+        lit("forest", &|p| self.forest.touch(p));
+        lit("life", &|p| self.life.touch(p));
+        lit("lander", &|p| self.lander.touch(p));
+        lit("ship", &|p| self.ship.touch(p));
+        lit("props", &|p| self.props.touch(p));
+        lit("moon, ember, rocks", &|p| self.terrain.touch(p));
+        lit("water", &|p| self.water.touch(&self.terrain, p));
+        let dark = |name: &str, touch: &dyn Fn(&mut wgpu::RenderPass<'_>)| alone(name, &|encoder| {
+            let mut pass = self.shadow.corner(&self.globals, encoder);
+            touch(&mut pass);
+        });
+        dark("shadow nothing", &|_| ());
+        dark("shadow forest", &|p| self.forest.touch_shadows(p));
+        dark("shadow lander", &|p| self.lander.touch_shadow(p));
+        dark("shadow ship", &|p| self.ship.touch_shadow(p));
+        dark("shadow props", &|p| self.props.touch_shadow(p));
+        dark("shadow rocks", &|p| self.terrain.rocks.touch_shadow(p));
+        let flat = |name: &str, touch: &dyn Fn(&mut wgpu::RenderPass<'_>)| alone(name, &|encoder| {
+            let mut pass = color_pass(encoder, "corner", &self.corner.hdr, wgpu::LoadOp::Load);
+            pass.set_bind_group(0, &self.globals.bind_group, &[]);
+            touch(&mut pass);
+        });
+        flat("smoke", &|p| self.smoke.touch(p));
+        flat("rain", &|p| self.rain.touch(p));
+        flat("light", &|p| self.light.touch(&self.shadow, p));
+        flat("frost", &|p| self.ship.touch_frost(gpu, &self.targets, p));
+    }
+
     pub fn use_rest(&self, gpu: &Gpu) {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.keep_at_hand(&mut encoder);

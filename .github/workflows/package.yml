@@ -159,7 +159,7 @@ jobs:
       - name: First frames
         run: |
           cargo build --profile fast --example first
-          for k in 1 2; do for how in split whole; do for heat in new again; do
+          for k in 1 2 3; do for how in split; do for heat in new again; do
             echo "== $how, shaders $heat, round $k"; SALT=$k$([ $how = split ] && echo 1 || echo 2) ./target/fast/examples/first $how
           done; done; done | tee numbers/first.txt
       - uses: actions/upload-artifact@v7
