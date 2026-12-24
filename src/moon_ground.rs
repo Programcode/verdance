@@ -291,6 +291,9 @@ impl MoonGround {
 const SUMMITS: [(f64, f64, f64); 8] =
     [(-57.0, 260.0, 900.0), (-41.0, 340.0, 1_250.0), (-26.0, 520.0, 1_500.0), (-17.5, 230.0, 800.0), (19.0, 300.0, 1_000.0), (30.0, 470.0, 1_450.0), (38.5, 280.0, 850.0), (54.0, 380.0, 1_200.0)];
 
+/// The peaks in the middle: metres right of it and onward, height, foot, and how much longer than wide.
+const PEAKS: [(f64, f64, f64, f64, f64); 3] = [(-260.0, 120.0, 960.0, 1_150.0, 1.35), (760.0, 330.0, 610.0, 850.0, 1.2), (-1_150.0, -160.0, 330.0, 620.0, 1.3)];
+
 impl Young {
     /// What this crater adds to the ground: height, rise over run in world axes, and bright dust.
     fn at(&self, dir: DVec3, moon: f64, min_wavelength: f64) -> (f64, DVec3, f32) {
@@ -320,18 +323,28 @@ impl Young {
             height -= DEEP * (1.0 - left.powf(1.25));
             slope += DEEP / WIDE * 1.25 * left.powf(0.25) * (1.0 + 0.72 * slabs * turn.cos()) * soft;
         }
-        // Rock that sprang back in the middle: two low, lumpy hills.
-        for (east, north, tall, wide) in [(-420.0, 260.0, 300.0, 900.0), (520.0, -330.0, 190.0, 700.0)] {
-            let r = (away - self.right * east - self.onward * north).length() / wide;
+        let mut lean = DVec3::ZERO;
+        // Rock that sprang back in the middle: a sharp peak and a lower one beside it, tall enough to catch the sun while the
+        // floor lies in the shadow of the wall. They share a ridge, so the higher ground wins instead of adding up.
+        let mut middle = 0.0;
+        for (right, onward, tall, wide, long) in PEAKS {
+            let from = away - self.right * right - self.onward * onward;
+            let (along, across) = (from.dot(self.right) * 0.94 + from.dot(self.onward) * 0.34, from.dot(self.onward) * 0.94 - from.dot(self.right) * 0.34);
+            let r = (along / long).hypot(across) / wide;
             if r < 1.0 {
-                let lumpy = 1.0 + 0.30 * at(p, 700.0, 764) * seen(700.0);
-                height += tall * (1.0 - r * r).powi(2) * lumpy;
+                let rough = smoothstep(0.02, 0.35, r) * (0.34 * at(p, 640.0, 764).abs() * seen(640.0) + 0.13 * at(p, 230.0, 768).abs() * seen(230.0));
+                let left = 1.0 - r;
+                let h = tall * ((left * left + 0.0002).sqrt() - 0.014).max(0.0).powf(1.2) * (1.0 - rough);
+                if h > middle {
+                    middle = h;
+                    lean = from / -from.length().max(1.0) * (tall / wide * 1.2 * left.powf(0.2));
+                }
             }
         }
+        height += middle;
         // The rim: low waves all round, and summits left and right of the planet.
         let crest = smoothstep(-1_500.0, -150.0, inward) * smoothstep(900.0, 100.0, inward) * free;
         height += crest * (70.0 * at(p, 1_700.0, 765) + 30.0 * at(p, 560.0, 766) * seen(560.0));
-        let mut lean = DVec3::ZERO;
         for (degrees, tall, wide) in SUMMITS {
             let (s, c) = f64::to_radians(degrees).sin_cos();
             // Along that line of sight to where it meets the rim again.
