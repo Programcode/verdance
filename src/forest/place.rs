@@ -10,6 +10,7 @@ use crate::shadow::Glow;
 use crate::planet::{PLANET_RADIUS, Planet, Surface, east_north_up};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Quat, Vec3, Vec4};
+use std::collections::HashMap;
 use std::f64::consts::FRAC_PI_4;
 
 /// What placement needs to know about one plant shape.
@@ -95,6 +96,13 @@ pub fn kind_range(kind: Kind) -> f64 {
     };
     LAYERS[layer].range
 }
+
+/// Metres no single cliff or spire rises above the ground beside it.
+const CLIFF: f64 = 3000.0;
+
+/// Ground heights in the middle of the squares one layer's last search looked at. The next search, a few steps on, wants
+/// nearly all of them again. Working them all out cost up to 40 ms in the first frame off the ground after a long walk.
+pub type Heights = HashMap<(u8, i64, i64), f64>;
 
 /// A cell filled with plants, ready to upload.
 pub struct Patch {
@@ -510,9 +518,10 @@ impl Placement {
     }
 
     /// Cells of `layer` that come within `range` metres of `eye`, with the distance to each.
-    pub fn cells_near(&self, planet: &Planet, layer: usize, eye: DVec3, range: f64, out: &mut Vec<(CellId, f64)>) {
+    pub fn cells_near(&self, planet: &Planet, layer: usize, eye: DVec3, range: f64, known: &mut Heights, out: &mut Vec<(CellId, f64)>) {
         let l = &LAYERS[layer];
         let dir = eye.normalize();
+        let before = std::mem::take(known);
         // Higher than any mountain plus the range: nothing to look for.
         if eye.length() - PLANET_RADIUS - 9500.0 > range {
             return;
@@ -520,6 +529,11 @@ impl Placement {
         let n = 1i64 << l.cell;
         let (face, u, v) = cube_uv(dir, l.cell);
         let size = square_size(l.cell);
+        // Nor from so high above the ground that no slope or cliff reaches up here within the range.
+        let across = range + size * 0.72 + l.tallest;
+        if eye.length() - PLANET_RADIUS - planet.height(dir, size.max(60.0)) > across * 4.0 + CLIFF {
+            return;
+        }
         // Squares shrink towards cube corners, to 0.7 at worst.
         let reach = (range / (size * 0.7)).ceil() as i64 + 1;
         let (cu, cv) = (u.floor() as i64, v.floor() as i64);
@@ -529,7 +543,9 @@ impl Placement {
                 if mid.distance(dir) * PLANET_RADIUS - size * 0.72 > range {
                     continue;
                 }
-                let ground = mid * (PLANET_RADIUS + planet.height(mid, size.max(60.0)));
+                let height = before.get(&(face, x, y)).copied().unwrap_or_else(|| planet.height(mid, size.max(60.0)));
+                known.insert((face, x, y), height);
+                let ground = mid * (PLANET_RADIUS + height);
                 let near = (ground.distance(eye) - size * 0.72 - l.tallest).max(0.0);
                 if near > range {
                     continue;
