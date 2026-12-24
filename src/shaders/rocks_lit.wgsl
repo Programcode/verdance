@@ -35,7 +35,7 @@ fn rock_fs(in: RockOut) -> @location(0) vec4f {
     let n = normalize(turned_by(in.turn, g.n));
     // Dust settles on top and splashes up the foot.
     let dusty = saturate(smoothstep(0.55, 0.95, dot(shape, up)) + smoothstep(0.1, 0.5, in.low) * 0.6 - g.height * 0.4);
-    let albedo = mix(vec3f(0.30, 0.285, 0.265) * (0.55 + 0.75 * g.height), vec3f(0.36, 0.335, 0.30), dusty);
+    let albedo = mix(moon_albedo(0.45, 0.0, 0.35) * (0.60 + 0.80 * g.height), moon_albedo(0.65, 0.0, 0.0), dusty);
     let lie = normalize(mix(shape, up, 0.35 * dusty));
     return moon_light(in.pos, v, lie, n, albedo, g.open * (1.0 - 0.5 * smoothstep(-0.2, 0.5, in.low)), 1.0, 0.0);
 }
