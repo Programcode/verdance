@@ -242,8 +242,7 @@ pub fn run(args: &[String]) {
         let file = format!("{name}.{}", if o.jpeg { "jpg" } else { "png" });
         save(&picture, &o.out.join(&file));
 
-        let dir = view.eye.normalize();
-        let ground = planet.height(dir, 0.0);
+        let (body, dir, ground) = trip.ground(view.eye);
         let metrics = FrameMetrics {
             file,
             frame,
@@ -257,8 +256,9 @@ pub fn run(args: &[String]) {
             terrain: renderer.terrain.stats.clone(),
             plants_missing: renderer.forest.missing(),
             trunk_m: trip.on_foot(seconds).then(|| trip.nearest_trunk(view.eye)).flatten(),
-            foot_gap_m: (trip.on_foot(seconds) && !o.moon)
-                .then(|| renderer.terrain.drawn_height(dir).map(|h| h - ground))
+            foot_gap_m: trip
+                .on_foot(seconds)
+                .then(|| renderer.terrain.drawn_height_on(body, dir).map(|h| h - ground))
                 .flatten(),
         };
         println!(

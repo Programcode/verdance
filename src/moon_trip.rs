@@ -7,7 +7,7 @@
 use glam::{DQuat, DVec3};
 
 use crate::body::Bodies;
-use crate::flight::{Ground, MOON, PLANET, Player, World};
+use crate::flight::{MOON, PLANET, Player, World};
 use crate::pilot::{MoonPilot, MoonStage};
 use crate::trip::{Script, Sun};
 use crate::view::View;
@@ -73,11 +73,11 @@ impl Script for MoonTrip {
         let height = |m: &Moment| list[m.body].altitude(m.eye);
         let first = |test: &dyn Fn(&Moment) -> bool| self.moments.iter().position(test).map(|i| i as f64 * TICK);
         match name {
-            "moonrise" => first(&|m| m.stage == Cross && height(m) > 710.0),
+            "moonrise" => first(&|m| m.stage == Cross && height(m) > 1_090.0),
             "crossing" => first(&|m| m.stage == Cross && height(m) > 1.15e7),
             "moonfall" => first(&|m| m.stage == Cross && m.body == MOON && height(m) < 90_000.0),
             "moonland" => first(&|m| m.stage == Regard).map(|t| t + 5.5),
-            "lookback" => first(&|m| m.stage == LookBack).map(|t| t + 7.0),
+            "lookback" => first(&|m| m.stage == LookBack).map(|t| t + 8.0),
             _ => None,
         }
     }
@@ -111,9 +111,14 @@ impl Script for MoonTrip {
     }
 
     fn clearance(&self, eye: DVec3) -> f64 {
+        self.bodies.nearest(eye).altitude(eye) - self.ground(eye).2
+    }
+
+    fn ground(&self, eye: DVec3) -> (usize, DVec3, f64) {
         let list = self.bodies.list();
-        let body = &list[if std::ptr::addr_eq(self.bodies.nearest(eye), &*list[MOON]) { MOON } else { PLANET }];
-        body.altitude(eye) - Ground::of(&**body).height(body.up(eye))
+        let body = if list[MOON].altitude(eye) < list[PLANET].altitude(eye) { MOON } else { PLANET };
+        let dir = list[body].up(eye);
+        (body, dir, list[body].height(dir, 0.0))
     }
 
     fn distance(&self, eye: DVec3) -> f64 {

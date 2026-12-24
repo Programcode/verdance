@@ -193,16 +193,22 @@ impl MoonPilot {
         // Towards the planet along the ground, and to the left of that.
         let onward = tangent(to(list[PLANET].center()), up);
         let left = up.cross(onward);
-        // The ground falls away 15 m from the lander.
-        let edge = p.lander().0 + left * 7.0 + onward * 11.0 + up * 1.7;
+        // On the crest, where the crater opens up below and there is still ground in front.
+        let edge = p.lander().0 + left * 20.0 + onward * 27.0;
         let height = list[p.body()].altitude(eye);
         let gaze = match self.stage {
             FindMoon => Some(to(list[MOON].center())),
             Cross if p.body() == PLANET && WORLD_IN_VIEW.contains(&height) => Some(to(list[PLANET].center())),
-            Stroll => Some((left * 0.5 - onward - up * 0.08).normalize()),
+            // Round the lander's side, then straight back.
+            Stroll => {
+                let past = (eye - p.lander().0).dot(onward) < -3.0;
+                let way = p.lander().0 + if past { left * 4.0 - onward * 40.0 } else { left * 6.0 - onward * 5.0 };
+                Some((tangent(to(way), up) - up * 0.08).normalize())
+            }
             Regard => Some(to(p.lander().0 + up * 4.5)),
             Lope => Some((tangent(to(edge), up) - up * 0.08).normalize()),
-            LookBack => Some((onward + up * 0.2).normalize()),
+            // The planet right of the middle, the sunlit wall curving round to it.
+            LookBack => Some((onward + left * 0.22 + up * 0.1).normalize()),
             Return => Some(tangent(to(p.lander().0), up)),
             FindHome => Some(to(list[PLANET].center())),
             _ => None,
@@ -210,7 +216,7 @@ impl MoonPilot {
         let wanted = gaze.map_or(DVec2::ZERO, |g| (face(p, g) * 1.8).clamp_length_max(0.9));
         self.pan += (wanted - self.pan) * (1.0 - (-dt / 0.3).exp());
         // Hands off lets the view drift back to where the course points.
-        let look = if gaze.is_some() { self.pan * dt } else { DVec2::ZERO };
+        let look = if gaze.is_some() || self.pan.length() > 0.004 { self.pan * dt } else { DVec2::ZERO };
         let aimed = matches!(p.aim(), Some(Aim::Across { .. }));
         let walk = Controls { travel: dvec2(0.0, 1.0), ..idle };
         let (done, controls) = match self.stage {
@@ -225,9 +231,9 @@ impl MoonPilot {
             Lope => {
                 let there = (edge - eye).dot(onward) < 2.5;
                 let leap = Controls { fast: t > 4.0, jump: (6.0..6.2).contains(&t), ..walk };
-                (there || t > 25.0, if t > 1.5 && !there { leap } else { idle })
+                (there || t > 35.0, if t > 1.5 && !there { leap } else { idle })
             }
-            LookBack => (t > 9.0, idle),
+            LookBack => (t > 11.0, idle),
             Return => (p.near_lander(), if t > 2.5 { walk } else { idle }),
             GetIn => (p.parked(), tap),
             Rest => (t > 6.0, idle),

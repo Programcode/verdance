@@ -40,6 +40,9 @@ pub trait Script: Send + Sync {
     fn chapter(&self, time: f64) -> &'static str;
     /// Metres above the ground straight below.
     fn clearance(&self, eye: DVec3) -> f64;
+    /// Which body is below, by its place in `Bodies::list`, the way up from it, and the
+    /// height of its ground.
+    fn ground(&self, eye: DVec3) -> (usize, DVec3, f64);
     /// Metres along the ground to the landing.
     fn distance(&self, eye: DVec3) -> f64;
     fn on_foot(&self, time: f64) -> bool;
@@ -67,6 +70,10 @@ impl Script for Trip<'_> {
     }
     fn clearance(&self, eye: DVec3) -> f64 {
         self.clearance(eye)
+    }
+    fn ground(&self, eye: DVec3) -> (usize, DVec3, f64) {
+        let dir = eye.normalize();
+        (0, dir, self.planet.height(dir, 0.0))
     }
     fn distance(&self, eye: DVec3) -> f64 {
         self.distance(eye)

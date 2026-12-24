@@ -722,8 +722,11 @@ impl Player {
                 } else {
                     // Watch the ground come up, then turn to what stands over it.
                     let low = 1.0 - smooth((height - 1_200.0) / 30_000.0);
-                    let spot = (ground.point(landing) - position).normalize_or(-up);
-                    swing(spot, target, low, up)
+                    // From far out that is the whole body, and only then a place on it.
+                    let spot = ground.point(landing) * (1.0 - smooth((height - 1.0e6) / 7.0e6));
+                    let spot = (spot - position).normalize_or(-up);
+                    // Straight down has no level to turn about.
+                    if low > 0.0 { swing(spot, target, low, up) } else { spot }
                 };
                 ((towards * along - up * down * hold) * limit, target, pace * limit)
             }
