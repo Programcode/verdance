@@ -521,6 +521,16 @@ impl Ground for MoonGround {
     fn has_air(&self) -> bool {
         false
     }
+    fn gravity(&self) -> f64 {
+        1.62
+    }
+    /// The planet in the sky.
+    fn facing(&self) -> DVec3 {
+        -self.moon.center
+    }
+    fn painted(&self) -> bool {
+        true
+    }
     fn landing(&self) -> DVec3 {
         self.landing
     }

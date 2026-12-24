@@ -151,6 +151,9 @@ impl Ground for Hull {
     fn has_air(&self) -> bool {
         false
     }
+    fn gravity(&self) -> f64 {
+        9.8
+    }
     fn landing(&self) -> DVec3 {
         self.roof()
     }

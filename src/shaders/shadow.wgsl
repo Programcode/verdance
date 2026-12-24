@@ -66,6 +66,8 @@ fn shadow_tap(level: u32, uv: vec2f, depth: f32) -> f32 {
 
 // Away from the ground of whichever body `pos` is on.
 fn shadow_up(pos: vec3f) -> vec3f {
+    let ember = pos - frame.ember.xyz;
+    if dot(ember, ember) < 9.0 * frame.ember.w * frame.ember.w { return normalize(ember); }
     let moon = pos - frame.moon.xyz;
     return normalize(select(pos - frame.planet_center, moon, dot(moon, moon) < 9.0 * frame.moon.w * frame.moon.w));
 }

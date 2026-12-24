@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use verdance::gpu::Gpu;
-use verdance::moon_trip::MoonTrip;
+use verdance::away_trip::AwayTrip;
 use verdance::planet::Planet;
 use verdance::renderer::Renderer;
 use verdance::trip::{Script, Sun, Trip};
@@ -31,7 +31,7 @@ fn main() {
     let bodies = Sun::bodies(planet.clone());
     let on_moon = std::env::var_os("MOON").is_some();
     let trip: Box<dyn Script> =
-        if on_moon { Box::new(MoonTrip::new(bodies.clone())) } else { Box::new(Trip::through(&planet, &scene.forest.placement)) };
+        if on_moon { Box::new(AwayTrip::new(bodies.clone(), verdance::flight::MOON)) } else { Box::new(Trip::through(&planet, &scene.forest.placement)) };
     let view_at = |t: f64| trip.view(from + t);
     let first = view_at(0.0);
     let start = Instant::now();

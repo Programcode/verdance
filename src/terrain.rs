@@ -1,4 +1,4 @@
-//! Ground of the planet and its moon, each a cube-sphere quadtree that is refined by distance.
+//! Ground of every body, each a cube-sphere quadtree that is refined by distance.
 //!
 //! Every level of detail has a range. A tile is drawn at a level only inside that level's range,
 //! and each vertex slides onto the parent tile's surface before it reaches the range's edge, so
@@ -40,7 +40,7 @@ const QUAD_PIXELS: f64 = 8.0;
 const AHEAD: f64 = 1.1;
 /// Tiles are ordered for where the camera will be this many seconds from now.
 const FORESIGHT: f64 = 1.2;
-/// An airless body is drawn from this many of its radii away. Matches moon_ground.wgsl.
+/// A body the sky paints is drawn from this many of its radii away. Matches moon_ground.wgsl.
 const SHOWN: f64 = 9.0;
 /// Most tiles handed to the graphics card in one frame, about 150 KB each.
 const UPLOADS_PER_FRAME: usize = 6;
@@ -152,6 +152,12 @@ impl Globe {
         Focus::new(self.center + self.body.landmark() * self.radius, eye, self.body.altitude(eye))
     }
 
+    /// How many times further than usual each level reaches, seen from `eye`.
+    fn further(&self, eye: DVec3) -> f64 {
+        let t = ((self.body.altitude(eye) / self.radius - 0.08) / 0.4).clamp(0.0, 1.0);
+        1.0 + (self.body.detail_from_afar() - 1.0) * t * t * (3.0 - 2.0 * t)
+    }
+
     /// True when ground around `at` is behind the curve of this body.
     fn hides(&self, eye: DVec3, at: DVec3, radius: f64, top: f64) -> bool {
         below_horizon(eye - self.center, at - self.center, radius, top, self.radius - self.body.lowest())
@@ -159,9 +165,8 @@ impl Globe {
 }
 
 pub struct Terrain {
-    pipeline: wgpu::RenderPipeline,
-    /// For ground without air: grey dust, no sky light.
-    dust_pipeline: wgpu::RenderPipeline,
+    /// One for each body, in the order of `Bodies::list`.
+    pipelines: [wgpu::RenderPipeline; 3],
     pub rocks: rocks::Rocks,
     shadow_pipeline: wgpu::RenderPipeline,
     ground: wgpu::BindGroup,
@@ -284,8 +289,9 @@ impl Terrain {
         };
         let earth = || lit("terrain", &[include_str!("shaders/terrain.wgsl")]);
         let dust = || lit("moon ground", &[include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
-        let ((pipeline, dust_pipeline), ((shadow_pipeline, rocks), textures)) = both(
-            || both(earth, dust),
+        let fire = || lit("ember ground", &[include_str!("shaders/ember_light.wgsl"), include_str!("shaders/ember_ground.wgsl")]);
+        let ((earth, (dust, fire)), ((shadow_pipeline, rocks), textures)) = both(
+            || both(earth, || both(dust, fire)),
             || both(|| both(casting, || rocks::Rocks::new(gpu, &groups, &caster_groups)), || ground::create(gpu)),
         );
         let views = [&relief, &cover, &extra].map(|t| t.create_view(&Default::default()));
@@ -316,8 +322,7 @@ impl Terrain {
         gpu.queue.write_buffer(&indices, (SLOTS * index.len() * 2) as u64, bytemuck::cast_slice(&index));
 
         let mut terrain = Self {
-            pipeline,
-            dust_pipeline,
+            pipelines: [earth, dust, fire],
             rocks,
             shadow_pipeline,
             ground,
@@ -380,7 +385,7 @@ impl Terrain {
         self.eye = view.eye;
         for g in &mut self.globes {
             g.focus = g.focus(view.eye);
-            g.shown = g.body.has_air() || view.eye.distance(g.center) < SHOWN * g.radius;
+            g.shown = !g.body.painted() || view.eye.distance(g.center) < SHOWN * g.radius;
         }
         // Blend on the trip clock, or on real time while the clock is held.
         let step = self.last_update.map_or(0.0, |(at, clock)| {
@@ -418,8 +423,9 @@ impl Terrain {
 
         let instances: Vec<Instance> = self.drawn.iter().map(|d| self.instance(d.id)).collect();
         gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
-        let nearest = self.globes.iter().min_by(|a, b| a.body.altitude(self.eye).total_cmp(&b.body.altitude(self.eye)));
-        let strewn = self.rocks.update(gpu, &*nearest.expect("there is always a planet").body, self.eye);
+        let above = |n: &usize| self.globes[*n].body.altitude(self.eye);
+        let nearest = (0..self.globes.len()).min_by(|a, b| above(a).total_cmp(&above(b))).expect("there is always a planet");
+        let strewn = self.rocks.update(gpu, nearest, &*self.globes[nearest].body, self.eye);
         self.stats.tiles_loaded = self.tiles.len();
         self.stats.tiles_drawn = self.drawn.len();
         self.stats.finest_level = self.drawn.iter().map(|d| d.id.level).max().unwrap_or(0);
@@ -445,6 +451,7 @@ impl Terrain {
             }
             let mut inside: Vec<TileId> = (0..6).map(|face| TileId::root(n as u8, face)).collect();
             let focus_soon = g.focus(soon);
+            let reach = reach * g.further(self.eye);
             for level in 1..=g.finest {
                 let full = reach * tile_size(g.radius, level);
                 // Borders need the finer side fully turned into its parent and the coarser side not yet
@@ -573,7 +580,7 @@ impl Terrain {
         let coarse = |d: &Drawn| {
             let tile = &self.tiles[&d.id];
             let (finer, g) = (d.id.level + 1, &self.globes[d.id.body as usize]);
-            (0..4).filter(|q| d.quarters >> q & 1 == 1 && finer <= g.finest && tile.near[*q] < reach * tile_size(g.radius, finer) * 0.7).count()
+            (0..4).filter(|q| d.quarters >> q & 1 == 1 && finer <= g.finest && tile.near[*q] < reach * g.further(self.eye) * tile_size(g.radius, finer) * 0.7).count()
         };
         self.stats.quarters_coarse = self.drawn.iter().map(coarse).sum();
     }
@@ -797,15 +804,17 @@ impl Terrain {
         self.rocks.draw(pass);
     }
 
-    /// Use the moon's rocks and pipeline without drawing any. See `Renderer::keep_at_hand`.
+    /// Use the rocks and pipelines of the other bodies without drawing any. See `Renderer::keep_at_hand`.
     pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(2, &self.ground, &[]);
         self.rocks.touch(pass);
         self.bind_indices(pass, 0);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_vertex_buffer(1, self.instances.slice(..));
-        pass.set_pipeline(&self.dust_pipeline);
-        pass.draw_indexed(0..1, 0, 0..1);
+        for pipeline in &self.pipelines[1..] {
+            pass.set_pipeline(pipeline);
+            pass.draw_indexed(0..1, 0, 0..1);
+        }
     }
 
     /// Groups 0 and 1 are already bound by `Shadow::begin`.
@@ -821,8 +830,7 @@ impl Terrain {
         self.for_each_visible(matrix, |d| &d.bounds, |d, quarters| {
             if shaded && body != Some(d.id.body) {
                 body = Some(d.id.body);
-                let air = self.globes[d.id.body as usize].body.has_air();
-                pass.set_pipeline(if air { &self.pipeline } else { &self.dust_pipeline });
+                pass.set_pipeline(&self.pipelines[d.id.body as usize]);
             }
             let slot = self.tiles[&d.id].slot;
             self.bind_tile(pass, d, &self.vertices, slot * VERTS * size_of::<Vertex>());

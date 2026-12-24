@@ -144,6 +144,21 @@ fn moon_bounce(pos: vec3f, normal: vec3f) -> vec3f {
     return vec3f(0.20, 0.185, 0.165) * size * max(dot(up, frame.sun_dir), 0.0) * (0.5 - 0.5 * dot(normal, up));
 }
 
+fn ember_glow_color() -> vec3f { return vec3f(1.0, 0.30, 0.055); }
+
+// Light from the burning world's lake of fire on a surface facing `normal`.
+fn ember_glow(pos: vec3f, normal: vec3f) -> vec3f {
+    let to = frame.fire.xyz - pos;
+    let far = length(to);
+    let r2 = frame.fire.w * frame.fire.w;
+    // From its shore it fills half of what lies below the horizon.
+    let size = r2 / (r2 + far * far) * exp(-far / 90000.0);
+    // Tall things in it are lit at the foot and black at the top.
+    let high = max(-dot(to, normalize(frame.fire.xyz - frame.ember.xyz)), 0.0);
+    let low = 0.16 + 0.84 / (1.0 + high * high / 3.2e6);
+    return ember_glow_color() * 13.0 * size * low * (0.15 + 0.85 * max(dot(normal, to / far), 0.0));
+}
+
 // The moon's light and colours. The moon painted in the sky and the ground you land on
 // both use these, so nothing changes where one takes over from the other.
 
@@ -184,7 +199,7 @@ fn sky_irradiance(pos: vec3f, normal: vec3f) -> vec3f {
     let at = air_place(pos);
     let space = smoothstep(AIR_KM, 3.0 * AIR_KM, at.x);
     if space >= 1.0 {
-        return frame.sun_illuminance * (planetshine(up, at.x, normal) + moon_bounce(pos, normal));
+        return frame.sun_illuminance * (planetshine(up, at.x, normal) + moon_bounce(pos, normal)) + ember_glow(pos, normal);
     }
     let uv = sun_table_uv(at.x, at.y, vec2f(64.0, 16.0));
     let even = textureSampleLevel(irradiance_lut, air_sampler, uv, 0, 0.0).rgb;

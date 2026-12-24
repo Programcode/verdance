@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::body::Bodies;
-use crate::flight::{Ground, Player, World};
+use crate::flight::{EMBER, Ground, MOON, Player, SHIP, World};
 use crate::forest::Trees;
 use crate::forest::PlantsMissing;
 use crate::gpu::Gpu;
@@ -20,8 +20,7 @@ use crate::pilot::{Pilot, Stage};
 use crate::planet::Planet;
 use crate::renderer::Renderer;
 use crate::terrain::TerrainStats;
-use crate::moon_trip::{self, MoonTrip};
-use crate::ship_trip::{self, ShipTrip};
+use crate::away_trip;
 use crate::trip::{self, Script, Sun, Trip};
 use crate::view::View;
 
@@ -35,6 +34,7 @@ capture --out DIR
   --at SECONDS           one moment of the trip, may be repeated
   --all-shots            every named camera position
   --moon                 the moon trip instead of the planet trip
+  --ember                the trip to the burning world instead
   --ship                 the trip to the ship
   --from S --to S        part of the trip
   --size 1280x720        picture size
@@ -52,8 +52,8 @@ struct Options {
     fps: f64,
     /// Name, and when if that is not up to the trip.
     moments: Vec<(String, Option<f64>)>,
-    moon: bool,
-    ship: bool,
+    /// The trip to another body, by its place in `Bodies::list`, instead of the planet trip.
+    away: Option<usize>,
     from: f64,
     to: f64,
     live: bool,
@@ -133,8 +133,7 @@ fn parse(args: &[String]) -> Options {
         fps: 2.0,
         moments: Vec::new(),
         from: 0.0,
-        moon: false,
-        ship: false,
+        away: None,
         to: f64::INFINITY,
         live: false,
         samples: 2,
@@ -150,12 +149,10 @@ fn parse(args: &[String]) -> Options {
             "--out" => o.out = value().into(),
             "--shot" => {
                 let name = value();
-                if moon_trip::SHOTS.contains(&name.as_str()) {
-                    o.moon = true;
-                } else if ship_trip::SHOTS.contains(&name.as_str()) {
-                    o.ship = true;
+                if let Some(body) = away_trip::body_of(&name) {
+                    o.away = Some(body);
                 } else if !trip::SHOTS.contains(&name.as_str()) {
-                    let all = [&trip::SHOTS[..], &moon_trip::SHOTS, &ship_trip::SHOTS].concat().join(", ");
+                    let all = [trip::SHOTS.as_slice(), away_trip::shots(MOON), away_trip::shots(EMBER), away_trip::shots(SHIP)].concat().join(", ");
                     fail(&format!("no shot called {name}. Shots: {all}"));
                 }
                 o.moments.push((name, None));
@@ -180,14 +177,15 @@ fn parse(args: &[String]) -> Options {
             "--samples" => o.samples = number(value()) as u32,
             "--jpeg" => o.jpeg = true,
             "--played" => o.played = true,
-            "--moon" => o.moon = true,
-            "--ship" => o.ship = true,
+            "--moon" => o.away = Some(MOON),
+            "--ember" => o.away = Some(EMBER),
+            "--ship" => o.away = Some(SHIP),
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
         }
     }
     if all {
-        let names: &[&str] = if o.ship { &ship_trip::SHOTS } else if o.moon { &moon_trip::SHOTS } else { &trip::SHOTS };
+        let names = o.away.map_or(&trip::SHOTS[..], away_trip::shots);
         o.moments.extend(names.iter().map(|s| (s.to_string(), None)));
     }
     o
@@ -213,10 +211,8 @@ pub fn run(args: &[String]) {
     if o.played {
         return play(&gpu, Sun::bodies(planet), &mut renderer, &target, &o);
     }
-    let trip: Box<dyn Script> = if o.ship {
-        Box::new(ShipTrip::new(Sun::bodies(planet.clone())))
-    } else if o.moon {
-        Box::new(MoonTrip::new(Sun::bodies(planet.clone())))
+    let trip: Box<dyn Script> = if let Some(to) = o.away {
+        away_trip::script(Sun::bodies(planet.clone()), to)
     } else {
         Box::new(Trip::through(&planet, &renderer.forest.placement))
     };
@@ -572,7 +568,10 @@ pub fn compare(args: &[String]) {
     frames.sort_by(|x, y| y.worst_block.total_cmp(&x.worst_block));
 
     // Named shots always get a picture. So do the frames that changed most.
-    let named = |f: &str| [&trip::SHOTS[..], &moon_trip::SHOTS, &ship_trip::SHOTS].concat().contains(&f.split('.').next().unwrap_or_default());
+    let named = |f: &str| {
+        let name = f.split('.').next().unwrap_or_default();
+        trip::SHOTS.contains(&name) || away_trip::body_of(name).is_some()
+    };
     frames
         .iter()
         .enumerate()

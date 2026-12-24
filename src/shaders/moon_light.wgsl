@@ -19,3 +19,9 @@ fn moon_light(pos: vec3f, v: vec3f, ground: vec3f, n: vec3f, albedo: vec3f, open
     let total = albedo * frame.sun_illuminance / 3.14159 * (direct + around);
     return vec4f(total, brightness(around) / max(brightness(direct + around), 1e-6));
 }
+
+// A boulder: `grain` is how high the stone's own surface stands here, `dusty` how much dust lies on it.
+fn stone_light(pos: vec3f, v: vec3f, lie: vec3f, n: vec3f, grain: f32, dusty: f32, open: f32) -> vec4f {
+    let albedo = mix(moon_albedo(0.45, 0.0, 0.35) * (0.60 + 0.80 * grain), moon_albedo(0.65, 0.0, 0.0), dusty);
+    return moon_light(pos, v, lie, n, albedo, open, 1.0, 0.0);
+}

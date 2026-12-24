@@ -763,6 +763,11 @@ impl Sun {
         crate::body::Bodies::new(planet, sun)
     }
 
+    /// Only the burning world, which is quick to make.
+    pub fn ember(planet: &Planet) -> crate::ember::EmberGround {
+        crate::ember::EmberGround::new(planet, Self::new(planet).at(VISIT))
+    }
+
     /// Direction to the sun, `seconds` into the trip.
     pub fn at(&self, seconds: f64) -> DVec3 {
         DQuat::from_rotation_y(-seconds * std::f64::consts::TAU / 86_400.0) * self.0
