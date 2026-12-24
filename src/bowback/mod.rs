@@ -114,18 +114,24 @@ impl Home {
             let wet = |k: usize| planet.surface(walk_over(site.landing, way, k as f64 * 8.0), 0.0);
             !at_landing || (1..(long / 8.0) as usize).map(wet).all(|s| s.water - s.height < 0.3)
         };
-        let middle = (0..1500).map(spot).find(|d| good(*d) && within_reach(*d))?;
+        let seed = (face as u64) << 60 | (x as u64) << 30 | y as u64;
+        (0..1500).map(spot).filter(|d| good(*d) && within_reach(*d)).find_map(|d| Self::settle(planet, placement, d, seed))
+    }
+
+    /// Their rounds from a place by the water, if there is enough forest around it.
+    fn settle(planet: &Arc<Planet>, placement: &Placement, middle: DVec3, seed: u64) -> Option<Self> {
+        let site = planet.site();
         let map = Map::new(planet, middle, site.landmark);
         let shore = mind::shore(&map, DVec2::ZERO)?;
         // Halls, gaps and glades between 40 and 230 m from the water, in the order that makes a round of them.
         let inland = -dvec2(shore.2.sin(), shore.2.cos());
         let mut rooms: Vec<DVec2> = (placement.rooms_about(middle, 230.0).iter())
             .filter(|r| r.kin != Kin::Thicket)
-            .map(|r| map.onto(r.mid))
+            .map(|r| map.onto(r.mid * (PLANET_RADIUS + map.level)))
             .map(|p| dvec2(p.x, p.z))
             // Nobody stands where a lander comes down.
-            .filter(|p| !at_landing || arc(map.dir(*p), site.landing) > 80.0)
-            .filter(|p| (40.0..230.0).contains(&p.length()) && p.normalize().dot(inland) > 0.1 && map.depth(*p) == 0.0)
+            .filter(|p| arc(map.dir(*p), site.landing) > 80.0)
+            .filter(|p| (40.0..230.0).contains(&p.length()) && p.normalize().dot(inland) > -0.3 && map.depth(*p) == 0.0)
             .collect();
         rooms.sort_by(|a, b| inland.perp_dot(*a).atan2(inland.dot(*a)).total_cmp(&inland.perp_dot(*b).atan2(inland.dot(*b))));
         // Beside the middle of a room, where nothing lies in the way.
@@ -139,7 +145,7 @@ impl Home {
         // The second comes down to the water a little further along.
         let along = dvec2(inland.y, -inland.x);
         let second = [vec![shore.0 + along * 17.0 + inland * 6.0], other].concat();
-        Some(Self { map, shore, rounds: [first, second], seed: (face as u64) << 60 | (x as u64) << 30 | y as u64 })
+        Some(Self { map, shore, rounds: [first, second], seed })
     }
 }
 
@@ -349,36 +355,6 @@ mod tests {
         let planet = crate::flight::test_bodies().planet.clone();
         let (face, u, v) = cube_uv(planet.site().landing, LEVEL);
         Pair::new(Home::find(&planet, test_forest(), (face, u as u32, v as u32)).expect("a pair lives by the landing"))
-    }
-
-    #[test]
-    fn zz_why() {
-        let planet = crate::flight::test_bodies().planet.clone();
-        let site = planet.site();
-        let mut n = [0usize; 8];
-        for i in 0..1500 {
-            let (r, a) = (190.0 + 500.0 * (i as f64 / 1500.0), i as f64 * 2.399_963);
-            let ahead = tangent(site.landmark, site.landing);
-            let d = walk_over(site.landing, ahead * a.cos() + ahead.cross(site.landing) * a.sin(), r);
-            let s = planet.surface(d, 0.0);
-            let c = [true, (4.0..14.0).contains(&s.bank), s.forest > 0.6, s.climb < 0.05, s.height - s.river < 2.0];
-            let mut all = true;
-            for (k, c) in c.iter().enumerate() { all &= c; n[k] += all as usize; }
-            if all {
-                let way = tangent(d, site.landing);
-                let dry = (1..(r / 8.0) as usize).all(|k| { let s = planet.surface(walk_over(site.landing, way, k as f64 * 8.0), 0.0); s.water - s.height < 0.3 });
-                n[5] += dry as usize;
-                if n[5] < 12 && dry || n[4] < 6 { println!("{r:.0} m, {:.0} degrees right, bank {:.0}, dry {dry}", (-a.to_degrees()).rem_euclid(360.0), s.bank); }
-                if dry {
-                    let map = Map::new(&planet, d, site.landmark);
-                    let shore = mind::shore(&map, DVec2::ZERO);
-                    n[6] += shore.is_some() as usize;
-                }
-            }
-        }
-        println!("{n:?}");
-        let (face, u, v) = cube_uv(site.landing, LEVEL);
-        println!("home {}", Home::find(&planet, test_forest(), (face, u as u32, v as u32)).is_some());
     }
 
     /// Five minutes of their own business: no foot slides or sinks, no trunk is walked through, and they get about.
