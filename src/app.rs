@@ -9,6 +9,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::dpi::LogicalSize;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::body::Bodies;
@@ -293,7 +294,8 @@ impl ApplicationHandler for App {
         if self.screen.is_some() {
             return;
         }
-        let window = Arc::new(events.create_window(Window::default_attributes().with_title("Verdance")).unwrap());
+        let attributes = Window::default_attributes().with_title("Verdance").with_inner_size(LogicalSize::new(1280, 800));
+        let window = Arc::new(events.create_window(attributes).unwrap());
         let instance = crate::gpu::instance();
         let surface = instance.create_surface(window.clone()).unwrap();
         let gpu = Arc::new(Gpu::new(&instance, Some(&surface)));

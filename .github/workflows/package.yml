@@ -45,6 +45,12 @@ jobs:
           mkdir -p $app/MacOS $app/Resources
           cp target/release/verdance $app/MacOS/
           cp packaging/Info.plist $app/
+          mkdir Verdance.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s packaging/icon.png --out Verdance.iconset/icon_${s}x$s.png > /dev/null
+            sips -z $((s * 2)) $((s * 2)) packaging/icon.png --out Verdance.iconset/icon_${s}x$s@2x.png > /dev/null
+          done
+          iconutil -c icns Verdance.iconset -o $app/Resources/Verdance.icns
           VERDANCE_CACHE=$app/Resources target/release/verdance planet
           codesign --force --sign - dist/Verdance.app
           VERDANCE_CACHE=$(mktemp -d) $app/MacOS/verdance planet --brought
@@ -60,6 +66,24 @@ jobs:
           $env:VERDANCE_CACHE = "$env:RUNNER_TEMP/empty"; dist/verdance.exe planet --brought
       - uses: actions/upload-artifact@v7
         with: { name: '${{ matrix.name }}', path: dist }
+      # Unpacked from the download and started through Finder's own route, in a real window: first at the controls, then the whole trip.
+      - name: Open the app like a player
+        if: runner.os == 'macOS'
+        timeout-minutes: 8
+        run: |
+          mkdir opened && ditto -x -k dist/Verdance.zip opened && cd opened
+          look() { sleep $1; screencapture -x $2.png || true; pgrep -x verdance > /dev/null || { echo "Verdance is not running at $2"; cat *.log; exit 1; }; }
+          open Verdance.app --stdout $PWD/fly.log --stderr $PWD/fly.log
+          look 3 fly-03; look 5 fly-08; look 12 fly-20; look 20 fly-40
+          kill $(pgrep -x verdance); sleep 2; cat fly.log
+          open Verdance.app --stdout $PWD/tour.log --stderr $PWD/tour.log --args tour
+          for s in 030 055 080 105 130 155 180 205; do look 25 tour-$s; done
+          for i in $(seq 40); do pgrep -x verdance > /dev/null || break; sleep 2; done
+          cat tour.log; grep -q landing tour.log
+          for f in *.png; do sips -s format jpeg -Z 1280 $f --out ${f%.png}.jpg > /dev/null; done
+      - uses: actions/upload-artifact@v7
+        if: always() && runner.os == 'macOS'
+        with: { name: opened, path: 'opened/*.*g' }
 
   draw:
     if: inputs.job == 'pictures' || inputs.job == 'package'
