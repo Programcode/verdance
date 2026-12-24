@@ -131,8 +131,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     let up = up_at(in.pos);
     let altitude = length(in.pos - frame.planet_center) - frame.planet_radius;
     // Seen from hundreds of kilometres up, the mesh is so coarse that its flat squares dip metres below the round sea
-    // and only their corners would count as sea. From the moon's distance none of it shows.
-    let dip = 1.0e-11 * dist * dist * (1.0 - smoothstep(4.0e6, 6.0e6, dist));
+    // and only their corners would count as sea.
+    let afar = smoothstep(900000.0, 1900000.0, frame.eye_height);
+    let dip = 1.0e-11 * dist * dist * (1.0 + 7.0 * afar);
     let sea = (1.0 - smoothstep(1.5, 4.0, abs(altitude) - dip)) * (1.0 - puddle);
 
     let eu = normalize(face_u(in.face) - up * dot(face_u(in.face), up));
@@ -161,7 +162,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     let sunlight = frame.sun_illuminance * warm_sun() * sun_transmittance(in.pos) * shadow_at(in.pos, up) * cloud_shadow(in.pos);
     let sky = sky_irradiance(in.pos, up);
     let loss = mix(RIVER_LOSS, SEA_LOSS, sea);
-    let back = mix(RIVER_BACK, SEA_BACK, sea);
+    let back = mix(RIVER_BACK, SEA_BACK, sea) * (1.0 - 0.35 * afar);
     let down = max(dot(up, frame.sun_dir), 0.0);
     // Light crosses the water on the way in as well as out.
     // Clear at the edge, where you see the bed, then quickly deep.

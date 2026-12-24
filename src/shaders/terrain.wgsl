@@ -335,6 +335,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     }
     var peak = Peaks(vec2f(0.0), 0.0);
     var snow = 0.0;
+    let away = afar(up, footprint);
+    let fold = vec2f(dot(away.lean, lie.eu), dot(away.lean, lie.ev));
     if cover.y > 0.004 {
         // Tiles seen from space are too coarse to hold any ridges.
         let carved = high_range * (1.0 - smoothstep(450.0, 1300.0, soft));
@@ -346,10 +348,11 @@ fn fs(in: Out) -> @location(0) vec4f {
         let high = smoothstep(1500.0, 3500.0, in.height_morph.x);
         peak.lean *= high;
         let sunny = dot(s.n.xy * carved - peak.lean, s.sun.xy);
-        let lies = cover.y + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
+        let near_lies = cover.y + uneven * 0.10 + hollow * 0.25 - peak.crest * mix(0.3, 1.3, high) - sunny * 0.22;
+        let lies = mix(near_lies, cold_from_afar(cover.y, away, up, hollow), away.share);
         // Seen from far off a face looks less steep than it is.
         let eased = 0.09 * carved * smoothstep(4.0, 60.0, footprint) - uneven * 0.10 * carved;
-        snow = smoothstep(0.22, 0.46, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
+        snow = smoothstep(0.22, 0.46 + 0.14 * away.share, lies) * (1.0 - smoothstep(0.25, 0.45, steep + eased));
     }
 
     if frozen > 0.0 {
@@ -558,6 +561,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     g.n = normalize(mix(g.n, vec3f(0.0, 0.0, 1.0), river));
     g.rough = mix(g.rough, 0.22, river);
 
+    if away.share > 0.0 {
+        g = seen_from_afar(g, away, slope, fold, in.height_morph.x, moisture, snow, cover.z, s.sun.z, footprint);
+    }
     let n = normalize(lie.eu * g.n.x + lie.ev * g.n.y + up * g.n.z);
     // Looking into the sun, a rare grain of snow at your feet catches it.
     var sparkle = 0.0;
@@ -577,7 +583,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     // No leaves hang over frozen ground. Only the lander shades it, close by.
     var open_sky = 1.0;
     if frozen < 1.0 || dist < 25.0 { open_sky = sky_open(in.pos); }
-    var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * open_sky + glow_light(in.pos, n)) * open;
+    var around = g.color / 3.14159 * (sky_irradiance(in.pos, n) * open_sky + glow_light(in.pos, n) + night_from_afar(up, n)) * open;
     if river > 0.0 {
         let shine = 0.02 + 0.98 * pow(1.0 - saturate(dot(v, up)), 5.0);
         around += sky_radiance(reflect(-v, up)) * shine * river;
