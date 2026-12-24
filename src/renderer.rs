@@ -286,6 +286,7 @@ impl Renderer {
         let (ground, up) = self.ship.clearance(view.eye).unwrap_or_else(|| self.terrain.clearance(view.eye));
         self.shadow.glows = self.forest.glows(view.eye);
         self.shadow.glows.extend(self.ship.glows(view.eye));
+        self.shadow.indoors = self.ship.indoors(view.eye);
         self.props.place(&mut self.shadow);
         let cascades = self.shadow.update(gpu, &self.globals, ground.max(0.0), up);
         self.post.sunlit = self.ship.near(view.eye);

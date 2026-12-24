@@ -3,7 +3,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Vec3, vec2, vec3};
+use glam::{Vec2, Vec3, vec2, vec3};
 
 use super::build::{Build, Dice, Lamp, Paint, Size, Skin, ring};
 use super::hull::{Deck, Solid};
@@ -55,9 +55,9 @@ const HALL_HIGH: Vec3 = vec3(47.1, 3.1, -31.5);
 const DOOR: [f32; 2] = [44.0, 46.6];
 const DOOR_TOP: f32 = 2.6;
 const GALLERY_LOW: Vec3 = vec3(36.0, 0.0, -87.0);
-const GALLERY_HIGH: Vec3 = vec3(62.0, 12.5, -63.5);
+const GALLERY_HIGH: Vec3 = vec3(62.0, 15.5, -63.5);
 /// The tall window: z, y, z, y.
-const WINDOW: [f32; 4] = [-85.0, 0.55, -65.5, 11.4];
+const WINDOW: [f32; 4] = [-85.0, 0.55, -65.5, 14.4];
 
 /// Where to set down, where to stand at the window, and what is on the way between them. x and z.
 pub const PAD: [f64; 2] = [32.0, 0.0];
@@ -71,6 +71,7 @@ pub fn build() -> Build {
     for z in [-TOWER, TOWER] {
         tower(&mut b, z);
     }
+    boom(&mut b);
     cables(&mut b);
     drums(&mut b);
     ends(&mut b);
@@ -142,17 +143,23 @@ fn lattice(b: &mut Build) {
     }
 }
 
-/// Half the distance between the legs at a height over the line.
+/// The tower near the bow is lower, so that the ship leans forward.
+fn stature(z: f32) -> f32 {
+    if z < 0.0 { 0.74 } else { 1.0 }
+}
+
+/// Half the distance between the legs at a height over the line, for a tower of full height.
 fn spread(h: f32) -> f32 {
     34.0 - 14.0 * ((h + 44.0) / 304.0)
 }
 
 fn tower(b: &mut Build, z: f32) {
+    let k0 = stature(z);
     let foot = |s: f32, h: f32, grow: f32| {
         let t = (h + 44.0) / 304.0;
         let (x, w, d) = (s * spread(h), 8.5 - 3.6 * t + grow, 12.5 - 4.5 * t + grow);
         let c = 2.0;
-        let y = LINE + h;
+        let y = LINE + h * k0;
         vec![
             vec3(x - w + c, y, z - d), vec3(x + w - c, y, z - d), vec3(x + w, y, z - d + c), vec3(x + w, y, z + d - c),
             vec3(x + w - c, y, z + d), vec3(x - w + c, y, z + d), vec3(x - w, y, z + d - c), vec3(x - w, y, z - d + c),
@@ -169,7 +176,7 @@ fn tower(b: &mut Build, z: f32) {
             b.loft(&[foot(s, h, 0.45), foot(s, h + 2.2, 0.45)], true, |_, _| if k % 3 == 0 { RUST } else { DARK });
         }
         // A lift shaft up the outside, and the ladder beside it.
-        let rail = |h: f32| vec3(s * (spread(h) + 9.2 - 3.6 * (h + 44.0) / 304.0), LINE + h, z - 2.0);
+        let rail = |h: f32| vec3(s * (spread(h) + 9.2 - 3.6 * (h + 44.0) / 304.0), LINE + h * k0, z - 2.0);
         b.beam(rail(-40.0), rail(258.0), 3.0, 1.6, Vec3::Z, STEEL);
         for k in 0..5 {
             let p = rail(-20.0 + k as f32 * 62.0);
@@ -183,7 +190,7 @@ fn tower(b: &mut Build, z: f32) {
     }
     for (k, h) in [-22.0f32, 58.0, 128.0, 196.0, 250.0].into_iter().enumerate() {
         let w = spread(h);
-        let y = LINE + h;
+        let y = LINE + h * k0;
         b.size = Size::Hull;
         b.beam(vec3(-w, y, z), vec3(w, y, z), 9.0, 10.0, Vec3::Y, if k == 4 { RUST } else { HULL });
         b.size = Size::Large;
@@ -198,13 +205,13 @@ fn tower(b: &mut Build, z: f32) {
             let below = [-22.0f32, 58.0, 128.0, 196.0][k - 1];
             let v = spread(below);
             for s in [-1.0f32, 1.0] {
-                b.beam(vec3(-s * v, LINE + below, z), vec3(s * w, y, z), 1.6, 1.6, Vec3::Z, STEEL);
+                b.beam(vec3(-s * v, LINE + below * k0, z), vec3(s * w, y, z), 1.6, 1.6, Vec3::Z, STEEL);
             }
         }
     }
     b.size = Size::Hull;
     for s in [-1.0f32, 1.0] {
-        let top = vec3(s * spread(262.0), LINE + 268.0, z);
+        let top = vec3(s * spread(262.0), LINE + 268.0 * k0, z);
         b.pipe(&[top, top + Vec3::Y * 26.0], 0.6, 5, STEEL);
         b.block(top + vec3(-0.9, 26.0, -0.9), top + vec3(0.9, 27.8, 0.9), RED);
     }
@@ -213,11 +220,12 @@ fn tower(b: &mut Build, z: f32) {
 /// Height of the main cables along the ship.
 fn hang(z: f32) -> f32 {
     let a = z.abs();
+    let top = 262.0 * stature(z);
     if a < TOWER {
-        LINE + 26.0 + 236.0 * (a / TOWER).powi(2)
+        LINE + 26.0 + (top - 26.0) * (a / TOWER).powi(2)
     } else {
         let t = (a - TOWER) / (REACH - TOWER);
-        LINE + 262.0 * (1.0 - t).powf(1.35) + TALL * t
+        LINE + top * (1.0 - t).powf(1.35) + TALL * t
     }
 }
 
@@ -315,42 +323,189 @@ fn garden(b: &mut Build, m: Vec3) {
     }
 }
 
+/// Engines at one end and a prow with the helm at the other, so that nobody has to ask which way it goes.
 fn ends(b: &mut Build) {
-    // Stern: the block the cables end in, and three engines.
-    let block = |z: f32, k: f32| ring(vec3(0.0, LINE - 6.0, z), vec2(46.0, 34.0) * k, 8, 0.55);
+    let line = LINE - 6.0;
+    // Stern: three round fuel tanks, a shield, and the engine block the cables end in.
     b.size = Size::Hull;
-    b.loft(&[block(REACH - 40.0, 0.62), block(REACH - 20.0, 0.98), block(REACH + 46.0, 1.0), block(REACH + 58.0, 0.86)], true, |_, i| if i % 4 == 1 { DARK } else { HULL });
-    b.wall(vec3(-48.0, 18.0, REACH - 40.0), vec3(48.0, 90.0, REACH + 110.0));
-    for (x, y, r) in [(-26.0f32, -14.0f32, 15.0f32), (26.0, -14.0, 15.0), (0.0, 14.0, 17.0)] {
-        let at = |z: f32| vec3(x, LINE - 6.0 + y, REACH + z);
-        b.size = Size::Hull;
-        b.tapered(&[(at(56.0), r * 0.5), (at(66.0), r * 0.62), (at(82.0), r * 0.95), (at(104.0), r * 1.12)], 20, DARK);
+    for (x, y) in [(-34.0f32, -20.0f32), (34.0, -20.0), (0.0, 38.0)] {
+        let r = 27.0f32;
+        let m = vec3(x, line + y, REACH - 6.0);
+        let ball: Vec<(Vec3, f32)> = (0..=10).map(|i| i as f32 / 10.0 * PI).map(|a| (m - Vec3::Z * a.cos() * r, (a.sin() * r).max(0.4))).collect();
+        b.tapered(&ball, 24, CREAM);
         b.size = Size::Large;
-        for k in 0..4 {
-            let z = 68.0 + k as f32 * 9.0;
-            b.tapered(&[(at(z), r * (0.72 + k as f32 * 0.13)), (at(z + 1.6), r * (0.75 + k as f32 * 0.13))], 20, STEEL);
+        b.tapered(&[(m - Vec3::Z * 1.0, r + 0.7), (m + Vec3::Z * 1.0, r + 0.7)], 24, DARK);
+        b.size = Size::Hull;
+    }
+    let block = |z: f32, k: f32| ring(vec3(0.0, line, REACH + z), vec2(74.0, 60.0) * k, 8, 0.5);
+    b.loft(&[block(20.0, 0.98), block(24.0, 1.06), block(30.0, 1.06), block(34.0, 0.98)], true, |_, _| DARK);
+    b.loft(&[block(34.0, 0.86), block(74.0, 0.86), block(96.0, 0.62)], true, |_, i| if i % 4 == 1 { RUST } else { HULL });
+    b.wall(vec3(-79.0, line - 64.0, REACH - 34.0), vec3(79.0, line + 66.0, REACH + 100.0));
+    b.size = Size::Large;
+    for k in 0..5 {
+        let z = 38.0 + k as f32 * 8.0;
+        b.loft(&[block(z, 0.88), block(z + 2.0, 0.88)], true, |_, _| STEEL);
+    }
+    // One great bell and four round it. They are only kept warm: a dull red deep in each throat.
+    for (x, y, r) in [(0.0f32, 0.0f32, 27.0f32), (-45.0, -27.0, 14.0), (45.0, -27.0, 14.0), (-45.0, 27.0, 14.0), (45.0, 27.0, 14.0)] {
+        let from = if r > 20.0 { 90.0 } else { 70.0 };
+        let at = |z: f32| vec3(x, line + y, REACH + from + z * r);
+        let shape = [(0.0f32, 0.42f32), (0.30, 0.34), (0.62, 0.52), (1.15, 0.80), (1.75, 0.98), (2.2, 1.05)];
+        b.size = Size::Hull;
+        // Outside, and the inside seen from behind.
+        let rings = |grow: f32| -> Vec<Vec<Vec3>> {
+            let one = |(z, k): &(f32, f32)| {
+                (0..24).map(|i| i as f32 / 24.0 * TAU).map(|a| at(*z) + vec3(a.cos(), a.sin(), 0.0) * (k * r + grow)).collect()
+            };
+            shape.iter().map(one).collect()
+        };
+        b.loft(&rings(0.0), false, |_, _| DARK);
+        let throat = |k: usize| match k {
+            0 => Paint::lamp([1.0, 0.16, 0.03], 2.4),
+            1 => Paint::lamp([0.8, 0.13, 0.03], 0.7),
+            _ => Paint { skin: Skin::Plain, ..DARK },
+        };
+        inner(b, &rings(-0.8), throat);
+        b.wall(at(0.0) - vec3(r, r, 0.0), at(2.2) + vec3(r, r, 0.0));
+        b.size = Size::Large;
+        for (z, k) in [(0.62f32, 0.54f32), (1.15, 0.82), (1.75, 1.0), (2.16, 1.06)] {
+            // Open hoops, so the bell stays open too.
+            let hoop = |z: f32, grow: f32| ring(at(z), Vec2::splat(k * r + grow), 24, 0.0);
+            b.loft(&[hoop(z, -0.2), hoop(z, 0.6), hoop(z + 0.05, 0.6), hoop(z + 0.05, -0.2)], false, |_, _| STEEL);
+        }
+        for i in 0..6 {
+            let a = i as f32 / 6.0 * TAU + 0.3;
+            let out = vec3(a.cos(), a.sin(), 0.0);
+            b.pipe(&[at(0.0) + out * r * 0.75, at(0.62) + out * r * 0.55, at(1.15) + out * r * 0.83], r * 0.03, 6, PIPE);
         }
     }
-    // Fins that shed heat, standing out over the stern.
+    // Fins that shed heat, swept back over the stern.
     for s in [-1.0f32, 1.0] {
+        let fin = |k: f32| {
+            let y = LINE + 4.0 + k;
+            [vec3(s * 60.0, y, REACH + 10.0), vec3(s * 60.0, y, REACH + 66.0), vec3(s * 190.0, y + 14.0, REACH + 104.0), vec3(s * 190.0, y + 14.0, REACH + 72.0)]
+        };
         b.size = Size::Hull;
-        b.beam(vec3(s * 40.0, LINE, REACH + 10.0), vec3(s * 150.0, LINE + 6.0, REACH + 4.0), 46.0, 1.2, Vec3::Y, DARK);
-        b.wall(vec3(s * 40.0, LINE - 4.0, REACH - 20.0), vec3(s * 150.0, LINE + 10.0, REACH + 32.0));
+        b.solid(&[fin(-0.7), fin(0.7)], DARK);
+        b.wall(vec3(s * 60.0, LINE, REACH + 8.0), vec3(s * 190.0, LINE + 22.0, REACH + 106.0));
         b.size = Size::Large;
-        for k in 0..12 {
-            let x = s * (48.0 + k as f32 * 8.6);
-            let y = LINE + 6.0 * (x.abs() - 40.0) / 110.0;
-            b.block(vec3(x - 0.5, y - 1.8, REACH - 16.0), vec3(x + 0.5, y + 1.8, REACH + 28.0), STEEL);
+        for k in 0..14 {
+            let t = (k as f32 + 0.5) / 14.0;
+            let (x, y) = (s * (60.0 + 130.0 * t), LINE + 4.0 + 14.0 * t);
+            b.block(vec3(x - 0.5, y - 1.9, REACH + 12.0 + 62.0 * t), vec3(x + 0.5, y + 1.9, REACH + 64.0 + 38.0 * t), STEEL);
         }
     }
-    // Bow: a smaller block, a docking ring and a long antenna.
-    let bow = |z: f32, k: f32| ring(vec3(0.0, LINE, z), vec2(26.0, 22.0) * k, 8, 0.45);
+
+    // Bow: a long prow with a sharp keel, and the helm on top, its windows lit all the way round.
+    let bow = |z: f32, w: f32, top: f32, low: f32| {
+        let y = LINE;
+        vec![
+            vec3(w, y - 2.0, -REACH + z), vec3(w * 0.8, y + top, -REACH + z), vec3(-w * 0.8, y + top, -REACH + z), vec3(-w, y - 2.0, -REACH + z),
+            vec3(-w * 0.35, y - low, -REACH + z), vec3(w * 0.35, y - low, -REACH + z),
+        ]
+    };
+    let hull = [bow(-172.0, 1.6, 0.5, 5.0), bow(-120.0, 13.0, 7.0, 19.0), bow(-50.0, 26.0, 15.0, 34.0), bow(30.0, 31.0, 19.0, 38.0), bow(54.0, 20.0, 13.0, 20.0)];
     b.size = Size::Hull;
-    b.loft(&[bow(-REACH - 30.0, 0.55), bow(-REACH - 16.0, 1.0), bow(-REACH + 26.0, 1.0), bow(-REACH + 40.0, 0.6)], true, |_, i| if i % 2 == 0 { CREAM } else { HULL });
-    b.wall(vec3(-26.0, LINE - 22.0, -REACH - 40.0), vec3(26.0, LINE + 22.0, -REACH + 40.0));
-    b.tapered(&[(vec3(0.0, LINE, -REACH - 44.0), 9.0), (vec3(0.0, LINE, -REACH - 28.0), 10.0)], 16, DARK);
-    b.pipe(&[vec3(0.0, LINE + 20.0, -REACH), vec3(0.0, LINE + 110.0, -REACH - 40.0)], 0.7, 6, STEEL);
-    b.block(vec3(-0.8, LINE + 109.0, -REACH - 41.0), vec3(0.8, LINE + 110.6, -REACH - 39.4), RED);
+    b.loft(&hull, true, |k, i| match i {
+        1 => CREAM,
+        0 | 2 if k == 2 => CABINS,
+        3 | 5 => HULL,
+        4 => DARK,
+        _ => if k == 0 { RUST } else { HULL },
+    });
+    b.wall(vec3(-31.0, LINE - 38.0, -REACH - 60.0), vec3(31.0, LINE + 19.0, -REACH + 54.0));
+    b.wall(vec3(-20.0, LINE - 28.0, -REACH - 120.0), vec3(20.0, LINE + 12.0, -REACH - 60.0));
+    b.wall(vec3(-10.0, LINE - 19.0, -REACH - 172.0), vec3(10.0, LINE + 7.0, -REACH - 120.0));
+    let helm = |y: f32, k: f32, z: f32| {
+        [(13.0f32, 24.0f32), (13.0, -8.0), (7.0, -18.0), (-7.0, -18.0), (-13.0, -8.0), (-13.0, 24.0)]
+            .map(|(x, d)| vec3(x * k, LINE + y, -REACH - 4.0 + d * k + z)).to_vec()
+    };
+    b.loft(&[helm(15.0, 1.1, 0.0), helm(26.0, 1.0, 0.0)], true, |_, _| HULL);
+    b.loft(&[helm(26.0, 1.0, 0.0), helm(29.6, 1.14, -1.0)], true, |_, _| Paint::lamp([1.0, 0.62, 0.30], 2.6));
+    b.loft(&[helm(29.6, 1.22, -1.0), helm(31.6, 1.18, -1.0), helm(33.0, 0.9, 0.0)], true, |_, _| CREAM);
+    b.wall(vec3(-16.0, LINE + 15.0, -REACH - 28.0), vec3(16.0, LINE + 33.0, -REACH + 26.0));
+    b.size = Size::Large;
+    for w in helm(26.0, 1.0, 0.0).windows(2) {
+        for k in 0..6 {
+            let p = w[0].lerp(w[1], k as f32 / 6.0);
+            let out = (p - vec3(0.0, p.y, -REACH - 4.0)) * 0.14;
+            b.beam(p, p + out + vec3(0.0, 3.6, -1.0), 0.45, 0.45, Vec3::Z, DARK);
+        }
+    }
+    b.pipe(&[vec3(0.0, LINE + 33.0, -REACH), vec3(0.0, LINE + 96.0, -REACH + 16.0)], 0.7, 6, STEEL);
+    b.block(vec3(-0.9, LINE + 95.0, -REACH + 15.0), vec3(0.9, LINE + 96.8, -REACH + 17.0), RED);
+    for s in [-1.0f32, 1.0] {
+        // Head lamps under the prow, and an anchor-like brace on each cheek.
+        b.block(vec3(s * 15.0 - 1.6, LINE - 9.0, -REACH - 119.0), vec3(s * 15.0 + 1.6, LINE - 7.4, -REACH - 116.0), Paint::lamp(PALE, 18.0));
+        b.beam(vec3(s * 14.0, LINE + 2.0, -REACH - 118.0), vec3(s * 30.0, LINE + 2.0, -REACH - 30.0), 1.6, 3.0, Vec3::Y, RUST);
+    }
+}
+
+/// The inside of an open shape: the same skin, facing the other way.
+fn inner(b: &mut Build, rings: &[Vec<Vec3>], paint: impl Fn(usize) -> Paint) {
+    for (k, w) in rings.windows(2).enumerate() {
+        for i in 0..w[0].len() {
+            let j = (i + 1) % w[0].len();
+            b.face(&[w[0][i], w[1][i], w[1][j], w[0][j]], paint(k));
+        }
+    }
+}
+
+/// A boom for small craft to tie up to, with one alongside and two more on their rounds. They are what the eye measures by.
+fn boom(b: &mut Build) {
+    let (z, y) = (-141.0f32, 6.0f32);
+    let (from, to) = (SIDE - 1.0, SIDE + 104.0);
+    b.size = Size::Hull;
+    for (dy, dz) in [(-2.6f32, -2.6f32), (-2.6, 2.6), (2.6, 0.0)] {
+        b.beam(vec3(from, y + dy, z + dz), vec3(to, y + dy * 0.8, z + dz * 0.8), 0.7, 0.7, Vec3::Y, STEEL);
+    }
+    b.wall(vec3(from, y - 3.0, z - 3.0), vec3(to + 8.0, y + 3.0, z + 3.0));
+    b.size = Size::Large;
+    for k in 0..15 {
+        let x = from + k as f32 * 7.0;
+        let p = [vec3(x, y - 2.5, z - 2.5), vec3(x, y - 2.5, z + 2.5), vec3(x, y + 2.5, z)];
+        for i in 0..3 {
+            b.beam(p[i], p[(i + 1) % 3], 0.35, 0.35, Vec3::X, STEEL);
+            b.beam(p[i], p[(i + 1) % 3] + Vec3::X * 7.0, 0.3, 0.3, Vec3::X, STEEL);
+        }
+        if k % 3 == 1 {
+            b.block(vec3(x - 0.3, y + 2.9, z - 0.3), vec3(x + 0.3, y + 3.5, z + 0.3), Paint::lamp(WARM, 20.0));
+        }
+    }
+    // The way through the middle, and the collar at the end.
+    b.size = Size::Hull;
+    b.tapered(&[(vec3(from, y, z), 1.5), (vec3(to, y, z), 1.5)], 12, CREAM);
+    b.tapered(&[(vec3(to - 2.0, y, z), 2.4), (vec3(to, y, z), 4.2), (vec3(to + 5.0, y, z), 4.2), (vec3(to + 7.0, y, z), 2.8)], 16, RUST);
+    b.block(vec3(to + 1.0, y + 4.2, z - 0.5), vec3(to + 2.0, y + 5.2, z + 0.5), RED);
+    craft(b, vec3(to + 3.0, y - 10.0, z - 1.0), vec3(0.0, 0.0, -1.0), CREAM);
+    b.wall(vec3(to - 2.0, y - 15.0, z - 14.0), vec3(to + 8.0, y - 4.0, z + 12.0));
+    b.size = Size::Large;
+    b.tapered(&[(vec3(to + 3.0, y - 4.0, z), 1.6), (vec3(to + 3.0, y - 7.0, z), 1.6)], 12, DARK);
+    craft(b, vec3(128.0, 72.0, 236.0), vec3(-0.35, -0.12, -1.0), RUST);
+    b.wall(vec3(116.0, 64.0, 222.0), vec3(140.0, 80.0, 250.0));
+    craft(b, vec3(-74.0, 148.0, -262.0), vec3(0.2, -0.1, 1.0), CREAM);
+    b.wall(vec3(-86.0, 140.0, -276.0), vec3(-62.0, 156.0, -248.0));
+}
+
+/// A tender some 18 m long: a cabin, a tank and two little engines.
+fn craft(b: &mut Build, m: Vec3, way: Vec3, paint: Paint) {
+    let way = way.normalize();
+    let side = way.cross(Vec3::Y).normalize();
+    let up = side.cross(way);
+    let at = |x: f32, y: f32, z: f32| m + side * x + up * y + way * z;
+    b.size = Size::Hull;
+    let hull = [(-7.0f32, 1.8f32), (-6.0, 2.6), (3.0, 2.8), (6.5, 2.2), (9.0, 0.9)];
+    let rings: Vec<Vec<Vec3>> = hull.iter().map(|(z, r)| {
+        (0..8).map(|i| (i as f32 + 0.5) / 8.0 * TAU).map(|a| at(a.cos() * r * 1.15, a.sin() * r, *z)).collect()
+    }).collect();
+    b.loft(&rings, true, |_, _| Paint { skin: Skin::Plain, ..paint });
+    b.beam(at(0.0, 1.75, 5.1), at(0.0, 1.35, 7.3), 2.6, 1.0, up, Paint::lamp(WARM, 5.0));
+    b.size = Size::Large;
+    for s in [-1.0f32, 1.0] {
+        b.tapered(&[(at(s * 3.7, 0.0, -8.6), 1.15), (at(s * 3.7, 0.0, -7.4), 0.7), (at(s * 3.7, 0.0, -6.6), 1.0), (at(s * 3.7, 0.0, -1.0), 1.0), (at(s * 3.7, 0.0, 0.2), 0.4)], 12, DARK);
+        b.beam(at(s * 2.4, 0.0, -4.0), at(s * 3.6, 0.0, -4.0), 1.6, 0.5, up, STEEL);
+        b.block(at(s * 3.7, 1.3, -2.0) - Vec3::splat(0.22), at(s * 3.7, 1.3, -2.0) + Vec3::splat(0.22), if s > 0.0 { Paint::lamp([0.1, 1.0, 0.3], 16.0) } else { RED });
+    }
 }
 
 /// The outline of the house at one place along the ship. The side towards the planet is upright.
@@ -364,7 +519,7 @@ fn section(z: f32, k: f32) -> Vec<Vec3> {
 fn house(b: &mut Build) {
     b.size = Size::Hull;
     let paint = |i: usize| match i {
-        1 | 5 => CREAM,
+        5 => CREAM,
         3 | 8 => DARK,
         4 => CABINS,
         _ => HULL,
@@ -406,7 +561,10 @@ fn house(b: &mut Build) {
         for i in 1..9 {
             let j = (i + 1) % 9;
             let (a, e) = (section(z + 0.7, 1.0), section(z + 14.3, 1.0));
-            plating(b, [e[i], a[i], a[j], e[j]], &mut dice, paint(i));
+            // Nothing is bolted over people's windows.
+            if i != 4 {
+                plating(b, [e[i], a[i], a[j], e[j]], &mut dice, paint(i));
+            }
         }
     }
     // On the upright side round the mouth and the window, and in a band above the cabins.
@@ -414,8 +572,8 @@ fn house(b: &mut Build) {
         plating(b, [vec3(SIDE, y0, z1), vec3(SIDE, y0, z0), vec3(SIDE, y1, z0), vec3(SIDE, y1, z1)], &mut dice, HULL);
     };
     for (z0, z1, y0, y1) in [
-        (-99.0f32, -87.0f32, -8.5f32, 26.5f32), (-86.5, -76.0, -8.5, -1.0), (-75.5, -64.0, -8.5, -1.0), (-86.5, -76.0, 13.0, 26.5),
-        (-75.5, -64.0, 13.0, 26.5), (-63.0, -48.0, -8.5, 26.5), (-47.0, -31.5, -8.5, 26.5), (31.5, 44.0, -8.5, 26.5),
+        (-99.0f32, -87.0f32, -8.5f32, 26.5f32), (-86.5, -76.0, -8.5, -1.0), (-75.5, -64.0, -8.5, -1.0), (-86.5, -76.0, 16.0, 26.5),
+        (-75.5, -64.0, 16.0, 26.5), (-63.0, -48.0, -8.5, 26.5), (-47.0, -31.5, -8.5, 26.5), (31.5, 44.0, -8.5, 26.5),
         (-30.0, -15.0, -8.5, -3.6), (-15.0, 0.0, -8.5, -3.6), (0.0, 15.0, -8.5, -3.6), (15.0, 30.0, -8.5, -3.6),
     ] {
         side(b, z0, z1, y0, y1);
@@ -836,9 +994,7 @@ fn gallery(b: &mut Build) {
         b.block(vec3(x - 0.28, w[1], z - 0.09), vec3(x + 0.28, w[3], z + 0.09), RIB);
         b.block(vec3(x - 0.31, w[1], z - 0.03), vec3(x - 0.27, w[3], z + 0.03), BRASS);
     }
-    for y in [8.6f32] {
-        b.block(vec3(x - 0.2, y - 0.08, w[0]), vec3(x + 0.2, y + 0.08, w[2]), RIB);
-    }
+    b.block(vec3(x - 0.2, 10.6, w[0]), vec3(x + 0.2, 10.76, w[2]), RIB);
     // Rail in front of it.
     for y in [0.55f32, 1.05] {
         b.pipe(&[vec3(high.x - 0.55, y, w[0]), vec3(high.x - 0.55, y, w[2])], if y > 1.0 { 0.032 } else { 0.018 }, 10, BRASS);
@@ -968,11 +1124,13 @@ fn solids(b: &mut Build) {
             for k in 0..8 {
                 let (h0, h1) = (-52.0 + k as f32 * 40.0, -12.0 + k as f32 * 40.0);
                 let (x0, x1) = (spread(h1) - 8.0, spread(h0) + 10.0);
-                wall([s * x0, LINE + h0, z - 13.0], [s * x1, LINE + h1, z + 13.0]);
+                let k = stature(z);
+                wall([s * x0, LINE + h0 * k, z - 13.0], [s * x1, LINE + h1 * k, z + 13.0]);
             }
         }
         for h in [-22.0f32, 58.0, 128.0, 196.0, 250.0] {
-            wall([-34.0, LINE + h - 6.0, z - 8.0], [34.0, LINE + h + 7.0, z + 8.0]);
+            let y = LINE + h * stature(z);
+            wall([-34.0, y - 6.0, z - 8.0], [34.0, y + 7.0, z + 8.0]);
         }
     }
 }

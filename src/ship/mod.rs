@@ -21,9 +21,9 @@ mod lamps;
 use build::{Build, Size};
 
 /// Metres above the sea.
-const HEIGHT: f64 = 750_000.0;
+const HEIGHT: f64 = 620_000.0;
 /// Metres along the ground from the landmark to the point under the ship.
-const ASIDE: f64 = 800_000.0;
+const ASIDE: f64 = 640_000.0;
 
 /// Where the ship is, and how it lies.
 #[derive(Clone, Copy, Debug)]
@@ -52,8 +52,8 @@ impl Berth {
         // Aim between the coast and the planet's edge, and a little towards the sun.
         let edge = -(PLANET_RADIUS / position.length()).acos();
         let flat = coast.reject_from(up).normalize();
-        let flat = (flat + sun.reject_from(up).normalize() * 0.30).normalize();
-        let down = coast.dot(up).asin() * 1.12 - edge * 0.12;
+        let flat = (flat + sun.reject_from(up).normalize() * 0.33).normalize();
+        let down = coast.dot(up).asin() * 0.95 + edge * 0.05;
         let out = flat * down.cos() + up * down.sin();
         let along = out.cross(up).normalize();
         let roof = along.cross(out);
@@ -252,6 +252,11 @@ impl Ship {
             color: l.color,
             reach: 40.0,
         })
+    }
+
+    /// Among the rooms or right in front of them.
+    pub fn indoors(&self, eye: DVec3) -> bool {
+        self.berth.position.distance(eye) < 170.0
     }
 
     /// 0 far away to 1 alongside.

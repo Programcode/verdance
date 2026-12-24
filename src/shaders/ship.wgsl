@@ -157,13 +157,13 @@ fn fs(in: Hull) -> @location(0) vec4f {
         let block = hash12(floor(cell / vec2f(9.0, 2.0)) + 3.0);
         // Rows are broken up: no windows at all along some stretches.
         let some = step(0.45, hash12(floor((cell + vec2f(4.0, 0.0)) / vec2f(13.0, 1.0)) + 51.0));
-        let lit = step(0.66, hash12(cell + 7.0)) * step(0.5, block);
+        let lit = step(0.42, hash12(cell + 7.0)) * step(0.42, block);
         let blur = pixel * 0.7;
         let hole = smoothstep(0.9 - blur, 0.9 + blur, f.x) * (1.0 - smoothstep(2.1 - blur, 2.1 + blur, f.x))
             * some * smoothstep(1.4 - blur, 1.4 + blur, f.y) * (1.0 - smoothstep(2.9 - blur, 2.9 + blur, f.y));
         let warmth = 0.6 + 0.8 * hash12(cell + 31.0);
         color = mix(color, mix(color * 0.35, vec3f(1.0, 0.55, 0.23), lit), hole);
-        given = hole * lit * 3.2 * warmth;
+        given = hole * lit * 5.0 * warmth;
         rough = mix(rough, 0.12, hole);
         lean *= 1.0 - hole;
     } else if skin > 2.5 {
@@ -182,11 +182,11 @@ fn fs(in: Hull) -> @location(0) vec4f {
             lean += near * bump * r * vec2f(0.5, 1.6);
         }
     } else if skin > 1.5 {
-        let panel = plates(at, vec2f(2.4, 2.6), 0.016, pixel);
+        let panel = plates(at, vec2f(4.8, 5.2), 0.016, pixel);
         let worn = stain(at * vec2f(0.9, 1.7)) * 0.5 + stain(at * vec2f(3.0, 6.0)) * 0.5;
         // Hands and boots leave the lower walls darker.
         let low = select(1.0, 0.72 + 0.28 * smoothstep(0.0, 1.1, in.own.y + 0.4 * worn), a.y < 0.5);
-        color *= (0.84 + 0.32 * panel.shade) * (0.80 + 0.36 * worn) * (1.0 - 0.8 * panel.seam) * low;
+        color *= (0.93 + 0.14 * panel.shade) * (0.80 + 0.36 * worn) * (1.0 - 0.8 * panel.seam) * low;
         rough += 0.2 * (panel.shade - 0.5) + 0.15 * (worn - 0.5);
         lean = panel.lean * 0.5;
         if pixel < 0.012 {

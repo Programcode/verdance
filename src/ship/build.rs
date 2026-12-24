@@ -194,7 +194,7 @@ impl Build {
         let along = (b - a).normalize();
         let side = along.cross(up).normalize_or(along.any_orthonormal_vector()) * wide * 0.5;
         let top = side.cross(along).normalize() * high * 0.5;
-        self.hexahedron([a - side - top, a + side - top, a + side + top, a - side + top].map(|p| p), b - a, paint);
+        self.hexahedron([a - side - top, a + side - top, a + side + top, a - side + top], b - a, paint);
     }
 
     /// Four corners pushed along `along`.

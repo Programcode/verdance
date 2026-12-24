@@ -84,6 +84,8 @@ impl ShipPilot {
         let here = berth.inside(eye);
         let to = |place: DVec3| (berth.outside(place) - eye).normalize();
         let level = |x: f64, z: f64, y: f64| dvec3(x, y, z);
+        // The landmark, seen through the window: the place the trip came from.
+        let home = berth.inside(berth.coast);
         let gaze = match self.stage {
             Wait | LiftOff if t < 3.0 => None,
             LiftOff | Climb => Some(to(DVec3::ZERO)),
@@ -95,10 +97,10 @@ impl ShipPilot {
                 // Looking further ahead than the next step keeps the head still.
                 let [x2, z2] = WAY[(i + 1).min(WAY.len() - 1)];
                 let share = (1.0 - (here - dvec3(x, 0.0, z)).with_y(0.0).length() / 5.0).clamp(0.0, 1.0) * 0.8;
-                let next = if i + 1 == WAY.len() { WINDOW } else { level(x2, z2, 1.55) };
-                Some(to(level(x, z, 1.55).lerp(next, share)))
+                let next = if i + 1 == WAY.len() { home } else { level(x2, z2, 1.55) };
+                Some(to(level(x, z, 1.55)).lerp(to(next), share).normalize())
             }
-            Stand => Some(to(WINDOW)),
+            Stand => Some(to(home)),
             _ => None,
         };
         let quick = if matches!(self.stage, Fly(_)) { 1.1 } else { 0.8 };
@@ -163,9 +165,6 @@ impl ShipPilot {
         Controls { look, ..controls }
     }
 }
-
-/// What to look at through the window: the coast, with the edge of the planet above it.
-const WINDOW: DVec3 = dvec3(1_000.0, -40.0, -30.0);
 
 struct Moment {
     eye: DVec3,
@@ -343,12 +342,16 @@ mod tests {
             let mut p = Player::flying(bodies, bodies.ship.berth.outside(from), bodies.ship.berth.rotation * (to - from).normalize());
             let mut nearest = f64::MAX;
             for _ in 0..3_000 {
-                p.step(&world, &Controls { travel: dvec2(0.0, 1.0), fast: true, ..Default::default() }, 1.0 / 30.0);
+                // Level flight bends with the planet, so keep aiming, as a player does, and keep pushing at the wall.
+                let way = (bodies.ship.berth.outside(to) - p.eye().position).normalize();
+                let look = face(&p, way).clamp_length_max(0.03);
+                p.step(&world, &Controls { travel: dvec2(0.0, 1.0), look, fast: true, ..Default::default() }, 1.0 / 30.0);
                 let gap = bodies.ship.distance(p.eye().position);
                 nearest = nearest.min(gap);
                 assert!(gap > 0.5, "{gap} m from the hull at {:.1}", bodies.ship.berth.inside(p.eye().position));
             }
-            assert!(nearest < 30.0, "never got near: {nearest}");
+            println!("from {from}: down to {nearest:.2} m");
+            assert!(nearest < 6.0, "never touched the hull: {nearest}");
         }
     }
 }

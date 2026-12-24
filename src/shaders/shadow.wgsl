@@ -11,7 +11,7 @@
 struct ShadowLevel {
     // Eye-relative metres to map uv (xy) and depth (z, 0 towards the sun).
     to_map: mat4x4f,
-    // Texel size in metres, depth range in metres, layer, unused.
+    // Texel size in metres, depth range in metres, layer. Last, on the widest level: 1 to leave it out for near things.
     info: vec4f,
 }
 
@@ -73,7 +73,8 @@ fn shadow_up(pos: vec3f) -> vec3f {
 // The widest level reaches far enough towards the sun to catch whole ridges.
 fn shadow_far(pos: vec3f, level: u32) -> f32 {
     let last = u32(shadow.params.x) - 1u;
-    if level >= last {
+    // Inside something built, the near maps see everything and the widest is too coarse for its windows.
+    if level >= last || shadow.levels[last].info.w > 0.5 {
         return 1.0;
     }
     let texel = shadow.levels[last].info.x;

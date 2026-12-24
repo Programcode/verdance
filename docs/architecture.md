@@ -60,7 +60,7 @@ A program that uses the crate adds things to the scene through `renderer.props` 
 
 ## The ship
 
-A ship 1.8 km long hangs still over the landmark's coast, 750 km up. It is shaped in code: `src/ship/design.rs` puts it together with the tools in `build.rs`, on the ship's own axes, and lists the boxes that are solid. Sizes decide how far away a part is drawn.
+A ship 1.8 km long hangs still over the landmark's coast, 620 km up. It is shaped in code: `src/ship/design.rs` puts it together with the tools in `build.rs`, on the ship's own axes, and lists the boxes that are solid. Sizes decide how far away a part is drawn.
 
 To the player it is one more body, last in `Bodies::list`. Its "centre" lies one planet radius under its deck, so up is the same everywhere aboard and landing, climbing out and walking are the same code as on the ground. `Ground::hull` tells that a body has walls (`src/ship/hull.rs`): the lander is a ball kept out of boxes and a walker an upright post. Within 15 km the ship is the body that counts, and it slows whoever comes near.
 
