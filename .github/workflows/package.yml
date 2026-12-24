@@ -134,7 +134,7 @@ jobs:
   bench:
     if: inputs.job == 'bench'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       ARGUMENTS: ${{ inputs.arguments }}
       BASE: ${{ inputs.base }}
@@ -156,23 +156,24 @@ jobs:
             git checkout -q "$GITHUB_SHA"
           fi
           cargo build --profile fast && cp target/fast/verdance new
-      - name: Before
-        if: inputs.base != ''
+      - name: Starts
         run: |
-          ./base bench --cold descending
-          ./base bench --out numbers/before.json --pictures numbers/before $ARGUMENTS
-      - name: A cold descent, part by part
-        run: |
-          ./new bench --cold descending
-          ./new bench --cold walking
-      - name: Now
-        run: /usr/bin/time -l ./new bench --out numbers/now.json --pictures numbers/now $ARGUMENTS
-      - name: Minutes on end
-        if: inputs.minutes != ''
-        env: { MINUTES: '${{ inputs.minutes }}' }
-        run: |
-          ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-laptop.json
-          VERDANCE_QUALITY=high ./new bench --shot walking --frames 60 --size 1440x900 --steady $MINUTES --out numbers/steady-high.json
+          pack() { app=$1.app/Contents; mkdir -p $app/MacOS $app/Resources; cp $1 $app/MacOS/verdance; cp packaging/Info.plist $app/; VERDANCE_CACHE=$PWD/$app/Resources $app/MacOS/verdance planet; codesign --force --sign - $1.app; }
+          pack new
+          notes="$HOME/Library/Application Support/Verdance"
+          go() {
+            n=numbers/$1-$2$3; echo "START $1 $2 $3"; [ -n "$3" ] || rm -rf $HOME/Library/Caches/verdance
+            open $1.app --env SALT=$2 --stdout $PWD/$n.log --stderr $PWD/$n.log
+            sleep $([ -n "$3" ] && echo 18 || echo 27); footprint -p $(pgrep -x verdance) > $n.memory 2>&1; sed -n 2p $n.memory; grep -i peak $n.memory
+            osascript -e "tell application \"$PWD/$1.app\" to quit" || echo "could not ask it to quit"
+            for k in 1 2 3 4 5 6; do pgrep -x verdance > /dev/null || break; sleep 1; done
+            pgrep -x verdance && { echo "STILL RUNNING"; kill $(pgrep -x verdance); sleep 1; }
+            f=$(ls -t "$notes" | head -1); cp "$notes/$f" $n.txt; grep -E "^(picture|scene|controls|everything)" $n.txt; grep SLOW $n.log
+          }
+          go new 3; for t in a b c d; do go new 3 $t; done; ls -la $HOME/Library/Caches/verdance; cat numbers/new-3*.txt
+          mkdir keep; cp new.app/Contents/Resources/p* keep/; export VERDANCE_CACHE=$PWD/keep SALT=3
+          for k in painted read; do ./new capture --out $k --shot orbit --shot break --shot descent --shot landing --size 960x540 --samples 1 | tail -1; ls keep; done
+          ./new compare painted read --limit 6 --out numbers/diff
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: numbers, path: numbers }

@@ -1,6 +1,7 @@
 //! Times the live picture without a window: every named shot standing still, then flying in and
 //! walking. Prints a table and writes the same numbers as JSON.
 
+#[allow(unused_imports)] use crate::gpu::Salted as _;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -545,7 +546,7 @@ fn strength(gpu: &Gpu) -> f64 {
         }}"
     );
     let device = &gpu.device;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
+    let module = device.shad(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
         layout: None,
