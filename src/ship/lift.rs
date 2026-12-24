@@ -92,8 +92,9 @@ pub fn holds(feet: DVec3, up: bool) -> bool {
     p.x.abs() < HALF as f64 && p.z.abs() < HALF as f64 && p.y.abs() < 1.0
 }
 
-/// Keeps someone inside while it moves. `flat` is x and z from the middle of the cabin.
-pub fn keep_in(flat: DVec2, body: f64) -> DVec2 {
-    let most = DVec2::splat(HALF as f64 - body);
+/// Keeps someone inside while it moves. `flat` is x and z from the middle of the cabin. Whoever stands in the door is
+/// drawn in gently while the gate closes: `since` counts the seconds from the button.
+pub fn keep_in(flat: DVec2, body: f64, since: f64) -> DVec2 {
+    let most = DVec2::splat(HALF as f64 - (since * 0.8).min(body));
     flat.clamp(-most, most)
 }

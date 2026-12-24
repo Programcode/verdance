@@ -1066,7 +1066,7 @@ impl Player {
     /// Whether the walker stands in the ship's lift while it waits.
     fn lift_waits(&self, walker: &Walker, ship: &crate::ship::hull::Hull) -> bool {
         let feet = ship.berth.inside(self.center + walker.feet);
-        self.body == SHIP && self.lift_way == 0.0 && walker.fall.is_none() && lift::holds(feet, self.lift > 0.0)
+        self.body == SHIP && self.lift_way == 0.0 && !walker.thrown && lift::holds(feet, self.lift > 0.0)
     }
 
     /// Move the lift on, with the walker in it.
@@ -1074,7 +1074,8 @@ impl Player {
         self.lift = (self.lift + self.lift_way * dt).clamp(0.0, lift::seconds());
         let home = lift::HOME.as_dvec3();
         let own = ship.berth.inside(self.center + walker.feet) - home;
-        let kept = lift::keep_in(dvec2(own.x, own.z), BODY);
+        let since = if self.lift_way > 0.0 { self.lift } else { lift::seconds() - self.lift };
+        let kept = lift::keep_in(dvec2(own.x, own.z), BODY, since);
         walker.feet += ship.berth.rotation * dvec3(kept.x - own.x, 0.0, kept.y - own.z);
         let there = if self.lift_way > 0.0 { lift::seconds() } else { 0.0 };
         if self.lift == there {
@@ -1282,8 +1283,14 @@ impl Walker {
         // Whoever got into deep water may walk out.
         self.sunk = ground.depth(up) > WADE;
         let going = self.velocity.length();
+        // Aboard, a deck ends at a wall. Behind that is no depth to be careful of, or to take a step down into.
+        let here = ground.height(up);
+        let ahead_of = |dir: DVec3| {
+            let height = ground.height(dir);
+            if ground.body.hull().is_some() && height < here - 100.0 { here } else { height }
+        };
         let grade = |along: DVec3| {
-            let at = |d: f64| ground.height(ground.over(up, along, d));
+            let at = |d: f64| ahead_of(ground.over(up, along, d));
             (at(0.7) - at(-0.3)) / 1.0
         };
         if self.thrown {
@@ -1413,7 +1420,7 @@ impl Walker {
                 }
                 self.from = solid;
                 let next = ground.over(dir, self.velocity.normalize(), stride * (1.0 - self.phase));
-                self.to = ground.radius() + ground.height(next);
+                self.to = ground.radius() + ahead_of(next);
             }
             // Hips travel in straight lines between footfalls, so small bumps
             // are stepped over and big ones are climbed.

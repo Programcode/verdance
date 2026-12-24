@@ -697,6 +697,140 @@ mod tests {
         assert!(berth.inside(p.eye().position).x > 44.0);
     }
 
+    /// Somebody in a hurry at a real keyboard and mouse, with frames that take now 7 and now 100 ms: from the platform
+    /// down with the lift, to the lander at a run, out of the bay and home to the landing.
+    #[test]
+    fn hurries_home_from_the_platform() {
+        use crate::input::Input;
+        use winit::keyboard::KeyCode::{self, KeyE, KeyS, KeyW, ShiftLeft, Space};
+        let bodies = test_bodies();
+        let berth = &bodies.ship.berth;
+        // The window asks the drawn ground first. Nothing is drawn of the ship that way.
+        let undrawn = |_: usize, _: DVec3| None;
+        let world = World { drawn: Some(&undrawn), ..World::of(bodies) };
+        let mut start = Player::flying(bodies, berth.outside(bodies.ship.gate), berth.rotation * DVec3::NEG_X);
+        carry_on(&mut start, &world, Stage::Fly(5), |pilot| pilot.stage == Stage::Overlook);
+        for frames in [&[0.016][..], &[0.007, 0.1, 0.02, 0.033], &[0.1]] {
+            let mut p = start.clone();
+            let mut input = Input::new();
+            let mut n = 0;
+            // One frame of the window: turn the mouse towards a place, keys down or up, then a step.
+            let mut frame = |p: &mut Player, to: Option<DVec3>, keys: &[(KeyCode, bool)]| {
+                let dt = frames[n % frames.len()];
+                n += 1;
+                if let Some(to) = to {
+                    let way = face(p, (to - p.eye().position).normalize()).clamp_length_max(6.0 * dt) / 0.0017;
+                    input.mouse_moved(way.x, -way.y);
+                }
+                for (key, down) in keys {
+                    input.key(*key, *down);
+                }
+                let before = p.eye().position;
+                let c = input.poll(dt);
+                p.step(&world, &c, dt);
+                (dt, p.eye().position.distance(before) / dt)
+            };
+            let top = lift::HOME.as_dvec3() + lift::offset(f64::MAX);
+            let place = |x: f64, y: f64, z: f64| berth.outside(dvec3(x, y, z));
+            // At a run into the doorway of the cabin, hopping. The button twice, in the middle of a hop.
+            for (x, z) in [(3.0, 3.0), (1.05, 0.0)] {
+                let mut time = 0.0;
+                while (berth.inside(p.eye().position) - top - dvec3(x, 0.0, z)).with_y(0.0).length() > 0.3 {
+                    let to = place(top.x + x, top.y + 1.7, top.z + z);
+                    time += frame(&mut p, Some(to), &[(KeyW, true), (ShiftLeft, x > 2.0), (Space, false)]).0;
+                    aboard(&p, bodies);
+                    assert!(time < 20.0, "no way to the lift: {:.1}", berth.inside(p.eye().position) - top);
+                }
+            }
+            frame(&mut p, None, &[(KeyW, false), (Space, true)]);
+            for down in [true, false, true, false] {
+                let (_, speed) = frame(&mut p, None, &[(KeyE, down), (Space, false)]);
+                assert!(speed < 7.0, "snatched at {speed:.0} m/s");
+            }
+            assert!(p.riding(), "the button did nothing at {:.2}", berth.inside(p.eye().position) - top);
+            // All the way down against the gate, hopping and hammering the button.
+            let (mut time, mut worst) = (0.0, 0.0_f64);
+            while p.riding() {
+                let out = p.eye().position + berth.rotation * DVec3::X * 10.0;
+                let odd = (time * 4.0) as i32 % 2 == 0;
+                let (dt, speed) = frame(&mut p, Some(out), &[(KeyW, true), (ShiftLeft, true), (Space, odd), (KeyE, odd && time < 49.0)]);
+                if time < 1.0 {
+                    worst = worst.max(speed);
+                }
+                aboard(&p, bodies);
+                time += dt;
+                assert!(time < 80.0);
+            }
+            assert!(worst < 7.5, "snatched at {worst:.0} m/s while the gate closed");
+            assert_eq!(p.lift(), 0.0);
+            // Through the hall and to the lander, at a run.
+            let mut time = 0.0;
+            for (x, z) in [(45.3, -43.0), (45.3, -29.0), (40.0, -8.0)] {
+                while (berth.inside(p.eye().position) - dvec3(x, 0.0, z)).with_y(0.0).length() > 1.2 && !p.near_lander() {
+                    time += frame(&mut p, Some(place(x, 1.7, z)), &[(KeyW, true), (ShiftLeft, true), (Space, false), (KeyE, false)]).0;
+                    aboard(&p, bodies);
+                    assert!(time < 60.0, "no way to the bay: {:.1}", berth.inside(p.eye().position));
+                }
+            }
+            while !p.near_lander() {
+                let to = p.lander().0;
+                time += frame(&mut p, Some(to), &[(KeyW, true)]).0;
+                assert!(time < 60.0, "no way to the lander: {:.1}", berth.inside(p.eye().position));
+            }
+            // In, with the key for up already held, and backwards out of the bay.
+            frame(&mut p, None, &[(KeyE, true), (Space, true), (KeyW, false), (ShiftLeft, false)]);
+            let mut time = 0.0;
+            while p.walking() || p.parked() || time < 2.0 {
+                time += frame(&mut p, None, &[(KeyE, false)]).0;
+                assert!(time < 10.0, "did not get away: {:.1}", berth.inside(p.eye().position));
+            }
+            frame(&mut p, None, &[(Space, false)]);
+            while p.body() == SHIP {
+                let into = berth.outside(dvec3(-4.0, berth.inside(p.eye().position).y, 0.0));
+                let far = berth.inside(p.eye().position).x > 90.0;
+                time += frame(&mut p, (!far).then_some(into), &[(KeyS, true), (ShiftLeft, far)]).0;
+                assert!(time < 120.0, "still by the ship at {:.0}", berth.inside(p.eye().position));
+            }
+            // Home: look at the landmark, hold the button, hands off.
+            let home = crate::flight::surface_point(&bodies.planet, bodies.planet.site().landmark);
+            frame(&mut p, None, &[(KeyS, false), (ShiftLeft, false)]);
+            let mut time = 0.0;
+            while !p.parked() {
+                let set = p.on_course();
+                let aimed = matches!(p.aim(), Some(Aim::Place(_))) && face(&p, (home - p.eye().position).normalize()).length() < 0.01;
+                time += frame(&mut p, (!set).then_some(home), &[(KeyE, !set && aimed)]).0;
+                assert!(time < 240.0, "not down, {:.0} m up", bodies.planet.altitude(p.eye().position));
+            }
+            let off = crate::flight::arc(p.up(), bodies.planet.site().landing);
+            println!("home {time:.0} s after leaving the ship, {off:.0} m from the landing, frames of {frames:?} s");
+            assert!(off < 100.0);
+        }
+    }
+
+    /// Running down the hall with a shoulder to the wall: it does not hold anyone, and the view does not sink.
+    #[test]
+    fn walls_neither_hold_nor_sink_a_runner() {
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        let berth = &bodies.ship.berth;
+        let mut start = Player::flying(bodies, berth.outside(bodies.ship.gate), berth.rotation * DVec3::NEG_X);
+        carry_on(&mut start, &world, Stage::Fly(5), |pilot| pilot.stage == Stage::Walk(2));
+        // On the left only as far as the lift, which stands open.
+        for (side, end, most) in [(-1.0, -41.0, 4.0), (1.0, -58.0, 9.0)] {
+            let mut p = start.clone();
+            let (mut time, mut lowest) = (0.0, f64::MAX);
+            while berth.inside(p.eye().position).z > end {
+                let look = face(&p, berth.rotation * dvec3(0.7 * side, 0.0, -1.0).normalize()).clamp_length_max(0.1);
+                p.step(&world, &Controls { look, travel: dvec2(0.0, 1.0), fast: true, ..Default::default() }, DT);
+                lowest = lowest.min(berth.inside(p.eye().position).y);
+                time += DT;
+                assert!(time < most, "held by the wall at {:.1}", berth.inside(p.eye().position));
+            }
+            println!("{time:.1} s down the hall, never lower than {lowest:.2} m");
+            assert!(lowest > 1.5, "sank to {lowest:.2} m");
+        }
+    }
+
     /// Down beside the ship and on and on: there is nothing there to stand on until the ship is far behind.
     #[test]
     fn nobody_lands_on_nothing() {
