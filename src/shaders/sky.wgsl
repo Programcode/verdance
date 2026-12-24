@@ -92,10 +92,13 @@ fn haze_dither(pixel: vec2f) -> f32 {
 // Sunlight reaching open air, past ridges and clouds.
 fn sun_in_air(pos: vec3f) -> f32 {
     let last = u32(shadow.params.x) - 1u;
-    let p = shadow_project(last, pos);
+    // From high up its texels are so wide that ground would shade the air right above it. Step clear of that,
+    // and let the map run out softly: its border must not show as a line in the haze.
+    let p = shadow_project(last, pos + (shadow_up(pos) + shadow.sun.xyz) * shadow.levels[last].info.x * 2.0);
+    let edge = max(abs(p.x - 0.5), abs(p.y - 0.5));
     var lit = 1.0;
-    if all(p > vec3f(0.0)) && all(p < vec3f(1.0)) {
-        lit = shadow_tap(last, p.xy, p.z);
+    if edge < 0.5 && p.z > 0.0 && p.z < 1.0 {
+        lit = mix(shadow_tap(last, p.xy, p.z), 1.0, smoothstep(0.38, 0.5, edge));
     }
     if lit <= 0.0 { return 0.0; }
     return lit * cloud_shadow(pos);
