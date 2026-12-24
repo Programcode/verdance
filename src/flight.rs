@@ -7,6 +7,7 @@ use crate::body::{Bodies, Ground as Body};
 use crate::forest::Trunk;
 use crate::input::Controls;
 use crate::ship::lift;
+use crate::ship::voyage::{self, Carry, Course as Voyage};
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
 use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
@@ -35,6 +36,8 @@ const FOV: f64 = 0.96;
 const CLIMB_SECONDS: f64 = 1.5;
 /// Farther out than this there is nothing to see.
 const FARTHEST: f64 = 9.0e7;
+/// Metres: how far the lander can fly from the ship while that is on its way to another world.
+const LEASH: f64 = 3_000.0;
 /// Seconds per e-fold of distance while landing: from orbit, and straight in from space.
 const LANDING_PACE: f64 = 8.6;
 const ARRIVING_PACE: f64 = 5.5;
@@ -366,6 +369,13 @@ pub struct Player {
     /// the cabin as it stands at the hall, and only the eye goes along.
     lift: f64,
     lift_way: f64,
+    /// Which world the ship hangs over, or left last, by its place in `Bodies::list`.
+    port: usize,
+    /// The ship's way to another one, and the seconds since it set off.
+    voyage: Option<(Voyage, f64)>,
+    /// From the ship's first berth to where it is now. While the ship is the nearest body, everything here is worked
+    /// out as if it still lay at that first berth, and only what goes out of `Player` is carried over.
+    carry: Option<Carry>,
     /// How far the cabin has carried the eye, in planet space.
     carried: DVec3,
     in_lift: bool,
@@ -415,6 +425,9 @@ impl Player {
             roll: 2.0,
             lift: 0.0,
             lift_way: 0.0,
+            port: PLANET,
+            voyage: None,
+            carry: None,
             carried: DVec3::ZERO,
             in_lift: false,
             pull: 1.0,
@@ -485,6 +498,7 @@ impl Player {
     }
 
     pub fn step(&mut self, world: &World, controls: &Controls, dt: f64) {
+        self.sail(world.bodies, dt);
         self.choose_body(world);
         let index = self.body;
         let bodies = world.bodies.list();
@@ -525,11 +539,63 @@ impl Player {
         }
     }
 
+    /// Move the ship on, if it is on its way.
+    fn sail(&mut self, bodies: &Bodies, dt: f64) {
+        let Some((course, time)) = &mut self.voyage else { return };
+        *time += dt;
+        let now = course.pose(*time);
+        if *time >= voyage::SECONDS {
+            self.port = course.to;
+            self.voyage = None;
+        }
+        // Back at the first berth nothing has to be carried anywhere.
+        let still = self.voyage.is_none() && self.port == PLANET;
+        self.carry = (!still).then_some(Carry { home: bodies.ship.berth, now });
+    }
+
+    /// Send the ship to another world.
+    pub fn set_sail(&mut self, bodies: &Bodies, to: usize) {
+        if self.voyage.is_none() && to != self.port && to < SHIP {
+            self.voyage = Some((bodies.voyage(self.port, to), 0.0));
+        }
+    }
+
+    /// Have the ship over another world from the start.
+    #[cfg(test)]
+    pub fn moor(&mut self, bodies: &Bodies, port: usize) {
+        self.port = port;
+        self.carry = Some(Carry { home: bodies.ship.berth, now: bodies.anchors[port] });
+    }
+
+    /// What the ship is doing right now, for whoever draws it.
+    pub fn ship(&self) -> crate::ship::State {
+        crate::ship::State {
+            lift: self.lift,
+            now: self.carry.map(|c| c.now),
+            thrust: self.voyage.as_ref().map_or(0.0, |(course, time)| course.thrust(*time)),
+        }
+    }
+
+    /// A place worked out here, in planet space.
+    fn out(&self, place: DVec3) -> DVec3 {
+        self.carry.filter(|_| self.body == SHIP).map_or(place, |c| c.out(place))
+    }
+
+    /// A place worked out here, as it counts aboard.
+    fn aboard(&self, place: DVec3) -> DVec3 {
+        self.carry.filter(|_| self.body != SHIP).map_or(place, |c| c.back(place))
+    }
+
     /// Measure from whichever body is closest. Only flight goes far enough to change it.
     fn choose_body(&mut self, world: &World) {
-        let position = self.center + self.lander.position;
+        // Under way the ship takes along whoever flies beside it.
+        if self.body == SHIP && self.voyage.is_some() {
+            return;
+        }
+        let here = self.center + self.lander.position;
+        let (position, aboard) = (self.out(here), self.aboard(here));
         let list = world.bodies.list();
-        let away = |i: &usize| list[*i].away(position);
+        let away = |i: &usize| list[*i].away(if *i == SHIP { aboard } else { position });
         let nearest = (0..list.len()).min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
         // On the way to somewhere else, only the ship's walls matter.
         let passing = self.course.is_some_and(|c| !matches!(c.goal, Goal::Cross { to: SHIP }));
@@ -541,9 +607,15 @@ impl Player {
         }
         // The ship lies at an angle to the planet, so coming alongside turns the view a long way. Gently, then.
         self.roll = if self.body == SHIP || nearest == SHIP { 0.6 } else { 2.0 };
+        if let Some(carry) = self.carry.filter(|_| self.body == SHIP || nearest == SHIP) {
+            let turn = if nearest == SHIP { carry.turn().inverse() } else { carry.turn() };
+            for way in [&mut self.look, &mut self.roof, &mut self.guide, &mut self.lander.velocity, &mut self.lander.heading] {
+                *way = turn * *way;
+            }
+        }
         self.body = nearest;
         self.center = list[nearest].center();
-        self.lander.position = position - self.center;
+        self.lander.position = if nearest == SHIP { aboard } else { position } - self.center;
         self.lander.up = self.lander.position.normalize();
         self.level = false;
         // A crossing turns into a landing. Anything else was about the body left behind.
@@ -650,7 +722,7 @@ impl Player {
         // The ship slows everyone who comes near it.
         let hull = ground.body.hull();
         let middle = self.center + self.lander.position + up * HULL_MIDDLE;
-        let mut beside = bodies.ship.distance(middle);
+        let mut beside = bodies.ship.distance(self.aboard(middle));
         if hull.is_some() {
             beside = beside.min(bodies.ship.tender_gap(middle, self.clock));
         }
@@ -693,6 +765,13 @@ impl Player {
             // Low over the ground, and down at the end.
             let height = if left > 5.0 { 2.0 + left * 0.01 } else { 0.0 };
             wanted = tangent(f.to, up) * (left * 0.35).clamp(1.2, 35.0 + left * 0.015) + up * ((height - above) * 1.5).clamp(-40.0, 6.0);
+        }
+
+        // Under way nobody gets so far from the ship that it could leave them behind.
+        if self.voyage.is_some() && hull.is_some() {
+            let off = middle - bodies.ship.berth.position;
+            let away = off.normalize_or(up);
+            wanted -= away * (wanted.dot(away) - (LEASH - off.length()) * 0.5).max(0.0);
         }
 
         // Sinking slows with height, so the last metres are always gentle.
@@ -883,17 +962,19 @@ impl Player {
         let to = landmark - eye;
         let close = to.normalize().dot(self.look) > 0.09_f64.cos();
         // The ship is small and far, so a glance near it is enough. When the landmark lies behind it, or the other way
-        // round, the one looked at more exactly is meant. From another world the ship is a speck beside the planet, and
-        // the planet is meant.
-        let to_ship = bodies.ship.berth.position - self.center - eye;
+        // round, the one looked at more exactly is meant. Over another world it is a speck in front of that world, which
+        // is what a glance means then, so only a look right at the speck means the ship.
+        let ship = self.carry.map_or(bodies.ship.berth, |c| c.now).position;
+        let to_ship = ship - self.center - eye;
         let at_ship = self.look.dot(to_ship.normalize());
         // From right above it the view stops 0.07 short of straight down.
-        if self.body == PLANET
-            && at_ship > 0.09_f64.cos()
-            && (!close || at_ship > self.look.dot(to.normalize()))
-            && ray_to_sphere(eye, to_ship.normalize(), radius).is_none_or(|t| t > to_ship.length())
-        {
-            return Some(Aim::Across { to: SHIP, center: bodies.ship.berth.position });
+        let glance: f64 = if self.body == self.port { 0.09 } else { 0.012 };
+        let hidden = || {
+            let mut worlds = bodies.list().into_iter().filter(|b| b.hull().is_none());
+            worlds.any(|b| ray_to_sphere(self.center + eye - b.center(), to_ship.normalize(), b.radius()).is_some_and(|t| t < to_ship.length()))
+        };
+        if at_ship > glance.cos() && (!close || at_ship > self.look.dot(to.normalize())) && !hidden() {
+            return Some(Aim::Across { to: SHIP, center: ship });
         }
         // What the look falls on, from high up.
         let on = |mark: DVec3, reach: f64| {
@@ -994,7 +1075,7 @@ impl Player {
 
     fn finished(&self, bodies: &Bodies, ground: &Ground, course: &Course) -> bool {
         if let Goal::Cross { to: SHIP } = course.goal {
-            return bodies.ship.berth.outside(bodies.ship.gate).distance(self.center + self.lander.position) < 60.0;
+            return bodies.ship.berth.outside(bodies.ship.gate).distance(self.aboard(self.center + self.lander.position)) < 60.0;
         }
         matches!(course.goal, Goal::Orbit { .. })
             && self.lander.position.length() - ground.radius() > ground.orbit() * 0.985
@@ -1073,12 +1154,14 @@ impl Player {
             }
             // To a stop in front of the open bay.
             Goal::Cross { to: SHIP } => {
-                let there = bodies.ship.way_to_gate(self.center + position) - self.center - position;
+                let here = self.aboard(self.center + position);
+                let turn = self.carry.filter(|_| self.body != SHIP).map_or(DQuat::IDENTITY, |c| c.turn());
+                let there = turn * (bodies.ship.way_to_gate(here) - here);
                 let pace = (0.3 * there.length()).min(top_speed(clear));
                 let height = position.length() - ground.radius();
                 let low = if self.body == SHIP { 0.0 } else { 1.0 - smooth((height - 60_000.0) / 300_000.0) };
                 let way = (there.normalize_or(up) + up * low * 1.5).normalize();
-                let target = bodies.ship.berth.position - self.center - position;
+                let target = turn * (bodies.ship.berth.position - here);
                 (way * pace, target.normalize_or(up), pace.max(4.0))
             }
             Goal::Cross { to } => {
@@ -1202,7 +1285,17 @@ impl Player {
         self.lander.position + self.lander.up * (COCKPIT + self.lander.sag.x)
     }
 
+    /// Where the eye is in planet space, and what it sees.
     pub fn eye(&self) -> Eye {
+        let own = self.own_eye();
+        match self.carry.filter(|_| self.body == SHIP) {
+            Some(c) => Eye { position: c.out(own.position), rotation: c.turn() * own.rotation, ..own },
+            None => own,
+        }
+    }
+
+    /// The same as it counts aboard: as if the ship had never left its first berth.
+    pub fn own_eye(&self) -> Eye {
         let (position, roll) = match &self.mode {
             Mode::Fly | Mode::Parked => (self.cockpit(), self.bank),
             Mode::Walk(w) => {
@@ -1239,7 +1332,7 @@ impl Player {
 
     /// Straight up from the nearest body.
     pub fn up(&self) -> DVec3 {
-        (self.eye().position - self.center).normalize()
+        (self.own_eye().position - self.center).normalize()
     }
 
     pub fn look(&self) -> DVec3 {
@@ -1286,7 +1379,7 @@ impl Player {
 
     /// Eye height above the solid ground straight below, metres.
     pub fn clearance(&self, ground: &Ground) -> f64 {
-        let eye = self.eye().position - self.center;
+        let eye = self.own_eye().position - self.center;
         let up = eye.length() - ground.radius();
         up - ground.under(eye.normalize(), up)
     }
@@ -1310,9 +1403,17 @@ impl Player {
     }
 
     pub fn lander(&self) -> (DVec3, DQuat) {
+        let (position, rotation) = self.own_lander();
+        match self.carry.filter(|_| self.body == SHIP) {
+            Some(c) => (c.out(position), c.turn() * rotation),
+            None => (position, rotation),
+        }
+    }
+
+    /// The same as it counts aboard, see `own_eye`.
+    pub fn own_lander(&self) -> (DVec3, DQuat) {
         let l = &self.lander;
-        let ahead = tangent(l.heading, l.up);
-        (self.center + l.position + l.up * l.sag.x, View::look_at(DVec3::ZERO, ahead, l.up))
+        (self.center + l.position + l.up * l.sag.x, View::look_at(DVec3::ZERO, tangent(l.heading, l.up), l.up))
     }
 
     /// Whether the player's last change of state was what this hint asks for.

@@ -92,7 +92,7 @@ impl ShipPilot {
         self.time += dt;
         let idle = Controls::default();
         let berth = &bodies.ship.berth;
-        let eye = p.eye().position;
+        let eye = p.own_eye().position;
         let here = berth.inside(eye);
         let to = |place: DVec3| (berth.outside(place) - eye).normalize();
         let level = |x: f64, z: f64, y: f64| dvec3(x, y, z);
@@ -157,7 +157,7 @@ impl ShipPilot {
             }
             Fly(i) => {
                 let l = &LEGS[i];
-                let gap = berth.outside(l.to) - p.lander().0;
+                let gap = berth.outside(l.to) - p.own_lander().0;
                 // Ease off over the last metres, so nothing is overshot.
                 let push = l.push * (gap.length() / (l.near * 2.5)).clamp(0.25, 1.0);
                 (gap.length() < l.near, stick(gap, push))
@@ -219,7 +219,7 @@ struct Moment {
     rotation: DQuat,
     fov_y: f64,
     lander: (DVec3, DQuat),
-    lift: f64,
+    ship: crate::ship::State,
     stage: Stage,
     on_foot: bool,
 }
@@ -245,7 +245,7 @@ impl ShipTrip {
                 rotation: eye.rotation,
                 fov_y: eye.fov_y,
                 lander: player.lander(),
-                lift: player.lift(),
+                ship: player.ship(),
                 stage: pilot.stage,
                 on_foot: player.walking(),
             });
@@ -298,10 +298,9 @@ impl Script for ShipTrip {
         Some(self.at(time).lander)
     }
 
-    fn lift(&self, time: f64) -> f64 {
+    fn ship(&self, time: f64) -> crate::ship::State {
         let i = ((time.max(0.0) / TICK) as usize).min(self.moments.len() - 2);
-        let (a, b) = (self.moments[i].lift, self.moments[i + 1].lift);
-        a + (b - a) * (time / TICK - i as f64).clamp(0.0, 1.0)
+        self.moments[i].ship.lerp(&self.moments[i + 1].ship, (time / TICK - i as f64).clamp(0.0, 1.0))
     }
 
     fn chapter(&self, time: f64) -> &'static str {
@@ -340,6 +339,7 @@ impl Script for ShipTrip {
 mod tests {
     use super::*;
     use crate::flight::{Aim, test_bodies};
+    use crate::ship::voyage;
 
     /// From the jungle to the window, by hand: into the bay, down on the pad, and on foot through both doors.
     #[test]
@@ -451,12 +451,12 @@ mod tests {
                 return;
             }
         }
-        panic!("stuck in {:?} at {:.1}", pilot.stage, world.bodies.ship.berth.inside(p.eye().position));
+        panic!("stuck in {:?} at {:.1}", pilot.stage, world.bodies.ship.berth.inside(p.own_eye().position));
     }
 
     /// Whoever is on foot aboard stands on a deck, outside of every wall.
     fn aboard(p: &Player, bodies: &Bodies) {
-        let place = bodies.ship.berth.inside(p.eye().position);
+        let place = bodies.ship.berth.inside(p.own_eye().position);
         if p.riding() {
             // Within the cabin, wherever that is.
             let own = place - lift::HOME.as_dvec3() - lift::offset(p.lift());
@@ -465,7 +465,7 @@ mod tests {
         }
         let deck = if p.lift() > 0.0 { lift::offset(p.lift()).y } else { 0.0 };
         assert!((0.9..3.2).contains(&(place.y - deck)), "eye {:.2} m over the deck at {place:.1}", place.y - deck);
-        let feet = p.eye().position - bodies.ship.roof() * (place.y - deck);
+        let feet = p.own_eye().position - bodies.ship.roof() * (place.y - deck);
         assert!(bodies.ship.floor_under(feet) > -1.0, "no deck at {place:.1}");
     }
 
@@ -904,6 +904,155 @@ mod tests {
             }
             println!("from {from}: down to {nearest:.2} m");
             assert!(nearest < 6.0, "never touched the hull: {nearest}");
+        }
+    }
+
+    /// Players in the bay, on the way to the window, in the lift and on the platform.
+    fn all_over_the_ship(world: &World) -> Vec<Player> {
+        let ship = &world.bodies.ship;
+        let mut p = Player::flying(world.bodies, ship.berth.outside(ship.gate), ship.berth.rotation * DVec3::NEG_X);
+        let stops = [Stage::Fly(5), Stage::LookAround, Stage::Walk(2), Stage::Ride, Stage::Overlook];
+        let stop = |w: &[Stage]| {
+            carry_on(&mut p, world, w[0], |pilot| pilot.stage == w[1]);
+            p.clone()
+        };
+        stops.windows(2).map(stop).collect()
+    }
+
+    /// Whatever anyone does aboard, it goes just the same as if the ship lay still, and the ship goes there with them.
+    #[test]
+    fn walks_about_under_way() {
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        let berth = &bodies.ship.berth;
+        let mut dice = crate::ship::build::Dice(5);
+        for (k, start) in all_over_the_ship(&world).into_iter().enumerate() {
+            let (mut still, mut p) = (start.clone(), start);
+            for to in [1 + k % 2, 2 - k % 2, 0] {
+                p.set_sail(bodies, to);
+                let mut c = Controls::default();
+                for i in 0..(voyage::SECONDS / DT) as usize + 60 {
+                    if i % 20 == 0 {
+                        let mut roll = || dice.roll() as f64;
+                        c = Controls {
+                            travel: if p.parked() { DVec2::ZERO } else { DVec2::from_angle(roll() * std::f64::consts::TAU) },
+                            look: dvec2(roll() - 0.5, (roll() - 0.5) * 0.4) * 0.12,
+                            fast: roll() < 0.5,
+                            act: roll() < 0.25,
+                            jump: roll() < 0.4,
+                            ..Default::default()
+                        };
+                    }
+                    p.step(&world, &c, DT);
+                    still.step(&world, &c, DT);
+                    assert_eq!(p.own_eye().position, still.eye().position);
+                    let now = p.ship().now.unwrap_or(*berth);
+                    let there = now.outside(berth.inside(still.eye().position));
+                    assert!(there.distance(p.eye().position) < 1e-3);
+                    assert!((now.rotation * berth.rotation.inverse() * still.eye().rotation).angle_between(p.eye().rotation) < 1e-6);
+                }
+                let now = p.ship().now;
+                assert_eq!(now.is_none(), to == 0, "it is only at rest at home");
+                assert!(now.unwrap_or(*berth).position.distance(bodies.anchors[to].position) < 1.0);
+            }
+        }
+    }
+
+    /// Out of the bay under way and off as fast as it goes: the ship is never lost. Over the other world down to its
+    /// landing, back up to the ship by its light, in, and home.
+    #[test]
+    fn nobody_loses_the_ship() {
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        let berth = &bodies.ship.berth;
+        let list = bodies.list();
+        let start = all_over_the_ship(&world).swap_remove(0);
+        for (to, away) in [(1, DVec3::X), (2, dvec3(0.8, 0.6, 0.0))] {
+            let mut p = start.clone();
+            let fly = |p: &mut Player, way: DVec3, fast: bool| {
+                let way = berth.rotation * way;
+                let right = p.look().cross(p.top()).normalize();
+                let travel = dvec2(way.dot(right), way.dot(p.look()));
+                p.step(&world, &Controls { travel, climb: way.dot(p.top()), fast, ..Default::default() }, DT);
+            };
+            p.set_sail(bodies, to);
+            let mut furthest = 0.0_f64;
+            for i in 0..(voyage::SECONDS / DT) as usize + 5 {
+                match i {
+                    0..100 => fly(&mut p, DVec3::Y * 0.4, false),
+                    _ => fly(&mut p, if i < 700 { DVec3::X } else { away }, i > 700),
+                }
+                assert_eq!(p.body(), SHIP);
+                furthest = furthest.max(berth.inside(p.own_eye().position).length());
+            }
+            println!("never further than {furthest:.0} m");
+            assert!((2_000.0..3_300.0).contains(&furthest) && !p.ship().now.is_none());
+            // On its own again, the lander gets clear of the ship and goes down.
+            let mut time = 0.0;
+            while p.body() == SHIP {
+                fly(&mut p, DVec3::X, true);
+                time += DT;
+                assert!(time < 120.0, "still by the ship at {:.0}", berth.inside(p.own_eye().position));
+            }
+            assert_eq!(p.body(), to);
+            let mark = list[to].center() + list[to].facing() * list[to].radius();
+            p.set_course(bodies, Aim::Place(mark));
+            let mut time = 0.0;
+            while !p.parked() {
+                p.step(&world, &Controls::default(), DT);
+                time += DT;
+                assert!(time < 240.0, "not down, {:.0} m up", list[to].altitude(p.eye().position));
+            }
+            println!("down on world {to} after {time:.0} s");
+            back_to_the_ship(&mut p, &world);
+            assert!(p.ship().now.is_some());
+            p.set_sail(bodies, 0);
+            for _ in 0..(voyage::SECONDS / DT) as usize + 5 {
+                p.step(&world, &Controls::default(), DT);
+                aboard(&p, bodies);
+            }
+            assert!(p.ship().now.is_none() && p.eye().position.distance(berth.position) < 100.0);
+        }
+    }
+
+    /// Up, look for the light, hold the button, and in through the gate until the player stands on the deck.
+    fn back_to_the_ship(p: &mut Player, world: &World) {
+        for _ in 0..240 {
+            p.step(world, &Controls { climb: 1.0, ..Default::default() }, DT);
+        }
+        let light = p.ship().now.map_or(world.bodies.ship.berth.position, |now| now.position);
+        choose(p, world, true, |p| (light - p.eye().position).normalize());
+        let mut time = 0.0;
+        while p.on_course() {
+            p.step(world, &Controls::default(), DT);
+            time += DT;
+            assert!(time < 240.0, "not there yet, {:.0} km to go, body {}", light.distance(p.eye().position) / 1e3, p.body());
+        }
+        let gap = world.bodies.ship.berth.inside(p.own_lander().0).distance(world.bodies.ship.gate);
+        println!("{time:.0} s to the gate, {gap:.0} m from it");
+        assert!(gap < 80.0);
+        carry_on(p, world, Stage::Fly(5), |pilot| matches!(pilot.stage, Stage::Walk(1)));
+        aboard(p, world.bodies);
+    }
+
+    /// Wherever the ship has been taken, its light leads there from every other world.
+    #[test]
+    fn found_from_every_world() {
+        let bodies = test_bodies();
+        let world = World::of(bodies);
+        let list = bodies.list();
+        for port in 0..3 {
+            let ship = bodies.anchors[port].position;
+            for from in (0..3).filter(|from| *from != port) {
+                let center = list[from].center();
+                let to_ship = (ship - center).normalize();
+                // Some way round to the side, where it is up in the sky.
+                let side = (to_ship + to_ship.any_orthonormal_vector() * 0.6).normalize();
+                let mut p = Player::flying(bodies, center + side * (list[from].radius() + 90_000.0), to_ship);
+                p.moor(bodies, port);
+                println!("from {from} to the ship over {port}");
+                back_to_the_ship(&mut p, &world);
+            }
         }
     }
 }

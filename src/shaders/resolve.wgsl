@@ -102,7 +102,9 @@ fn fs(in: Screen) -> @location(0) vec4f {
     // Follow the point under this pixel back to where it was last frame.
     let ndc = (in.uv + shift) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
     let far = frame.inv_view_proj * vec4f(ndc, max(front, 1e-9), 1.0);
-    let before = frame.prev_view_proj * vec4f(far.xyz / far.w + frame.eye_delta, 1.0);
+    let here = far.xyz / far.w;
+    var before = frame.prev_view_proj * vec4f(here + frame.eye_delta, 1.0);
+    if length(here) < frame.near.x { before = frame.prev_near * vec4f(here, 1.0); }
     let past_uv = before.xy / before.w * vec2f(0.5, -0.5) + 0.5;
     if before.w <= 0.0 || any(past_uv < vec2f(0.0)) || any(past_uv > vec2f(1.0)) {
         return vec4f(unsqueeze(from_ycocg(now)), 1.0);

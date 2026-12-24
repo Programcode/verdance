@@ -103,7 +103,7 @@ fn place(player: &Player, bodies: &Bodies) -> Place {
         "landed"
     } else if !player.aloft() {
         if player.body() == flight::SHIP { "on board" } else { "on foot" }
-    } else if bodies.list()[player.body()].altitude(player.eye().position) > 100_000.0 {
+    } else if bodies.list()[player.body()].altitude(player.own_eye().position) > 100_000.0 {
         "in space"
     } else {
         "in the air"
@@ -240,7 +240,7 @@ impl App {
                 world.renderer.probe = Some(probe);
             }
             world.renderer.lander.pose = trip.lander(self.time);
-            world.renderer.ship.lift = trip.lift(self.time);
+            world.renderer.ship.set(trip.ship(self.time));
             trip.view(self.time)
         } else {
             let controls = self.input.poll(dt);
@@ -254,7 +254,7 @@ impl App {
                 world.player.step(&around, &controls, dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());
-            world.renderer.ship.lift = world.player.lift();
+            world.renderer.ship.set(world.player.ship());
             let eye = world.player.eye();
             View {
                 eye: eye.position,
