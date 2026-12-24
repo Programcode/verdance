@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use glam::{DVec3, Vec3, Vec4};
 
-use super::place::{CellId, Instance, LAYERS, Patch, Placement, square_size};
+use super::place::{CellId, Heights, Instance, LAYERS, Patch, Placement, square_size};
 use crate::planet::Planet;
 use crate::shadow::Glow;
 use crate::view::View;
@@ -64,6 +64,7 @@ pub struct PlantsMissing {
 struct Wanted {
     eye: Option<DVec3>,
     cells: Vec<(CellId, f64)>,
+    heights: Heights,
 }
 
 pub struct Stream {
@@ -170,7 +171,7 @@ impl Stream {
     pub fn sample(&mut self, queue: &wgpu::Queue, eye: DVec3) {
         for (i, layer) in LAYERS.iter().enumerate() {
             let mut near = Vec::new();
-            self.placement.cells_near(&self.planet, i, eye, square_size(layer.cell), &mut near);
+            self.placement.cells_near(&self.planet, i, eye, square_size(layer.cell), &mut Heights::new(), &mut near);
             if let Some((id, _)) = near.into_iter().min_by(|a, b| a.1.total_cmp(&b.1)) {
                 let patch = self.placement.grow(&self.planet, id);
                 self.take_in(queue, patch, f64::MIN);
@@ -193,7 +194,7 @@ impl Stream {
             w.eye = Some(eye);
             w.cells.clear();
             // A little early, so a cell is there before its first plant comes into range.
-            self.placement.cells_near(&self.planet, i, eye, LAYERS[i].range + size * 0.3, &mut w.cells);
+            self.placement.cells_near(&self.planet, i, eye, LAYERS[i].range + size * 0.3, &mut w.heights, &mut w.cells);
             changed = true;
         }
         if !changed {

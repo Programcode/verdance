@@ -478,7 +478,7 @@ impl Forest {
         for (layer, l) in place::LAYERS.iter().enumerate() {
             let mut cells = Vec::new();
             let eye = dir * (dir.length_recip() * (crate::planet::PLANET_RADIUS + self.planet.height(dir, 0.0)));
-            self.placement.cells_near(&self.planet, layer, eye, l.range.min(400.0), &mut cells);
+            self.placement.cells_near(&self.planet, layer, eye, l.range.min(400.0), &mut Default::default(), &mut cells);
             let start = std::time::Instant::now();
             let mut by_kind: Vec<(Kind, usize)> = Vec::new();
             for (id, _) in &cells {
