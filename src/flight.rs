@@ -1116,6 +1116,10 @@ impl Player {
         matches!(self.mode, Mode::Walk(_))
     }
 
+    pub fn aloft(&self) -> bool {
+        matches!(self.mode, Mode::Fly)
+    }
+
     pub fn parked(&self) -> bool {
         matches!(self.mode, Mode::Parked)
     }

@@ -23,6 +23,10 @@ winit = "0.30"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 gilrs = "0.11"
 
+# How warm the Mac says it is.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
+
 # Small debug info keeps target folders light. Terrain and plants are built on
 # the CPU, so even dev builds are optimized.
 [profile.dev]

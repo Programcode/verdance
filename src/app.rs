@@ -21,6 +21,7 @@ use crate::input::Input;
 use crate::opening::Opening;
 use crate::planet::{Planet, cache::SHAPING};
 use crate::quality::{Governor, Quality};
+use crate::session::{Place, Session};
 use crate::renderer::{Probe, Renderer};
 use crate::away_trip;
 use crate::trip::{Script, Sun, Trip};
@@ -36,6 +37,10 @@ struct Screen {
     opening: Opening,
     last: Instant,
     governor: Governor,
+    session: Session,
+    /// Where the last frame was drawn and how long our work on it took, if it was shown. How long it lasted is known
+    /// once the next begins.
+    shown: Option<(Place, f64)>,
 }
 
 /// Everything that takes a while to make. Built on its own thread.
@@ -91,7 +96,24 @@ impl World {
     }
 }
 
+/// Where the player is, for the notes of the session.
+fn place(player: &Player, bodies: &Bodies) -> Place {
+    let body = ["planet", "moon", "burning world", "ship"][player.body()];
+    let state = if player.parked() {
+        "landed"
+    } else if !player.aloft() {
+        if player.body() == flight::SHIP { "on board" } else { "on foot" }
+    } else if bodies.list()[player.body()].altitude(player.eye().position) > 100_000.0 {
+        "in space"
+    } else {
+        "in the air"
+    };
+    (body, state)
+}
+
 struct App {
+    /// Began when the program did.
+    began: Instant,
     /// Plays the scripted trip and times every frame instead of taking controls.
     tour: Option<Tour>,
     input: Input,
@@ -105,14 +127,17 @@ struct App {
     /// The planet is done and the scene is being built.
     shaped: Arc<AtomicBool>,
     world: Option<World>,
-    /// The first view has everything it needs.
+    /// The opening has been seen, and the first view has everything it needs.
+    opened: bool,
     settled: bool,
 }
 
 pub fn run(watch: Option<Watch>) {
+    let began = Instant::now();
     let events = EventLoop::new().expect("no display to open a window on");
     events.set_control_flow(ControlFlow::Poll);
     let mut app = App {
+        began,
         tour: watch.map(|watch| Tour { watch, frames: Vec::new(), drawn: None }),
         input: Input::new(),
         captured: false,
@@ -122,6 +147,7 @@ pub fn run(watch: Option<Watch>) {
         loading: None,
         shaped: Arc::default(),
         world: None,
+        opened: false,
         settled: false,
     };
     events.run_app(&mut app).unwrap();
@@ -157,6 +183,9 @@ impl App {
         s.last = Instant::now();
         self.waited += whole;
         let size = (s.config.width, s.config.height);
+        if let (Some((place, work)), Some(world)) = (s.shown.take(), &self.world) {
+            s.session.frame(place, whole * 1e3, work, size, world.renderer.targets.size);
+        }
 
         if let Some(loading) = &self.loading {
             match loading.try_recv() {
@@ -165,6 +194,7 @@ impl App {
                     world.renderer.resize(&s.gpu, size);
                     self.world = Some(world);
                     self.loading = None;
+                    s.session.reached("scene");
                     self.waited = 0.0;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -186,6 +216,9 @@ impl App {
                 opening.draw(&s.gpu, output, size, time, 1.0);
                 hud.draw(&s.gpu, output);
             });
+            if !std::mem::replace(&mut self.opened, true) {
+                s.session.reached("picture");
+            }
             return;
         };
 
@@ -235,7 +268,9 @@ impl App {
         let start = Instant::now();
         while !self.settled && start.elapsed() < Duration::from_millis(12) {
             self.settled = world.renderer.stream(&s.gpu, &view) || self.waited > patience;
-            if !self.settled {
+            if self.settled {
+                s.session.reached("controls");
+            } else {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -249,7 +284,12 @@ impl App {
         let (hud, opening, renderer, ready) = (&s.hud, &s.opening, &mut world.renderer, self.settled);
         let begun = Instant::now();
         let mut free = 0.0;
-        present(&s.surface, &s.gpu, &s.config, |output| {
+        let here = match (&self.tour, &world.script) {
+            (Some(_), Some(trip)) => ("tour", trip.chapter(self.time)),
+            _ => place(&world.player, world.bodies),
+        };
+        let before = s.last.elapsed().as_secs_f64() * 1e3;
+        let shown = present(&s.surface, &s.gpu, &s.config, |output| {
             free = begun.elapsed().as_secs_f64() * 1e3;
             if ready {
                 renderer.render(&s.gpu, &view, output);
@@ -259,6 +299,9 @@ impl App {
             }
             hud.draw(&s.gpu, output);
         });
+        // Waiting for the window to hand over a picture is not work.
+        let work = before + begun.elapsed().as_secs_f64() * 1e3 - free;
+        s.shown = (shown && ready).then_some((here, work));
         if let Some(frame) = self.tour.as_mut().and_then(|t| t.drawn.as_mut())
             && let Some(probe) = world.renderer.probe.take()
         {
@@ -270,22 +313,25 @@ impl App {
     }
 }
 
+/// Draw into the window's next picture. False when it has none, such as behind other windows.
 fn present(
     surface: &wgpu::Surface<'_>,
     gpu: &Gpu,
     config: &wgpu::SurfaceConfiguration,
     draw: impl FnOnce(&wgpu::TextureView),
-) {
+) -> bool {
     match surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
             draw(&t.texture.create_view(&Default::default()));
             gpu.queue.present(t);
+            return true;
         }
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
             surface.configure(&gpu.device, config);
         }
         _ => {}
     }
+    false
 }
 
 struct Tour {
@@ -366,7 +412,10 @@ impl ApplicationHandler for App {
         let hud = Hud::new(&gpu, config.format);
         let opening = Opening::new(&gpu, config.format);
         let governor = Governor::new(&Quality::chosen(&gpu));
-        self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now(), governor });
+        let info = gpu.adapter.get_info();
+        let hertz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60.0, |r| r as f64 / 1e3);
+        let session = Session::new(self.began, &format!("{} ({:?})", info.name, info.backend), hertz);
+        self.screen = Some(Screen { window, surface, config, gpu, hud, opening, last: Instant::now(), governor, session, shown: None });
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -403,6 +452,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => self.draw(),
             _ => {}
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(screen) = &mut self.screen {
+            screen.session.finish();
         }
     }
 
