@@ -280,7 +280,7 @@ fn wind_ripples(p: vec2f, warp: vec3f, footprint: f32) -> vec3f {
         let a = dot(fract(p * way / 4096.0), vec2f(6.2831853)) + warp.x * 34.0 + warp.y * 17.0 + warp.z * 2.5;
         // Gentle towards the wind, steep behind.
         let b = a + 0.5 * sin(a);
-        out += vec3f(normalize(way) * cos(b) * 0.30, sin(b)) * fine;
+        out += vec3f(normalize(way) * cos(b) * 0.42, sin(b)) * fine;
     }
     let large = 1.0 - smoothstep(0.12, 0.6, footprint);
     if large > 0.0 {
@@ -537,7 +537,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         let ripple = wind_ripples(s.p.xy, vec3f(patchy, step_wide, tuft), footprint) * blown * smoothstep(0.30, 0.50, step_wide * 0.5 + patchy * 0.5);
         g.n = normalize(g.n - vec3f(ripple.xy, 0.0));
         // Coarse dark grains stay behind in the troughs.
-        g.color *= 1.0 + 0.16 * ripple.z;
+        g.color *= 1.0 + 0.22 * ripple.z;
     }
     // Rock grown large is only a hint of shape.
     g.n = normalize(mix(g.n, s.n, bare * saturate(octave * 0.12)));
