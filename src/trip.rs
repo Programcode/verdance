@@ -821,11 +821,11 @@ fn curve(keys: impl Iterator<Item = (f64, f64)>, time: f64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The forest as it really grows, so no test misses what it does to the route.
-    fn test_forest() -> &'static Placement {
+    pub(crate) fn test_forest() -> &'static Placement {
         static FOREST: std::sync::LazyLock<Placement> = std::sync::LazyLock::new(|| {
             Placement::new(test_planet(), crate::forest::plants(&crate::flora::Flora::build(1)))
         });

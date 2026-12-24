@@ -409,6 +409,17 @@ struct Clump {
     dark: f32,
 }
 
+/// Canopy squares between two giants, at least. About 5 m.
+const TRUNK_ROOM: f64 = 0.26;
+
+/// Where the giant of a square stands, in squares, and the chance it needs to grow. Anywhere in its square when `free`:
+/// if the edges stay empty they line up, and from the air the forest is an orchard.
+fn foothold(rng: &mut Rng, free: f32, x: u32, y: u32) -> (DVec2, f32) {
+    let edge = 0.14 * (1.0 - free);
+    let (u, v) = (rng.range(edge, 1.0 - edge), rng.range(edge, 1.0 - edge));
+    (DVec2::new(x as f64 + u as f64, y as f64 + v as f64), rng.unit())
+}
+
 /// The clump nearest to a spot on the lattice.
 fn clump(face: u8, level: u32, at: DVec2) -> Clump {
     const WIDE: f64 = 3.2;
@@ -650,6 +661,12 @@ impl Placement {
         wild
     }
 
+    /// How freely giants stand in their squares, 0 to 1. Around the landing their places were chosen by eye with the
+    /// edges of the squares left empty, which stays so.
+    fn free(&self, dir: DVec3) -> f32 {
+        smooth(10_000.0, 14_000.0, ((dir - self.landing).length() * PLANET_RADIUS) as f32)
+    }
+
     fn giant(&self, planet: &Planet, face: u8, x: u32, y: u32, rooms: &[Room]) -> Option<Giant> {
         let level = LAYERS[CANOPY].lattice;
         let mut rng = Rng::at(1, face, level, x, y);
@@ -670,9 +687,9 @@ impl Placement {
                 mossy: 0.0,
             });
         }
-        // Stay off the square's edges, so two giants never share a trunk.
-        let (ju, jv) = (rng.range(0.14, 0.86), rng.range(0.14, 0.86));
-        let dir = cube_dir(face, level, x as f64 + ju as f64, y as f64 + jv as f64);
+        let free = self.free(cube_dir(face, level, x as f64 + 0.5, y as f64 + 0.5));
+        let (at, chance) = foothold(&mut rng, free, x, y);
+        let dir = cube_dir(face, level, at.x, at.y);
         let shapes = self.shapes(Kind::Canopy);
         if shapes.is_empty() {
             return None;
@@ -689,7 +706,6 @@ impl Placement {
         let stand = 0.42 + 0.58 * smooth(0.36, 0.56, patches(dir, 130.0, 13));
         let wide = smooth(0.2, 0.27, patches(dir, 210.0, 15));
         let gap = smooth(0.24, 0.36, patches(dir, 62.0, 11)) * wide;
-        let chance = rng.unit();
         if chance >= 0.98 {
             return None;
         }
@@ -697,6 +713,16 @@ impl Placement {
         // Past the landing the rooms of the forest decide.
         let keep = (gap * stand * (1.0 - mood.away) + mood.trees() * (0.6 + 0.4 * stand) * wide * mood.away) * self.wild(dir, 30.0, 46.0, 1.0) * 0.98;
         if chance >= keep {
+            return None;
+        }
+        // Two giants never share a trunk: the one more likely to grow anyway stays.
+        let crowded = free > 0.0
+            && (0..9u32).filter(|i| *i != 4).any(|i| {
+                let (x, y) = (x.wrapping_add(i % 3).wrapping_sub(1), y.wrapping_add(i / 3).wrapping_sub(1));
+                let (other, first) = foothold(&mut Rng::at(1, face, level, x, y), free, x, y);
+                first < chance && other.distance(at) < TRUNK_ROOM
+            });
+        if crowded {
             return None;
         }
         let s = planet.surface(dir, 0.0);
@@ -1491,4 +1517,38 @@ fn slope_at(planet: &Planet, dir: DVec3, step: f64) -> (Vec3, f32) {
     let g = DVec2::new(h(east), h(north)) / step;
     let n = (up - east * g.x - north * g.y).normalize();
     (n.as_vec3(), g.length() as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flight::test_planet;
+    use crate::trip::tests::test_forest;
+
+    /// Seen from the air a forest must not be an orchard, nor may two trunks grow into each other.
+    #[test]
+    fn giants_stand_in_no_rows() {
+        let (planet, forest, level) = (test_planet(), test_forest(), LAYERS[CANOPY].lattice);
+        let anywhere = (0..4_000).map(|i| {
+            let (y, turn) = (1.0 - (2.0 * i as f64 + 1.0) / 4_000.0, i as f64 * 2.399_963);
+            DVec3::new((1.0 - y * y).sqrt() * turn.cos(), y, (1.0 - y * y).sqrt() * turn.sin())
+        });
+        let woods = anywhere.filter(|d| forest.free(*d) == 1.0 && planet.surface(*d, 200.0).forest > 0.9).filter_map(|d| {
+            let (face, u, v) = cube_uv(d, level);
+            let lo = (u as u32, v as u32);
+            let giants = forest.giants_over(planet, face, level, lo, (lo.0 + 64, lo.1 + 64), 0.0);
+            (giants.len() > 1_000).then_some(giants)
+        });
+        let mut seen = 0;
+        for giants in woods.take(3) {
+            seen += 1;
+            let at: Vec<DVec2> = giants.iter().map(|g| cube_uv(g.dir, level)).map(|(_, u, v)| DVec2::new(u, v)).collect();
+            // 0 when they stand anywhere between the lines of the squares, 1 when all stand on them.
+            let lined = |of: fn(&DVec2) -> f64| at.iter().map(|p| DVec2::from_angle(of(p).fract() * std::f64::consts::TAU)).sum::<DVec2>().length() / at.len() as f64;
+            assert!(lined(|p| p.x) < 0.12 && lined(|p| p.y) < 0.12, "in rows: {:.2} {:.2}", lined(|p| p.x), lined(|p| p.y));
+            let near = at.iter().enumerate().flat_map(|(i, a)| at[..i].iter().map(move |b| a.distance(*b))).fold(f64::MAX, f64::min);
+            assert!(near >= TRUNK_ROOM * 0.99, "{near:.2} squares apart");
+        }
+        assert_eq!(seen, 3, "no forest to look at");
+    }
 }
