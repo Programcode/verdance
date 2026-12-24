@@ -21,6 +21,8 @@ bench
   --shot NAME            a named camera position, `descending`, `flying` or `walking`, may be repeated
   --frames 150           timed frames per shot
   --cold SHOT            only this shot, every frame part by part, then the parts of its longest frames
+  --through 40-145       fly this stretch twice as in play and list the long frames. What is long only
+                         the first time was being used for the first time. With --cold any, name the parts
   --steady MINUTES       keep walking to and fro as in play, lowering the resolution when late
   --out FILE             where the numbers go, bench.json by default
   --pictures DIR         also save the last live frame of each shot";
@@ -121,6 +123,7 @@ pub fn run(args: &[String]) {
     let mut out = PathBuf::from("bench.json");
     let mut pictures: Option<PathBuf> = None;
     let mut steady = 0.0f64;
+    let mut through: Option<(f64, f64)> = None;
     let mut cold: Option<String> = None;
     let mut args = args.iter();
     while let Some(a) = args.next() {
@@ -135,6 +138,7 @@ pub fn run(args: &[String]) {
             "--shot" => names.push(value.clone()),
             "--frames" => frames = value.parse().unwrap_or_else(|_| fail("--frames takes a number")),
             "--cold" => cold = Some(value.clone()),
+            "--through" => through = value.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))),
             "--steady" => steady = value.parse().unwrap_or_else(|_| fail("--steady takes minutes")),
             "--out" => out = value.into(),
             "--pictures" => pictures = Some(value.into()),
@@ -144,7 +148,7 @@ pub fn run(args: &[String]) {
     if sizes.is_empty() {
         sizes = vec![(1280, 800), (1440, 900)];
     }
-    if let Some(name) = &cold {
+    if let Some(name) = cold.as_ref().filter(|_| through.is_none()) {
         names = vec![name.clone()];
         sizes.truncate(1);
     }
@@ -179,6 +183,9 @@ pub fn run(args: &[String]) {
     let target = Readback::new(&gpu, sizes[0]);
     renderer.render(&gpu, &first, &target.view());
     wait(&gpu, None);
+    if let Some((from, to)) = through {
+        return fly_twice(&gpu, &mut renderer, &trip, &target, (from, to), cold.is_some());
+    }
     let start = Start { graphics_s, planet_s, renderer_s, loading_s, first_frame_s: lap() };
     println!(
         "Ready in {:.1} s: graphics {graphics_s:.1}, planet {planet_s:.1}, renderer {renderer_s:.1}, loading {loading_s:.1}, first frame {:.2}",
@@ -373,6 +380,41 @@ fn dissect(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, target: &Readback, f
         println!("{whole:.0} ms at {at:.2} s, {tiles} tiles drawn, {uploaded} bytes of ground, {plants} plants in {cells} cells");
         println!("    graphics: {}", list(gather(&probe.gpu)));
         println!("    processor: {}", list(gather(&probe.cpu)));
+    }
+}
+
+/// Fly from one moment to another in real time, twice, and list the frames that took longest.
+fn fly_twice(gpu: &Gpu, renderer: &mut Renderer, trip: &Trip, target: &Readback, (from, to): (f64, f64), named: bool) {
+    let output = target.view();
+    let mut met = std::collections::HashSet::new();
+    for turn in ["first", "second"] {
+        settle(gpu, renderer, &trip.view(from));
+        renderer.post.cut = true;
+        let mut all = Vec::new();
+        let begun = Instant::now();
+        for i in 0..((to - from) / STEP) as usize {
+            let at = from + i as f64 * STEP;
+            std::thread::sleep(std::time::Duration::from_secs_f64(i as f64 * STEP).saturating_sub(begun.elapsed()));
+            renderer.probe = named.then(Probe::default);
+            renderer.lander.pose = trip.lander(at);
+            let start = Instant::now();
+            renderer.render(gpu, &trip.view(at), &output);
+            let handed_in = start.elapsed().as_secs_f64() * 1e3;
+            wait(gpu, None);
+            let whole = start.elapsed().as_secs_f64() * 1e3;
+            let mut parts: Vec<_> = renderer.probe.take().into_iter().flat_map(|p| p.gpu).map(|(n, ms)| (met.insert(n.clone()), n, ms)).collect();
+            parts.sort_by(|a, b| b.2.total_cmp(&a.2));
+            let new: Vec<_> = parts.iter().filter(|p| p.0).map(|p| p.1.clone()).collect();
+            let parts: Vec<_> = parts.iter().take(4).map(|(_, n, ms)| format!("{n} {ms:.0}")).collect();
+            all.push((whole, at, handed_in, renderer.terrain.stats.upload_bytes, renderer.forest.loaded().1, parts, new));
+        }
+        let ms = Spread::of(all.iter().map(|f| f.0).collect());
+        let over = |most: f64| all.iter().filter(|f| f.0 > most).count();
+        println!("{turn} time: {:.1} ms, slow 1% {:.1}, {} frames over 66 ms, {} over 100, {} over 200", ms.median, ms.worst_1_percent, over(66.0), over(100.0), over(200.0));
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (whole, at, handed_in, ground, cells, parts, new) in all.iter().take(12) {
+            println!("  {whole:>4.0} ms at {at:>6.2} s, {handed_in:.0} to hand in, {ground} bytes of ground, {cells} cells of plants  {}  first met: {}", parts.join(", "), new.join(", "));
+        }
     }
 }
 

@@ -364,6 +364,17 @@ impl Life {
         pass.draw(0..self.vertex_count, 0..self.instance_count);
     }
 
+    /// Use what birds and drift are drawn from, without drawing any. See `Renderer::keep_at_hand`.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass) {
+        pass.set_bind_group(2, &self.bind_group, &[]);
+        pass.set_pipeline(&self.drift);
+        pass.draw(0..1, 0..1);
+        pass.set_pipeline(&self.birds);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.draw(0..1, 0..1);
+    }
+
     /// Motes, leaves and fireflies close to the eye, over the finished air.
     pub fn draw_drift(&self, globals: &Globals, targets: &Targets, shadow: &Shadow, encoder: &mut wgpu::CommandEncoder) {
         let share = |i: usize, most: u32| (self.amount[i] * most as f32).ceil() as u32;

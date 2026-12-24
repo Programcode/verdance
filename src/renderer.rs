@@ -93,6 +93,8 @@ pub struct Renderer {
     pub life: Life,
     pub light: Light,
     pub post: Post,
+    /// One pixel, for `keep_at_hand`.
+    corner: Targets,
     planet: Arc<Planet>,
     quality: Quality,
     output_size: (u32, u32),
@@ -179,6 +181,7 @@ impl Renderer {
             globals,
             targets,
             planet,
+            corner: Targets::new(gpu, (1, 1)),
             quality,
             output_size: size,
             previous: None,
@@ -287,6 +290,8 @@ impl Renderer {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         // An empty hand-in, to know what the waiting itself costs.
         Probe::gpu(&mut probe, gpu, &mut encoder, "nothing");
+        self.keep_at_hand(&mut encoder);
+        Probe::gpu(&mut probe, gpu, &mut encoder, "kept at hand");
         self.sky.prepare(g, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "sky tables");
         self.clouds.prepare(gpu, g, &mut encoder);
@@ -348,6 +353,20 @@ impl Renderer {
         self.post.draw(gpu, g, &mut encoder, output, |e, part| Probe::gpu(&mut probe, gpu, e, part));
         self.probe = probe;
         gpu.queue.submit([encoder.finish()]).expect("something was handed in")
+    }
+
+    /// Use whatever may go undrawn for a while, down to a single corner that covers no pixel.
+    /// Metal drivers put memory away that no frame has used for some seconds, and bringing the
+    /// plants back held the way down for a quarter of a second, in whichever pass came first.
+    fn keep_at_hand(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = opaque_pass(encoder, &self.corner, true);
+        pass.set_bind_group(0, &self.globals.bind_group, &[]);
+        pass.set_bind_group(1, &self.shadow.bind_group, &[]);
+        self.forest.touch(&mut pass);
+        self.life.touch(&mut pass);
+        self.lander.touch(&mut pass);
+        self.terrain.touch(&mut pass);
+        self.water.touch(&self.terrain, &mut pass);
     }
 
     fn update_globals(&mut self, gpu: &Gpu, view: &View) {

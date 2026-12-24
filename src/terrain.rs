@@ -790,6 +790,17 @@ impl Terrain {
         self.rocks.draw(pass);
     }
 
+    /// Use the moon's rocks and pipeline without drawing any. See `Renderer::keep_at_hand`.
+    pub fn touch(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_bind_group(2, &self.ground, &[]);
+        self.rocks.touch(pass);
+        self.bind_indices(pass, 0);
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.set_pipeline(&self.dust_pipeline);
+        pass.draw_indexed(0..1, 0, 0..1);
+    }
+
     /// Groups 0 and 1 are already bound by `Shadow::begin`.
     pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: &Cascade) {
         pass.set_pipeline(&self.shadow_pipeline);
@@ -869,6 +880,14 @@ impl Terrain {
                 pass.draw_indexed(first..first + grid, 0, 0..1);
             }
         });
+    }
+
+    /// Bind the water's own buffers and draw a single corner of nothing.
+    pub(crate) fn touch_water(&self, pass: &mut wgpu::RenderPass<'_>) {
+        self.bind_indices(pass, SLOTS);
+        pass.set_vertex_buffer(0, self.water_vertices.slice(..));
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        pass.draw_indexed(0..1, 0, 0..1);
     }
 
     pub(crate) fn has_water(&self, matrix: &Mat4) -> bool {
