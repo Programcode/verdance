@@ -112,12 +112,18 @@ impl Now {
             let bright = pulses(age, slot, turn);
             let (way, far) = (chance(slot, turn, 2) * std::f64::consts::TAU, chance(slot, turn, 3));
             let at = if near {
-                // Two of them anywhere in it, two not far from the eye.
-                let (from, reach) = if slot < 2 || r > 260.0 { (center, 30_000.0 + 170_000.0 * far) } else { (up, 9_000.0 + 32_000.0 * far) };
+                // Two of them anywhere in it, two not far from the eye. From orbit most strike along its two arms.
+                let along_arm = 110.0 + 200.0 * far;
+                let way = if h > 100.0 && slot < 3 {
+                    2.5 * (along_arm / 24.0f64).ln() + 0.4 + if chance(slot, turn, 5) < 0.5 { 0.0 } else { std::f64::consts::PI }
+                } else {
+                    way
+                };
+                let (from, reach) = if h > 100.0 && slot < 3 { (center, along_arm * 1000.0) } else if slot < 2 || r > 260.0 { (center, 30_000.0 + 170_000.0 * far) } else { (up, 9_000.0 + 32_000.0 * far) };
                 let (e, n, _) = east_north_up(from);
                 let at = (from + (e * way.cos() + n * way.sin()) * (reach / PLANET_RADIUS)).normalize();
                 let off = at.angle_between(center) * PLANET_RADIUS;
-                if !(26_000.0..260_000.0).contains(&off) {
+                if !(26_000.0..320_000.0).contains(&off) {
                     continue;
                 }
                 at

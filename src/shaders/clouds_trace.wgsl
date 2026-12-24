@@ -258,7 +258,7 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
             let beyond = weather_at(p + normalize(to_moon - up * dot(to_moon, up)) * max(blur * 2.0, 9000.0), blur);
             let here = weather_at(p, blur);
             let rise = (here.g + here.r) - (beyond.g + beyond.r);
-            sky += night_from_afar(up, to_moon) * clamp(1.0 + rise * 1.2, 0.4, 1.8) * 0.13;
+            sky += night_from_afar(up, to_moon) * (clamp(1.0 + rise * 1.2, 0.5, 1.8) * 0.16 + 0.5 * smoothstep(0.1, 0.5, rise));
         }
         // Bouncing around inside greys the sky's blue.
         sky = mix(sky, vec3f(dot(sky, vec3f(0.25, 0.6, 0.15))), 0.15);
