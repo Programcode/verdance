@@ -280,7 +280,9 @@ fn fs(in: Out) -> @location(0) vec4f {
     var snow = 0.0;
     if cover.y > 0.004 {
         let corners = vec4f((vec4u(in.ids.x) >> vec4u(16u, 20u, 24u, 28u)) & vec4u(15u)) / 15.0;
-        let carved = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y);
+        // Tiles seen from space are too coarse to hold any ridges.
+        let carved = mix(mix(corners.x, corners.y, in.uv.x), mix(corners.z, corners.w, in.uv.x), in.uv.y)
+            * (1.0 - smoothstep(450.0, 1300.0, soft));
         if carved < 1.0 {
             peak = peaks(whole, footprint);
             peak.lean *= 1.0 - carved;

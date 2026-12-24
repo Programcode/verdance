@@ -183,7 +183,7 @@ impl Block<'_> {
 
     /// Glaciers gather in the high valleys, wear them into broad troughs, and hollow out bowls where they begin.
     fn ice(&self, here: Field, mesh: &SquareMesh, height: &mut [f32], fixed: &[bool]) {
-        let Flow { order, to, area, .. } = erosion::flow(mesh, height, fixed);
+        let Flow { order, to, .. } = erosion::flow(mesh, height, fixed);
         let cell = here.cell as f32;
         let mut ice: Vec<f32> = (0..height.len()).into_par_iter().map(|i| 1e-6 * cell * cell * smoothstep(2_900.0, 3_900.0, height[i] as f64) as f32).collect();
         let mut heads = Vec::new();
@@ -198,7 +198,6 @@ impl Block<'_> {
                 ice[t] += left;
             }
         }
-        let _ = area;
         let before = height.to_vec();
         let mut cut = |i: usize, reach: f32, target: &dyn Fn(f32) -> f32| {
             let n = here.n as i32;
@@ -445,7 +444,6 @@ fn pass(field: Field, height: &mut [f32]) -> Pass {
         })
         .collect();
     let best = rows.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, DVec2::ZERO, DVec2::Y));
-    eprintln!("  pass scores {:.2}", best.0);
     let pass = Pass { at: best.1, look: best.2 };
     let level = at((pass.at.x / cell) + n as f64 * 0.5 - 0.5, (pass.at.y / cell) + n as f64 * 0.5 - 0.5) - 14.0;
     for (i, h) in height.iter_mut().enumerate() {
@@ -473,9 +471,6 @@ pub fn raise(country: &mut Vec<f32>, n: usize, cell: f64, local: &Local, rivers:
         }
     });
     let around = Square::new(n, cell, country.clone(), 1);
-    let mut sorted: Vec<f32> = new.iter().enumerate().filter(|(i, _)| block.own(whole.at(*i)) > 0.9).map(|v| *v.1).collect();
-    sorted.sort_by(f32::total_cmp);
-    eprintln!("  mountains: {:?}", [0.05, 0.25, 0.5, 0.75, 0.95, 0.999].map(|q| sorted[(sorted.len() as f64 * q) as usize] as i32));
     let range = Field { n: RANGE_N, cell: RANGE_CELL, middle: RANGE_MIDDLE };
     let mut fine = block.carve(range, &[(4, 30, 42.0), (2, 14, 42.0), (1, 6, 8.0)], Some(&around));
     // Where the mountains run out into hills, both grids hold the same hills.
@@ -487,8 +482,6 @@ pub fn raise(country: &mut Vec<f32>, n: usize, cell: f64, local: &Local, rivers:
         }
     });
     let lakes = tarns(range, &mut fine, seed);
-    eprintln!("  lakes: {} at {:?}", lakes.len(), lakes.iter().take(6).collect::<Vec<_>>());
     let pass = pass(range, &mut fine);
-    eprintln!("  {pass:?}");
     (fine, lakes, pass)
 }

@@ -200,6 +200,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     var color = mix(body, reflected, fresnel) + sun;
     // Leaves drift on still water, thickest by the bank.
     let near = 1.0 - smoothstep(60.0, 160.0, dist);
+    // No trees stand by the lakes high in the mountains.
+    let shed = 1.0 - smoothstep(2900.0, 3300.0, frame.eye_height);
     if near > 0.0 && sea < 0.5 {
         let k = 0.25;
         let slide = vec2f(0.013, 0.021) * frame.time * (1.0 - puddle);
@@ -207,7 +209,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         let leaf = textureSampleGrad(ground_color, ripple_sampler, (at + slide) * k, AFLOAT, dx * k, dy * k);
         let drift = textureSampleGrad(ground_color, ripple_sampler, (in.place + slide) / 32.0, SNOW, dx / 32.0, dy / 32.0).a;
         let gather = 1.0 - smoothstep(0.40, 0.62, drift + smoothstep(0.1, 2.2, thick) * 0.16);
-        let lies = smoothstep(0.35, 0.65, leaf.a) * gather * near;
+        let lies = smoothstep(0.35, 0.65, leaf.a) * gather * near * shed;
         let lit = leaf.rgb / PI * (sunlight * (down + 0.15) + sky);
         color = mix(color, lit + sky_radiance(reflect(-v, up)) * 0.04, lies);
     }

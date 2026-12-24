@@ -209,6 +209,8 @@ fn speed(planet: &Planet) {
     };
     time("far away, all detail", -site.landing, 3e5, 0.0);
     time("far away, 1 km and up", -site.landing, 3e6, 1000.0);
+    time("mountains, all detail", planet.range(), 5e4, 0.0);
+    time("mountains, 16 m and up", planet.range(), 5e4, 16.0);
     time("country, all detail", (site.landing + DVec3::Y * 0.015).normalize(), 5e4, 0.0);
     time("valley, all detail", site.valley, 8e3, 0.0);
     time("valley, 30 m and up", site.valley, 2e4, 30.0);

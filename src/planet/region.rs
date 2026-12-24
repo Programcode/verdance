@@ -299,21 +299,11 @@ pub struct Grids {
 
 /// Grows all grids at once. Each finer place starts as soon as its surroundings are half done.
 pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grids {
-    let stage = std::env::var_os("VERDANCE_STAGE").map(std::path::PathBuf::from);
-    let kept = stage.as_ref().and_then(|p| std::fs::read(p).ok()).map(|b| bytemuck::pod_collect_to_vec::<u8, f32>(&b));
-    let (mut globe, relief, rain, mut country, valley) = if let Some(mut all) = kept {
-        let mut take = |n: usize| all.split_off(all.len() - n);
-        let valley = take(VALLEY_N * VALLEY_N);
-        let country = take(COUNTRY_N * COUNTRY_N);
-        let rain = take(6 * globe::CLIMATE_N * globe::CLIMATE_N);
-        let relief = take(6 * globe::RELIEF_N * globe::RELIEF_N);
-        (all, relief, rain, country, valley)
-    } else {
     let draft = Draft::new(plan);
     let relief = draft.relief();
     let (heights, steepness) = (draft.heights(), Cube::new(globe::RELIEF_N, &relief, 1));
     let ground = Ground { globe: &heights, relief: &steepness, local, rivers, seed };
-    let ((globe, rain), (country, valley)) = rayon::join(
+    let ((mut globe, rain), (mut country, valley)) = rayon::join(
         || rayon::join(|| draft.finish(plan), || draft.rain(plan)),
         || {
             let half = country(&ground, Vec::new(), COUNTRY_DRAFT);
@@ -321,12 +311,6 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
             rayon::join(|| country(&ground, half, COUNTRY_FINISH), || valley(&around, rivers, seed))
         },
     );
-
-    if let Some(p) = stage {
-        std::fs::write(p, bytemuck::cast_slice::<f32, u8>(&[&globe[..], &relief, &rain, &country, &valley].concat())).unwrap();
-    }
-    (globe, relief, rain, country, valley)
-    };
 
     // Coarser grids take their heights from finer ones, so every distance shows the same place.
     let fine = Square::new(VALLEY_N, VALLEY_CELL, valley.clone(), 5);
@@ -338,9 +322,7 @@ pub fn grow(plan: &Plan, local: &Local, rivers: &[Vec<Bank>], seed: u32) -> Grid
             *h = lerp(own.sample(p.x, p.y, 0).0 as f64, fine.sample(p.x, p.y, 4).0 as f64, w) as f32;
         }
     });
-    let t0 = std::time::Instant::now();
     let (range, lakes, pass) = peaks::raise(&mut country, COUNTRY_N, COUNTRY_CELL, local, rivers, seed);
-    eprintln!("  mountains {:.1} s", t0.elapsed().as_secs_f32());
     let mut tarns: Vec<f32> = lakes.iter().flat_map(|t| [t.at.x as f32, t.at.y as f32, t.level as f32, t.reach as f32]).collect();
     tarns.resize(4 * peaks::TARNS, 0.0);
     tarns.extend([pass.at.x, pass.at.y, 1_000.0 * pass.look.x, 1_000.0 * pass.look.y].map(|v| v as f32));
