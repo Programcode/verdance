@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_4, TAU};
 
-use glam::{DVec2, DVec3, Vec3Swizzles, Vec4Swizzles, dvec2, vec2, vec3};
+use glam::{DVec2, DVec3, Vec3Swizzles, Vec4Swizzles, dvec2, vec3};
 
 use super::mix::{Ground, State, Wave};
 use crate::body::Bodies;
@@ -121,8 +121,8 @@ impl Ear {
         let eye = here.view.eye;
         // The ship counts where it is now, everything else where it always is.
         let berth = here.ship.now.unwrap_or(here.bodies.ship.berth);
-        let aboard = here.bodies.ship.berth.outside(berth.inside(eye));
-        let away = |i: usize| list[i].away(if i == SHIP { aboard } else { eye });
+        let as_if = here.bodies.ship.berth.outside(berth.inside(eye));
+        let away = |i: usize| list[i].away(if i == SHIP { as_if } else { eye });
         let body = (PLANET..=SHIP).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(PLANET);
         // Measured with the ship, or from the middle of the world.
         let place = if body == SHIP { berth.inside(eye) } else { eye - list[body].center() };
@@ -283,9 +283,10 @@ impl Ear {
         }
 
         // Other grounds.
+        let (roof, hall) = if body == SHIP { aboard(place) } else { (0.0, 0.0) };
         let aboard = (body == SHIP) as u32 as f64;
-        s.room = (aboard * here.stance.out) as f32;
-        toward(&mut s.hall, if body == SHIP { hall(place) } else { 0.0 }, slow);
+        toward(&mut s.room, roof * here.stance.out, if first { 1.0 } else { ease(dt, 0.35) });
+        toward(&mut s.hall, hall, slow);
         s.thrust = (here.ship.thrust.max(here.ship.brake) * aboard) as f32;
         let ride = [lift::LIFT, lift::CAR].map(|line| {
             let at = |t: f64| lift::offset(line, t);
@@ -404,9 +405,22 @@ fn breaker(shore: DVec3, time: f64) -> Wave {
     Wave { away: 0.0, way: 0.0, age: (last.rem_euclid(1.0) * BEAT) as f32, tall: size(last.floor()) as f32, next: size(last.floor() + 1.0) as f32 }
 }
 
-/// How large the room at a place aboard is, 0 a corridor to 1 the bay.
-fn hall(p: DVec3) -> f64 {
-    let p = vec2(p.x as f32, p.z as f32);
-    // The landing bay lies round the ship's origin, the tall hall behind it.
-    if p.y > -34.0 { 1.0 } else if p.y > -60.0 { 0.8 } else { 0.35 }
+/// Whether a place aboard has a roof and air, and how large the room is, 0 a cabin to 1 the bay. On the ship's own axes.
+fn aboard(p: DVec3) -> (f64, f64) {
+    let end = lift::HOMES[lift::LIFT].as_dvec3() + lift::offset(lift::LIFT, f64::MAX);
+    let from_end = (p - end).abs();
+    if p.z > -31.0 {
+        (1.0, 1.0)
+    } else if p.z > -62.7 && p.y < 4.0 {
+        (1.0, 0.12)
+    } else if p.z > -90.0 && p.y < 17.0 {
+        (1.0, 0.6)
+    } else if p.z < -700.0 && p.x.abs() < 12.0 {
+        (1.0, 0.35)
+    } else if from_end.y < 6.0 && from_end.x.max(from_end.z) < 40.0 && from_end.x.max(from_end.z) > lift::HALF as f64 {
+        // The platform at the bow tower lies open to space.
+        (0.0, 0.0)
+    } else {
+        (1.0, 0.0)
+    }
 }

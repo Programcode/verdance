@@ -84,6 +84,17 @@ The lift and the car (`src/ship/lift.rs`) move when the player presses the butto
 
 At the helm the three worlds hang over a table. Looking at one and holding the button works like choosing a place from the lander, and sends the ship there. A bead of light over the table shows how far it has come.
 
+## Sound
+
+Everything is made as it is heard, from noise, rings and simple waves (`src/sound/`). There are no recordings and no loops.
+
+`Ear` runs on the game's side, once a frame. It takes the eye, how the player sits or stands (`Stance`), the lander and the ship, asks the planet about a few spots around, and sums it all up in a `State`: some fifty plain numbers such as how hard the air streams past, how far the nearest water is, what the feet are on, how many steps there have been. So a scripted trip sounds like the same trip played. `Mixer` turns those numbers into samples, 32 at a time, on the sound card's thread. It must never allocate, lock or wait there, and a test counts allocations. `Sound` carries the numbers over one by one as atomics, and the mixer glides to them, so nothing clicks when places change.
+
+- To add a sound that lasts, give `State` a number for how much of it there is and `Mixer` a part that makes it. To add one that happens, count it up in one of the last fields and strike it in `strikes.rs`.
+- What moves on screen and makes a sound follows the same formula in both places: `gust` is `wind_at` of forest.wgsl, `breaker` is `surf` of surf.wgsl, and thunder comes from the strokes in `storm.rs`, as much later as the sound needs to get here.
+- `out` in `State` is the door. Closed, everything outside comes through the hull dull and quiet. `air` takes away whatever air would carry. `room` is being inside the great ship.
+- Linux builds have no sound card, because that would need system packages to build. They write files: `capture --sound FILE`.
+
 ## Running
 
 ```
@@ -97,6 +108,7 @@ cargo run --release -- capture --out DIR     fly the scripted trip without a win
       --ship                                 the trip to the ship, flown by hand, in, to its window and up its tower
       --helm                                 from its bay to the helm, and with the whole ship to another world
       --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake, over and in the belts of life below, and three of the cliffs by the horn
+      --sound FILE                           write what a trip sounds like as a WAV file instead, with any of the trips here
       --anywhere                             twelve spots all over the planet, from 120 km, 2 km and the ground
       --shot jungle-hall, jungle-gap, jungle-thick   inside the jungle, away from the landing
       --at SECONDS, --from S --to S          one moment, or part of the trip
@@ -157,4 +169,5 @@ Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walkin
 | `src/flight.rs`, `src/places.rs`, `src/hud.rs`, `src/curious.rs`, `src/pilot.rs`, `src/input.rs`, `src/trip.rs`, `src/away_trip.rs`, `src/capture.rs`, `src/app.rs` | flight |
 | `src/ember.rs`, `src/smoke.rs`, `shaders/ember*.wgsl`, `shaders/smoke.wgsl` | the burning world |
 | `src/ship/`, `src/ship_trip.rs`, `shaders/ship*.wgsl` | ship |
+| `src/sound.rs`, `src/sound/` | sound |
 | `src/gpu.rs`, `src/renderer.rs`, `src/props.rs`, `shaders/props*.wgsl`, `shaders/globals.wgsl`, `Cargo.toml`, `docs/` | shared, small edits only |

@@ -27,6 +27,6 @@ You need a current stable Rust toolchain. `cargo run --release` opens a window. 
 | Jump | X | Space |
 | Drop the course | B | Q or right mouse |
 
-F11 switches to full screen.
+F11 switches to full screen. M turns the sound off and on. It is also silent while another window is in use.
 
 The game keeps notes on how smoothly it ran in your last ten sessions, in `~/Library/Application Support/Verdance` on a Mac and `%LOCALAPPDATA%\Verdance` on Windows. They stay on your computer: nothing is sent anywhere.

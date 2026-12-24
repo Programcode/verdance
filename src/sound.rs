@@ -10,6 +10,8 @@ mod ear;
 mod mix;
 mod output;
 mod strikes;
+#[cfg(test)]
+mod tests;
 
 use std::io::Write;
 use std::path::Path;
