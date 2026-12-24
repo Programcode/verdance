@@ -22,8 +22,8 @@ struct Source {
     flat: bool,
 }
 
-/// Lamp light and the share of the planet's light, for every corner.
-pub fn bake(build: &Build, sun: Vec3) -> Vec<[f32; 4]> {
+/// Lamp light and the share of the planet's light, for every corner. `sun` and `planet` are the ways to them on the ship's axes.
+pub fn bake(build: &Build, sun: Vec3, planet: Vec3) -> Vec<[f32; 4]> {
     let mut sources: Vec<Source> = (build.lamps.iter())
         .map(|l| Source { pos: l.pos, color: l.color, facing: l.facing.normalize_or_zero(), flat: l.facing != Vec3::ZERO })
         .collect();
@@ -50,7 +50,7 @@ pub fn bake(build: &Build, sun: Vec3) -> Vec<[f32; 4]> {
         .filter(|[a, b]| Vec3::from(*b).cmpgt(low).all() && Vec3::from(*a).cmplt(high).all())
         .collect();
     (build.corners.par_iter().with_min_len(256))
-        .map(|c| if c.room == 0 { outside(c, &sources[..lamps]) } else { inside(c, &sources, &solids) })
+        .map(|c| if c.room == 0 { outside(c, &sources[..lamps], planet) } else { inside(c, &sources, &solids) })
         .collect()
 }
 
@@ -64,11 +64,12 @@ fn shine(c: &Corner, s: &Source) -> Vec3 {
 }
 
 /// The skin of the ship sees the whole planet, and the few lamps that hang outside.
-fn outside(c: &Corner, lamps: &[Source]) -> [f32; 4] {
-    let near = lamps.iter().filter(|s| s.pos.x > 65.0);
+fn outside(c: &Corner, lamps: &[Source], planet: Vec3) -> [f32; 4] {
+    let near = lamps.iter().filter(|s| s.pos.x > 65.0 || s.pos.y > 100.0);
     let sum: Vec3 = near.map(|s| shine(c, s)).sum();
-    // Half of it, or the blue of the planet drowns the paint.
-    [sum.x, sum.y, sum.z, BRIGHTEST * 0.5]
+    // Less of it on the sides, or the blue of the planet drowns the paint. More underneath, to show the plates there.
+    let share = 0.5 + 0.22 * c.normal.dot(planet).max(0.0);
+    [sum.x, sum.y, sum.z, BRIGHTEST * share]
 }
 
 /// Whether anything stands between two places. What stood in the way last time often does again, so ask that first.
@@ -112,8 +113,10 @@ fn inside(c: &Corner, sources: &[Source], solids: &[[Vec3A; 2]]) -> [f32; 4] {
     let round = match c.room {
         1 => vec3(1.0, 0.98, 1.05),
         2 => vec3(1.5, 1.0, 0.60),
+        design::CABIN_ROOM => vec3(0.5, 0.45, 0.4),
         _ => vec3(1.1, 1.12, 1.25),
     };
     sum += round * (0.25 + 0.75 * free as f32 / RAYS as f32);
-    [sum.x, sum.y, sum.z, 0.0]
+    // The lift goes outside, and it is all glass.
+    [sum.x, sum.y, sum.z, if c.room == design::CABIN_ROOM { BRIGHTEST * 0.4 } else { 0.0 }]
 }

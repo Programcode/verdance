@@ -6,9 +6,10 @@
 use crate::body::{Bodies, Ground as Body};
 use crate::forest::Trunk;
 use crate::input::Controls;
+use crate::ship::lift;
 use crate::planet::{PLANET_RADIUS, Planet};
 use crate::view::View;
-use glam::{DQuat, DVec2, DVec3, dvec2};
+use glam::{DQuat, DVec2, DVec3, dvec2, dvec3};
 
 /// Where a trip starts, metres above the sea.
 pub const ORBIT_HEIGHT: f64 = 400_000.0;
@@ -235,10 +236,11 @@ pub enum Hint {
     LiftOff,
     TooSteep,
     Water,
+    TakeLift,
 }
 
 impl Hint {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -342,6 +344,13 @@ pub struct Player {
     blocked: Option<Hint>,
     /// How quickly the view levels out after changing to another body.
     roll: f64,
+    /// How far the ship's lift is on its way up, in seconds, and which way it goes. While it moves, the walker stays in
+    /// the cabin as it stands at the hall, and only the eye goes along.
+    lift: f64,
+    lift_way: f64,
+    /// How far the cabin has carried the eye, in planet space.
+    carried: DVec3,
+    in_lift: bool,
     /// How strongly a walker in the air is pulled down. 1 is normal, less glides, 0 floats.
     pub pull: f64,
 }
@@ -384,6 +393,10 @@ impl Player {
             walked: false,
             blocked: None,
             roll: 2.0,
+            lift: 0.0,
+            lift_way: 0.0,
+            carried: DVec3::ZERO,
+            in_lift: false,
             pull: 1.0,
         }
     }
@@ -568,9 +581,22 @@ impl Player {
             Mode::Walk(mut walker) => {
                 let before = walker.feet.normalize();
                 walker.step(ground, c, self.look, jump, self.pull, dt);
+                let called = pressed && self.lift_waits(&walker, &bodies.ship);
+                if called {
+                    self.spent = true;
+                    if self.lift > 0.0 {
+                        walker.shift(-bodies.ship.lift_offset(self.lift));
+                    }
+                    self.lift_way = if self.lift > 0.0 { -1.0 } else { 1.0 };
+                }
+                if self.lift_way != 0.0 {
+                    self.ride(&mut walker, &bodies.ship, dt);
+                }
+                self.carried = if self.riding() { bodies.ship.lift_offset(self.lift) } else { DVec3::ZERO };
+                self.in_lift = self.lift_waits(&walker, &bodies.ship);
                 self.look = carry(self.look, before, walker.feet.normalize());
                 self.turn(c.look, walker.feet.normalize());
-                self.mode = if pressed && self.near_door(&walker) {
+                self.mode = if pressed && !called && self.lift_way == 0.0 && self.near_door(&walker) {
                     self.spent = true;
                     Mode::Climb { walker, out: false, time: 0.0 }
                 } else {
@@ -1037,6 +1063,38 @@ impl Player {
             .unwrap_or_else(|| step(2.6, 1.6))
     }
 
+    /// Whether the walker stands in the ship's lift while it waits.
+    fn lift_waits(&self, walker: &Walker, ship: &crate::ship::hull::Hull) -> bool {
+        let feet = ship.berth.inside(self.center + walker.feet);
+        self.body == SHIP && self.lift_way == 0.0 && walker.fall.is_none() && lift::holds(feet, self.lift > 0.0)
+    }
+
+    /// Move the lift on, with the walker in it.
+    fn ride(&mut self, walker: &mut Walker, ship: &crate::ship::hull::Hull, dt: f64) {
+        self.lift = (self.lift + self.lift_way * dt).clamp(0.0, lift::seconds());
+        let home = lift::HOME.as_dvec3();
+        let own = ship.berth.inside(self.center + walker.feet) - home;
+        let kept = lift::keep_in(dvec2(own.x, own.z), BODY);
+        walker.feet += ship.berth.rotation * dvec3(kept.x - own.x, 0.0, kept.y - own.z);
+        let there = if self.lift_way > 0.0 { lift::seconds() } else { 0.0 };
+        if self.lift == there {
+            self.lift_way = 0.0;
+            if there > 0.0 {
+                walker.shift(ship.lift_offset(there));
+            }
+        }
+    }
+
+    /// How far the ship's lift is on its way up, in seconds.
+    pub fn lift(&self) -> f64 {
+        self.lift
+    }
+
+    /// Whether it is on its way, with the player.
+    pub fn riding(&self) -> bool {
+        self.lift_way != 0.0
+    }
+
     fn near_door(&self, walker: &Walker) -> bool {
         self.lander.position.distance(walker.feet) < 5.5
     }
@@ -1048,7 +1106,10 @@ impl Player {
     pub fn eye(&self) -> Eye {
         let (position, roll) = match &self.mode {
             Mode::Fly | Mode::Parked => (self.cockpit(), self.bank),
-            Mode::Walk(w) => w.eye(self.look, self.clock),
+            Mode::Walk(w) => {
+                let (eye, roll) = w.eye(self.look, self.clock);
+                (eye + self.carried, roll)
+            }
             Mode::Climb { walker, out, time } => {
                 let t = time / CLIMB_SECONDS;
                 let t = smoother(if *out { t } else { 1.0 - t });
@@ -1159,6 +1220,7 @@ impl Player {
             Hint::GetIn => matches!(self.mode, Mode::Climb { out: false, .. }),
             Hint::LiftOff => matches!(self.mode, Mode::Fly),
             Hint::TooSteep | Hint::Water => false,
+            Hint::TakeLift => self.riding(),
         }
     }
 
@@ -1170,6 +1232,7 @@ impl Player {
             }),
             Mode::Parked => Some(if self.walked { Hint::LiftOff } else { Hint::StepOut }),
             Mode::Walk(w) if self.near_door(w) => Some(Hint::GetIn),
+            Mode::Walk(_) if self.in_lift && !self.riding() => Some(Hint::TakeLift),
             _ => None,
         }
     }
@@ -1195,6 +1258,16 @@ impl Walker {
             sunk: false,
             dip: DVec2::ZERO,
             steps: 0,
+        }
+    }
+
+    /// Put everything about where they stand somewhere else.
+    fn shift(&mut self, by: DVec3) {
+        let before = self.feet.length();
+        self.feet += by;
+        let rise = self.feet.length() - before;
+        for r in [&mut self.ride, &mut self.from, &mut self.to] {
+            *r += rise;
         }
     }
 
