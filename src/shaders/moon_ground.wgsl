@@ -1,6 +1,22 @@
 // Ground without air: grey dust, dark lava, bright young craters and bare rock.
 // Colours follow `moon_in_sky` in moon.wgsl, so the moon you reach is the one you saw.
 
+// Rock and dust hit at every size, 4^`size` metres per repeat, every other size turned.
+fn rubble(s: Spot, whole: vec2f, size: i32) -> Matter {
+    var at = s;
+    let period = exp2(2.0 * f32(size));
+    // Positions wrap at 4096 m, which only fits the smaller ones.
+    at.p = vec3f(select(s.p.xy, whole, period > 4096.0), s.p.z);
+    if (size & 1) == 1 {
+        at = Spot(at.p.yxz, at.dx.yxz, at.dy.yxz, at.n.yxz, at.eye.yxz, at.sun.yxz, 0.0);
+    }
+    var out = matter(at, RUBBLE, period);
+    if (size & 1) == 1 {
+        out.n = out.n.yxz;
+    }
+    return out;
+}
+
 @fragment
 fn fs(in: Out) -> @location(0) vec4f {
     let dist = length(in.pos);
@@ -25,14 +41,42 @@ fn fs(in: Out) -> @location(0) vec4f {
 
     // Pitted dust and stones, laid down at two sizes so neither is seen to repeat. The layer's colour is twice
     // how bright it is beside the ground around it.
-    let near = 1.0 - smoothstep(40.0, 220.0, dist);
-    var g = matter(s, MOON_DUST, 3.0);
+    let near = 1.0 - smoothstep(60.0, 190.0, dist);
     let turned = Spot(s.p.yxz, s.dx.yxz, s.dy.yxz, s.n.yxz, s.eye.yxz, s.sun.yxz, 0.0);
-    let wide = matter(turned, MOON_DUST, 19.0);
-    g.n = normalize(g.n + (wide.n.yxz - s.n) * 0.8);
-    var grain = mix(1.0, 4.0 * brightness(g.color) * brightness(wide.color), near);
+    var g = Matter(vec3f(0.5), s.n, 0.5, 0.95, 1.0, 1.0);
+    var grain = 1.0;
+    if near > 0.0 {
+        g = matter(s, MOON_DUST, 3.0);
+        let wide = matter(turned, MOON_DUST, 19.0);
+        g.n = normalize(g.n + (wide.n.yxz - s.n) * 0.8);
+        grain = 4.0 * brightness(g.color) * brightness(wide.color);
+    }
+    if near < 1.0 && far < 1.0 {
+        // From the air the ground's own craters end at a few pixels. Smaller ones come from a pattern that is the same at
+        // every size. Coming down, one size gives way to the next, and for most pixels one is enough.
+        let across = vec2f(length(s.dx), length(s.dy));
+        let pixel = pow(min(across.x, across.y), 0.35) * pow(max(across.x, across.y), 0.65);
+        let octave = max(log2(pixel * 260.0) * 0.5, 2.0);
+        let trade = smoothstep(0.36, 0.64, fract(octave));
+        let whole = (vec2f(in.ids.zw) + in.uv) * in.corner_size.z;
+        let size = i32(floor(octave));
+        var hits = rubble(s, whole, size + select(0, 1, trade >= 0.5));
+        if trade > 0.0 && trade < 1.0 {
+            hits = blend_matter(hits, rubble(s, whole, size + select(1, 0, trade >= 0.5)), min(trade, 1.0 - trade));
+        }
+        // Two faces of the cube don't share a pattern, so it ends just before their edge.
+        let face = in.corner_size.z * exp2(f32(tile_level(in.ids)));
+        let edge = min(min(whole.x, whole.y), face - max(whole.x, whole.y));
+        // Lava is younger than the highlands and has been hit less.
+        let hit = 1.15 * mix(1.0, 0.75, cover.z) * smoothstep(0.02, 0.16, dot(v, up)) * smoothstep(0.0, 40.0, edge / pixel);
+        g.n = normalize(mix(g.n, s.n + (hits.n - s.n) * hit, 1.0 - near));
+        grain = mix(grain, 2.0 * brightness(hits.color), 1.0 - near);
+        g.open = mix(g.open, hits.open, 1.0 - near);
+        g.sunny = mix(g.sunny, 1.0, 1.0 - near);
+    }
     let bare = saturate(cover.x + smoothstep(0.20, 0.34, 1.0 - s.n.z)) * (1.0 - 0.6 * cover.y);
-    if bare > 0.01 {
+    // From high up the ground's own shape says it all.
+    if bare > 0.01 && dist < 20000.0 {
         // Rock keeps structure at every distance by fading between ever larger copies of itself.
         let octave = clamp(log2(dist / 11.0) * 0.5, -1.0, 4.999);
         let block = 4.0 * exp2(2.0 * floor(octave));
@@ -40,11 +84,10 @@ fn fs(in: Out) -> @location(0) vec4f {
         let small = matter(s, ROCK, block);
         let large = matter(s, ROCK, min(block * 4.0, 4096.0));
         let rock = blend_matter(small, large, grown);
-        let share = cover_share(g, rock, bare);
+        let share = cover_share(g, rock, bare) * (1.0 - smoothstep(12000.0, 20000.0, dist));
         grain = mix(grain, 0.60 + 0.70 * rock.height, share);
         g = blend_matter(g, rock, share);
     }
-    g.n = normalize(mix(g.n, s.n, max(1.0 - near, 0.0) * (1.0 - bare)));
     g.n = normalize(mix(g.n, s.n, far));
     albedo *= mix(grain, 1.0, far);
 

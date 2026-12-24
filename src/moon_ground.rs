@@ -1,8 +1,11 @@
 //! The shape of the moon.
 //!
 //! `shaders/moon.wgsl` paints the same moon in the sky. Both build it from the same numbers, crater by crater, so what is
-//! seen from the planet is really there. The shader works in slopes, this file in the heights that have those slopes. Below
-//! the smallest craters of the picture this file goes on alone, down to the size of a boot.
+//! seen from the planet is really there. The shader works in slopes, this file in heights. Those craters keep their place and
+//! width here, but get the depth, worn edges, terraces and peaks real ones have. Between and below them this file goes on
+//! alone, down to the size of a boot.
+//!
+//! Around the landing the older, softer shapes stay, with one great crater laid out by hand.
 
 use glam::{DVec3, IVec3, Vec3};
 
@@ -21,8 +24,15 @@ const DEPTH: f32 = 0.17;
 const CHANCE: f32 = 0.85;
 /// How far a crater's skirt reaches, in its own radii.
 const SKIRT: f32 = 1.6;
+/// The great fresh crater you fly over on the way down: metres from the landing towards the planet and to the right, and radius.
+const OVERFLOWN: (f64, f64, f64) = (70_000.0, 31_000.0, 15_500.0);
 /// Two young craters whose bright dust shot out in long rays: middle and radius.
 const STARS: [(Vec3, f32); 2] = [(Vec3::new(0.02, 0.69, 0.72353), 0.022), (Vec3::new(-0.5571, 0.7428, 0.3714), 0.011)];
+
+/// Where you land, along the moon's own axes: the rim of a wide bowl, with the planet standing over the far side and the sun
+/// low. Then the bowl's radius in metres.
+const LANDING: [f64; 3] = [0.3441792091748807, 0.93837932303551, 0.031383404391041377];
+const BESIDE: f64 = 5_969.528_849_003_836;
 
 pub struct MoonGround {
     moon: Moon,
@@ -33,6 +43,8 @@ pub struct MoonGround {
     pad: f64,
     /// The crater you land beside is younger and deeper than its neighbours.
     young: Option<Young>,
+    /// Middle of the crater on the way down.
+    overflown: DVec3,
 }
 
 /// A crater that has not had time to wear down. Its middle, and the way from the landing across it.
@@ -113,9 +125,74 @@ fn bowl(d: f64) -> (f64, f64) {
     }
 }
 
+/// A crater as impacts really leave them: height and slope over its radius at `d` radii from the middle.
+///
+/// Small ones are bowls. From some 9 km radius the walls slump into terraces around a flat floor, and the middle springs
+/// back as a peak. `fresh` goes from 0, worn to a shallow dish, to 1, sharp and deep. `broken` is noise here, by size in radii.
+fn impact(d: f32, way: Vec3, metres: f32, fresh: f32, seed: f32, broken: impl Fn(f64) -> f32) -> (f32, f32) {
+    // Rims are never quite round.
+    let turn = |v: Vec3, start: f32| (way.dot(v) + seed * start).sin();
+    let (wide, narrow) = (turn(Vec3::new(2.3, -1.9, 2.7), 21.0), turn(Vec3::new(-6.1, 7.3, 5.2), 47.0));
+    let large = step(6_500.0, 13_000.0, metres);
+    let (slumps, crags) = if large > 0.0 { (large * broken(0.55), large * broken(0.17)) } else { (0.0, 0.0) };
+    let ragged = 0.035 * wide + 0.030 * narrow * turn(Vec3::new(9.7, 8.3, -11.9), 63.0) * (1.0 - large) + 0.060 * slumps + 0.022 * crags;
+    let d = d * (1.0 + ragged * step(0.3, 0.8, d));
+    // Depth from rim to floor hardly grows any more once a crater is wide.
+    let deep = mix(0.36, 0.21, large) * (14_000.0 / metres.max(14_000.0)).powf(0.62) * mix(0.34, 1.0, fresh);
+    let rim = deep * mix(0.07, 0.23, fresh);
+    if d >= 1.0 {
+        let fall = mix(3.2, 5.5, fresh);
+        let skirt = (-(d - 1.0) * fall).exp() * (1.0 - step(1.25, SKIRT, d));
+        let hummocks = 1.0 + (0.45 * narrow * (1.0 - large) + 0.8 * crags + 0.5 * slumps) * fresh * step(1.0, 1.15, d);
+        return (rim * skirt * hummocks, -fall * rim * skirt);
+    }
+    // A bowl, or a wall around a floor that is flatter the wider the crater.
+    let floor = mix(0.12, 0.60, large);
+    let t = ((d - floor) / (1.0 - floor)).max(0.0);
+    let bend = mix(1.9, 1.35, large);
+    // Slabs of the wall slid down and lie as steps.
+    let slabs = large * fresh * 0.92 * step(0.0, 0.15, t) * step(1.0, 0.86, t) * (0.75 + 0.5 * slumps).min(1.0);
+    let steps = 3.2 * std::f32::consts::TAU;
+    let turn = t * steps + 1.6 * wide + 2.2 * slumps + 0.5 * crags;
+    let slid = (t + slabs * turn.sin() / steps + 0.022 * crags * step(0.05, 0.25, t) * step(1.0, 0.9, t)).clamp(0.0, 1.0);
+    // A worn rim is round, not edged.
+    let slid = mix(slid, slid * slid * (3.0 - 2.0 * slid), 0.8 * (1.0 - fresh));
+    let mut h = rim - deep * (1.0 - slid.powf(bend));
+    let mut fall = deep * bend * slid.powf(bend - 1.0) / (1.0 - floor) * (1.0 + slabs * turn.cos());
+    // Several summits share one broken foot.
+    if large > 0.0 && d < 0.36 {
+        let near = 1.0 - d / 0.36;
+        let tall = large * mix(0.20, 0.62, fresh) * deep;
+        let ridges = (1.10 - 0.75 * crags.abs() + 0.45 * slumps) * (1.0 - 0.22 * broken(0.08).abs());
+        h += tall * near.powf(1.5) * mix(1.0, ridges, step(0.0, 0.05, d));
+        fall -= tall * 1.5 * near.sqrt() / 0.36;
+    }
+    (h, fall)
+}
+
+/// Noise at a place in metres, by its size in radii of a crater. What is too small to see is left out.
+fn broken(p: DVec3, radius: f64, min_wavelength: f64) -> impl Fn(f64) -> f32 {
+    move |size| {
+        let wave = size * radius;
+        let seen = (wave / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0) as f32;
+        if seen == 0.0 { 0.0 } else { seen * simplex(p / wave, 740).0 }
+    }
+}
+
+/// Bright dust a young crater threw out, at `d` radii: a blanket round the rim and broken rays out to `reach` radii.
+fn rays(d: f32, way: Vec3, seed: f32, reach: f32) -> f32 {
+    let from = way.as_dvec3();
+    let streak = (moon_noise(from * 4.3 + seed as f64 * 90.0) + 0.6 * moon_noise(from * 11.0 + seed as f64 * 70.0)) as f32;
+    let broken = 0.65 + 0.5 * (d * 4.1 + seed * 60.0 + 3.0 * streak).sin() * (d * 1.7 + 5.0 * streak).sin();
+    let out = (d - 1.0).max(0.0);
+    let blanket = 0.8 * (-out * mix(3.6, 1.7, step(-0.5, 0.6, streak))).exp();
+    let ray = step(0.02, 0.50, streak) * (-out * 0.36).exp() * broken * 1.15;
+    // The floor is mostly dark melt.
+    blanket.max(ray) * (1.0 - step(0.55 * reach, reach, d)) * mix(0.35, 1.0, step(0.40, 0.95, d))
+}
+
 impl MoonGround {
-    /// `sun` is the direction to the sun when you get there.
-    pub fn new(moon: Moon, sun: DVec3) -> Self {
+    pub fn new(moon: Moon) -> Self {
         // The same turn as in the shader: one face always looks at the planet, the basin off to one side.
         let home = (-moon.center).normalize();
         let east = DVec3::Y.cross(home).normalize();
@@ -124,71 +201,16 @@ impl MoonGround {
         let c = DVec3::new(-0.20, -0.26, 0.945).normalize();
         let b = c.cross(a).normalize();
         let axes = [b.cross(c).normalize(), b, c].map(|v| east * v.x + north * v.y + home * v.z);
-        let mut ground = Self { moon, axes, landing: home, pad: f64::NAN, young: None };
-        let (landing, metres) = ground.find_landing(home, sun);
+        let mut ground = Self { moon, axes, landing: home, pad: f64::NAN, young: None, overflown: DVec3::ZERO };
+        let landing = (0..3).map(|i| axes[i] * LANDING[i]).sum::<DVec3>().normalize();
+        let metres = BESIDE;
         ground.landing = landing;
-        ground.pad = ground.wild(landing, 60.0).height;
         let onward = home.reject_from(landing).normalize();
         let middle = (landing + onward * (metres * 1.002 / ground.moon.radius)).normalize();
+        ground.overflown = (landing + (onward * OVERFLOWN.0 + onward.cross(landing) * OVERFLOWN.1) / ground.moon.radius).normalize();
         ground.young = Some(Young { middle, onward, right: onward.cross(landing), landing, radius: metres });
+        ground.pad = ground.wild(landing, 60.0).height;
         ground
-    }
-
-    /// The rim of a wide bowl, with the planet standing over the far side and the sun low. Then the bowl's radius in metres.
-    fn find_landing(&self, home: DVec3, sun: DVec3) -> (DVec3, f64) {
-        let world = |n: Vec3| (0..3).map(|i| self.axes[i] * n[i] as f64).sum::<DVec3>().normalize();
-        let face = |d: DVec3| Vec3::new(d.dot(self.axes[0]) as f32, d.dot(self.axes[1]) as f32, d.dot(self.axes[2]) as f32);
-        let side = home.any_orthonormal_vector();
-        let across = home.cross(side);
-        let mut found: Vec<(f64, DVec3, f64)> = Vec::new();
-        for class in [4, 5, 6] {
-            let cells = (0..class).fold(FIRST, |cells, _| cells * FINER);
-            for i in 0..12_000 {
-                // Spots from which the planet stands 15 to 32 degrees up.
-                let (turn, tilt) = (i as f64 * 2.399_963, (58.0 + 17.0 * (i as f64 * 0.618_034).fract()).to_radians());
-                let look = home * tilt.cos() + (side * turn.cos() + across * turn.sin()) * tilt.sin();
-                let low_sun = (look.dot(sun).asin().to_degrees() - 13.0).abs();
-                if low_sun > 7.0 {
-                    continue;
-                }
-                for (centre, radius, _) in corners(face(look) * cells).filter_map(|cell| crater(cell, cells, None)) {
-                    let metres = (radius / cells) as f64 * self.moon.radius;
-                    if !(3_000.0..9_000.0).contains(&metres) {
-                        continue;
-                    }
-                    let middle = world(centre);
-                    let onward = home.reject_from(middle).normalize();
-                    // On the crest, on the side away from the planet.
-                    let spot = (middle - onward * (metres * 1.002 / self.moon.radius)).normalize();
-                    let score = low_sun / 7.0 + (metres - 5_500.0).abs() / 4_000.0 + (home.dot(spot).asin().to_degrees() - 22.0).abs() / 8.0;
-                    found.push((score, spot, metres));
-                }
-            }
-        }
-        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.x.total_cmp(&b.1.x)));
-        found.dedup_by(|a, b| a.1.distance(b.1) < 1e-6);
-        // Of the best, the one that is flat enough and has nothing standing in front of the planet.
-        let judged = found.iter().take(80).map(|(score, spot, wide)| (score + self.trouble(*spot, home, *wide), *spot, *wide));
-        judged.min_by(|a, b| a.0.total_cmp(&b.0)).map_or((home, 5_000.0), |f| (f.1, f.2))
-    }
-
-    fn trouble(&self, spot: DVec3, home: DVec3, wide: f64) -> f64 {
-        let onward = home.reject_from(spot).normalize();
-        let right = onward.cross(spot);
-        let at = |along: f64, aside: f64| self.height((spot + (onward * along + right * aside) / self.moon.radius).normalize(), 30.0);
-        let here = at(0.0, 0.0);
-        let steep = [(70.0, 0.0), (-70.0, 0.0), (0.0, 70.0), (0.0, -70.0)].map(|(a, b)| (at(a, b) - here).abs() / 70.0);
-        let skyline = (1..60)
-            .map(|i| {
-                let d = 40.0 * 1.12f64.powi(i);
-                ((at(d, 0.0) - here - 2.0 - d * d / (2.0 * self.moon.radius)) / d).atan().to_degrees()
-            })
-            .fold(-90.0, f64::max);
-        let bright = 1.0 - self.dust(spot, 300.0).low as f64;
-        // The bowl should fall away right in front, evenly to both sides.
-        let deep = (here - at(wide, 0.0)) / wide;
-        let lean = (at(wide, wide) - at(wide, -wide)).abs() / wide;
-        (0.11 - deep).max(0.0) * 25.0 + lean * 8.0 + steep.into_iter().fold(0.0, f64::max) * 6.0 + (skyline - 6.0).max(0.0) * 0.4 + (1.0 - bright) * 1.5
     }
 
     fn dust(&self, dir: DVec3, min_wavelength: f64) -> Dust {
@@ -230,6 +252,19 @@ impl MoonGround {
         let low = lava.max(floor).max(moat);
         h -= 0.0014 * low;
         let (d, mid, fine, low) = (d as f32, mid as f32, fine as f32, low as f32);
+        // Around the landing everything stays as it was laid out by hand.
+        let calm = self.young.as_ref().map_or(1.0, |y| {
+            let d = dir.distance(y.middle) * radius / y.radius;
+            smoothstep(1.12, 2.0, d) as f32
+        });
+        // Lava ran into every bay, so its shore is sharp and ragged.
+        let between = low * (1.0 - low);
+        let low = if calm * between > 0.001 {
+            let shore = low + calm * 1.2 * between * (simplex(n * radius / 41_000.0, 720).0 + 0.6 * simplex(n * radius / 12_500.0, 721).0);
+            mix(low, step(0.34, 0.62, shore), calm * 0.85)
+        } else {
+            low
+        };
         out.low = low;
         out.rust = 0.55 * (1.0 - step(0.0, 0.06, (d - 0.43).abs())) * step(-0.1, 0.5, fine + mid);
 
@@ -238,6 +273,23 @@ impl MoonGround {
         let size = (min_wavelength * 0.5 / radius) as f32;
         let mut cells = FIRST;
         let mut metres = h * radius;
+        let turned = turn(n);
+        // Inside a young crater, 1.
+        let mut swept = 0.0f32;
+        let away = dir - self.overflown;
+        let d = (away.length() * radius / OVERFLOWN.2) as f32;
+        if d < 7.0 {
+            let way = away.normalize_or_zero();
+            let own = |v: DVec3| Vec3::new(v.dot(self.axes[0]) as f32, v.dot(self.axes[1]) as f32, v.dot(self.axes[2]) as f32);
+            let way = own(way);
+            if d < SKIRT {
+                let (h, fall) = impact(d, way, OVERFLOWN.2 as f32, 1.0, 0.37, broken(dir * radius, OVERFLOWN.2, min_wavelength));
+                metres += h as f64 * OVERFLOWN.2;
+                out.slope += way * fall;
+                swept = 1.0 - step(0.95, 1.5, d);
+            }
+            out.fresh = rays(d, way, 0.37, 7.0);
+        }
         for class in 0..CLASSES {
             let fade = 1.0 - step(0.2, 0.7, size * cells);
             if fade <= 0.0 {
@@ -245,24 +297,69 @@ impl MoonGround {
             }
             // Small craters are in every ground, buried or not.
             let rough = mix(rough, 1.0, ((class as f32 - 8.0) / 5.0).clamp(0.0, 1.0));
-            let (h, slope, fresh) = if class < PICTURE { painted(n, cells) } else { small(n, cells as f64, class as u32) };
-            // The widest craters are shallow for their size, as real ones are.
-            let k = DEPTH * fade * rough * [0.35, 0.45, 0.6, 0.8].get(class).copied().unwrap_or(1.0);
-            metres += h * k as f64 * radius / cells as f64;
-            out.slope += slope * k;
-            out.fresh = out.fresh.max(fresh * fade);
+            // No old small craters inside a young large one.
+            let rough = rough * (1.0 - 0.8 * swept);
+            let mut add = |(h, slope, fresh): (f64, Vec3, f32), k: f32, cells: f32| {
+                metres += h * k as f64 * radius / cells as f64;
+                out.slope += slope * k;
+                out.fresh = out.fresh.max(fresh * fade);
+            };
+            if class < PICTURE {
+                let wide = radius as f32 / cells;
+                if calm < 1.0 {
+                    // The widest craters are shallow for their size, as real ones are.
+                    let k = DEPTH * fade * rough * [0.35, 0.45, 0.6, 0.8].get(class).copied().unwrap_or(1.0);
+                    add(painted(n, cells, None, min_wavelength).0, k * (1.0 - calm), cells);
+                }
+                if calm > 0.0 {
+                    let (crater, clean) = painted(n, cells, Some(wide), min_wavelength);
+                    add(crater, fade * rough * calm, cells);
+                    swept = swept.max(clean * calm);
+                    // More of them between the picture's, on a lattice turned so that the two never line up.
+                    if class >= 3 {
+                        let (more, clean) = painted(turned, cells * 1.31, Some(wide / 1.31), min_wavelength);
+                        let (h, slope, fresh) = more;
+                        add((h, turn_back(slope), fresh), fade * rough * calm, cells * 1.31);
+                        swept = swept.max(clean * calm);
+                    }
+                }
+            } else {
+                // The wider of these are as deep as real ones. Underfoot they are gentler, or nobody could walk.
+                let k = DEPTH * fade * rough * (1.0 + 1.1 * calm * step(300.0, 2_500.0, radius as f32 / cells));
+                add(small(n, cells as f64, class as u32), k, cells);
+                if calm > 0.0 && class < 12 {
+                    let (h, slope, fresh) = small(turned, cells as f64 * 1.31, 40 + class as u32);
+                    add((h, turn_back(slope), fresh), k * calm, cells * 1.31);
+                }
+            }
             cells *= FINER;
         }
 
         for star in STARS {
-            let (h, slope, fresh) = star_at(n, star, size);
+            let (h, slope, fresh) = star_at(n, star, size, radius);
             metres += h * radius;
             out.slope += slope;
             out.fresh = out.fresh.max(fresh);
         }
 
-        // Soft, trodden-looking dust between them.
         let p = n * radius;
+        // Four billion years of thrown-out rubble: highlands are rough at every size, lava plains nearly level.
+        let hills = calm * mix(1.0, 0.16, out.low) * (1.0 - 0.6 * swept);
+        if hills > 0.0 {
+            for (i, (wave, steep)) in [(31_000.0, 0.030), (11_500.0, 0.034), (4_700.0, 0.036), (1_900.0, 0.036), (780.0, 0.034), (330.0, 0.028)].into_iter().enumerate() {
+                let fade = (wave / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0) as f32;
+                if fade == 0.0 {
+                    break;
+                }
+                let (v, s) = simplex(p / wave, 730 + i as u32);
+                // Folded a little, so hills have crests.
+                let bent = (v * v + 0.03).sqrt();
+                let k = fade * hills * steep;
+                metres += ((v * 0.45 - bent * 0.9) * k) as f64 * wave;
+                out.slope += s * ((0.45 - 0.9 * v / bent) * k);
+            }
+        }
+        // Soft, trodden-looking dust between them.
         for (i, wave) in [900.0, 210.0, 47.0, 11.0, 2.6].into_iter().enumerate() {
             let fade = (wave / min_wavelength.max(1e-9) - 1.0).clamp(0.0, 1.0) as f32;
             if fade == 0.0 {
@@ -396,34 +493,62 @@ fn corners(p: Vec3) -> impl Iterator<Item = Vec3> {
     (0..8).map(move |c| base + Vec3::new((c & 1) as f32, ((c >> 1) & 1) as f32, (c >> 2) as f32))
 }
 
-/// Craters of the picture near a point: height in cells, slope and fresh dust.
-fn painted(n: DVec3, cells: f32) -> (f64, Vec3, f32) {
+/// Craters of the picture near a point: height in cells, slope and fresh dust, then how far this is inside a young one. With
+/// the metres of a cell they have the shape of real ones, without it that of the picture.
+fn painted(n: DVec3, cells: f32, metres: Option<f32>, min_wavelength: f64) -> ((f64, Vec3, f32), f32) {
     let p = n * cells as f64;
     let mut out = (0.0, Vec3::ZERO, 0.0f32);
+    let mut swept = 0.0f32;
     for (centre, radius, s) in corners(p.as_vec3()).filter_map(|cell| crater(cell, cells, Some(p.as_vec3()))) {
         let away = p - centre.as_dvec3();
         let d = away.length() / radius as f64;
-        if d > SKIRT as f64 {
+        let young = s.z >= 0.86;
+        let reach = if metres.is_some() && young { 0.47 / radius } else { SKIRT };
+        if d > reach as f64 {
+            continue;
+        }
+        let way = (away / (d * radius as f64).max(1e-5)).as_vec3();
+        let near = d as f32;
+        if let Some(cell) = metres {
+            let fresh = step(0.25, 0.95, s.z);
+            if near < SKIRT {
+                let (h, fall) = impact(near, way, radius * cell, fresh, s.x, broken(p * cell as f64, (radius * cell) as f64, min_wavelength));
+                out.0 += (h * radius) as f64;
+                out.1 += way * fall;
+                swept = swept.max(step(0.6, 0.95, fresh) * (1.0 - step(0.9, 1.4, near)));
+            }
+            if young {
+                // Dust darkens with age. Only the last few still shine.
+                out.2 = out.2.max(mix(0.20, 1.0, step(0.92, 0.985, s.z)) * rays(near, way, s.x, reach));
+            }
             continue;
         }
         let (h, fall) = bowl(d);
-        let way = (away / (d * radius as f64).max(1e-5)).as_vec3();
         out.0 += h * radius as f64;
         out.1 += way * fall as f32;
-        if s.z >= 0.86 {
+        if young {
             // Thrown out in streaks.
             let turn = |v: Vec3, start: f32| (way.dot(v) + start).sin();
             let streak = 0.5 + 0.5 * turn(Vec3::new(5.1, -3.7, 4.3), s.x * 40.0) * turn(Vec3::new(-6.7, 5.9, 7.1), s.y * 50.0);
-            let d = d as f32;
-            out.2 = out.2.max(0.7 * (-d * mix(2.6, 0.9, streak)).exp() * (1.0 - step(1.0, SKIRT, d)));
+            out.2 = out.2.max(0.7 * (-near * mix(2.6, 0.9, streak)).exp() * (1.0 - step(1.0, SKIRT, near)));
         }
     }
-    out
+    (out, swept)
+}
+
+/// The moon turned about a slanting axis, for a second set of craters.
+const TURN: glam::DMat3 = glam::DMat3::from_cols_array(&[0.36, 0.48, -0.8, -0.8, 0.60, 0.0, 0.48, 0.64, 0.60]);
+
+fn turn(n: DVec3) -> DVec3 {
+    TURN * n
+}
+
+fn turn_back(slope: Vec3) -> Vec3 {
+    (TURN.transpose() * slope.as_dvec3()).as_vec3()
 }
 
 /// A young crater and its rays: height over the moon's radius, slope and fresh dust.
-fn star_at(n: DVec3, (middle, wide): (Vec3, f32), size: f32) -> (f64, Vec3, f32) {
-    const DEEP: f32 = 0.085;
+fn star_at(n: DVec3, (middle, wide): (Vec3, f32), size: f32, moon: f64) -> (f64, Vec3, f32) {
     let away = n - middle.as_dvec3();
     let d = away.length() / wide as f64;
     if d > 26.0 {
@@ -431,13 +556,13 @@ fn star_at(n: DVec3, (middle, wide): (Vec3, f32), size: f32) -> (f64, Vec3, f32)
     }
     let fade = 1.0 - step(0.2, 0.7, size / wide);
     let way = (away / (d * wide as f64).max(1e-6)).as_vec3();
-    let (h, fall) = bowl(d);
     let d = d as f32;
+    let (h, fall) = if d < SKIRT { impact(d, way, wide * moon as f32, 1.0, middle.x, broken(n * moon, wide as f64 * moon, 2.0 * size as f64 * moon)) } else { (0.0, 0.0) };
     let streak = (moon_noise((way * 7.0 + middle * 40.0).as_dvec3()) + 0.55 * moon_noise((way * 17.0 + Vec3::new(middle.z, middle.x, middle.y) * 30.0).as_dvec3())) as f32;
     let broken = 0.75 + 0.5 * moon_noise(n * 60.0) as f32;
     let reach = (-d * mix(0.30, 0.085, step(0.0, 0.8, streak))).exp();
     let ray = step(0.10, 0.75, streak) * reach * broken * step(0.9, 1.6, d);
-    (h * (wide * DEEP * fade) as f64, way * fall as f32 * DEEP * fade, ray.max(0.95 * (-(d - 1.0).max(0.0) * 1.5).exp()) * (1.0 - step(16.0, 26.0, d)))
+    ((h * wide * fade) as f64, way * fall * fade, ray.max(0.95 * (-(d - 1.0).max(0.0) * 1.5).exp()) * (1.0 - step(16.0, 26.0, d)))
 }
 
 /// Craters too small for the picture. Most are worn soft, a few are sharp and bright.
@@ -545,7 +670,7 @@ mod tests {
 
     fn moon() -> MoonGround {
         let center = DVec3::new(2.1e7, 1.3e7, -3.3e7);
-        MoonGround::new(Moon { center, radius: 1_737_000.0 }, center.any_orthonormal_vector())
+        MoonGround::new(Moon { center, radius: 1_737_000.0 })
     }
 
     #[test]

@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3, vec3};
 use rayon::prelude::*;
 
 const N: usize = 512;
-const LAYERS: u32 = 12;
+const LAYERS: u32 = 13;
 
 /// One material before it becomes textures. Heights are metres.
 struct Patch {
@@ -22,7 +22,7 @@ pub struct GroundTextures {
 }
 
 pub fn create(gpu: &Gpu) -> GroundTextures {
-    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust, crust];
+    let makers: [fn() -> Patch; LAYERS as usize] = [rock, soil, moss, litter, stones, snow, sand, canopy, roots, afloat, dust, crust, rubble];
     let layers: Vec<_> = makers.par_iter().map(|make| mips(make())).collect();
     let array = |label, format| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -454,6 +454,24 @@ fn crust() -> Patch {
     p
 }
 
+/// The moon from the air. Its craters look the same at every size, so this is laid down at whatever size a pixel needs.
+fn rubble() -> Patch {
+    let mut p = Patch::new(3.0, |p| {
+        let swell = fbm(p, 4, 6, 141);
+        let lumps = fbm(p, 21, 4, 142);
+        (swell * 0.018 + lumps * 0.012, Vec3::splat(0.5 + 0.10 * swell + 0.12 * lumps), 0.95)
+    });
+    // Oldest first, so young ones cut into old ones.
+    let count = 2600;
+    for (n, (at, r, _)) in p.scatter(count, 143).enumerate() {
+        let radius = (0.0062 * (0.008 + r[0]).powf(-0.66)).min(0.080);
+        let young = n as f32 / count as f32;
+        let bright = if r[1] > 0.93 { 0.22 * young } else { 0.02 };
+        p.pit(at, radius, 0.10 + 0.32 * young * young, bright);
+    }
+    p
+}
+
 /// The top of the forest from above. 128 m across, crowns 6 to 14 m wide.
 fn canopy() -> Patch {
     let mut p = Patch::new(128.0, |p| (fbm(p, 9, 3, 81) * 3.0 - 6.0, vec3(0.008, 0.014, 0.005), 0.95));
@@ -642,6 +660,7 @@ pub fn save_previews(folder: &std::path::Path) {
         ("afloat", afloat),
         ("dust", dust),
         ("crust", crust),
+        ("rubble", rubble),
     ];
     makers.par_iter().for_each(|(name, make)| {
         let (color, shape) = &mips(make())[0];

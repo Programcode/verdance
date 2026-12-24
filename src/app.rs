@@ -208,7 +208,9 @@ impl App {
                 let terrain = &world.renderer.terrain;
                 let drawn = |body, dir| terrain.drawn_height_on(body, dir);
                 world.trees.follow(&world.renderer.forest, world.player.eye().position);
-                let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &world.trees.near };
+                let mut solid = world.trees.near.clone();
+                solid.extend(terrain.rocks.solid_near(world.player.eye().position, 12.0));
+                let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &solid };
                 world.player.step(&around, &controls, dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());

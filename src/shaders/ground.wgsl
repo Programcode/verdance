@@ -55,6 +55,7 @@ const ROOTS: i32 = 8;
 // 9 floats on water.
 const MOON_DUST: i32 = 10;
 const CRUST: i32 = 11;
+const RUBBLE: i32 = 12;
 
 // How much closer things stand out: metres from lowest to highest point of each material.
 fn thickness(material: i32) -> f32 {

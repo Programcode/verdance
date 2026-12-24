@@ -14,7 +14,9 @@ fn moon_light(pos: vec3f, v: vec3f, ground: vec3f, n: vec3f, albedo: vec3f, open
     let broad = normalize(mix(ground, up, far));
     let direct = moon_sunlight(soft, broad, v) * shadow_at(pos, ground) * mix(sunny, 1.0, far);
     // No sky to light the shade. Only the planet's day side, what sunlit ground around throws back, and lamps.
-    let around = (moon_shade(pos, n, up, brightness(albedo)) + glow_light(pos, n) / frame.sun_illuminance) * mix(open, 1.0, far);
+    var around = (moon_shade(pos, n, up, brightness(albedo)) + glow_light(pos, n) / frame.sun_illuminance) * mix(open, 1.0, far);
+    // On foot, light from the ground around fills the shade. From the air shadows are nearly black.
+    around *= mix(1.0, 0.27, smoothstep(2500.0, 14000.0, length(frame.moon.xyz) - frame.moon.w) * (1.0 - far));
 
     let total = albedo * frame.sun_illuminance / 3.14159 * (direct + around);
     return vec4f(total, brightness(around) / max(brightness(direct + around), 1e-6));

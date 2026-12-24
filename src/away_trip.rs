@@ -10,6 +10,7 @@ use crate::body::Bodies;
 use crate::flight::{EMBER, MOON, PLANET, Player, SHIP, World};
 use crate::pilot::{AwayPilot, AwayStage};
 use crate::ship_trip::{self, ShipTrip};
+use crate::terrain::rocks::solid;
 use crate::trip::{Script, Sun};
 use crate::view::View;
 
@@ -56,7 +57,10 @@ pub struct AwayTrip {
 impl AwayTrip {
     /// To the body with this place in `Bodies::list`.
     pub fn new(bodies: Bodies, to: usize) -> Self {
-        let world = World::of(&bodies);
+        let ground = &bodies.list()[to];
+        let landing = ground.point(ground.landing(), 0.0);
+        let stones = if to == SHIP { Vec::new() } else { solid(&**ground, landing, 120.0) };
+        let world = World { trunks: &stones, ..World::of(&bodies) };
         let mut player = Player::at_rest(&bodies.planet);
         let mut pilot = AwayPilot::bound_for(to);
         let mut moments = Vec::new();
