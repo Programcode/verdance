@@ -1,7 +1,7 @@
 //! Draws the clouds from set places, to compare changes to them.
 //! cargo run --profile fast --example cloud_views -- OUT [NAME | SECONDS]... [--moving low|medium|high] [--size WxH] [--samples N] [--zoom X]
 //!
-//! A name is a view below or a shot of the trip, a number is a moment of the trip.
+//! A name is a view below, a shot of the trip or `low-sun`, a number is a moment of the trip.
 //! `--moving` flies into the picture at 60 frames a second with a setting meant for play,
 //! so it shows what blending across frames does, and prints what the clouds cost.
 
@@ -66,14 +66,16 @@ fn main() {
         let seconds = name.parse().ok().or_else(|| trip::shot_time(&name));
         let mut view = match VIEWS.iter().find(|v| v.0 == name) {
             Some(v) => above(&planet, v),
+            None if name == "low-sun" => low_sun(&planet),
             None => trip.view(seconds.unwrap_or_else(|| panic!("no view called {name}"))),
         };
         view.fov_y /= zoom;
         settle(&gpu, &mut renderer, &view);
-        if let (Some(_), Some(seconds)) = (moving, seconds) {
+        if moving.is_some() && (seconds.is_some() || name == "low-sun") {
             renderer.probe = Some(Probe::default());
             for i in (1..=24).rev() {
-                target.draw(&gpu, &mut renderer, &trip.view(seconds - i as f64 / 60.0), 0);
+                let before = seconds.map_or(view, |s| trip.view(s - i as f64 / 60.0));
+                target.draw(&gpu, &mut renderer, &before, 0);
             }
         }
         let picture = target.draw(&gpu, &mut renderer, &view, if moving.is_some() { 0 } else { samples });
@@ -81,10 +83,32 @@ fn main() {
         println!("{name} {:.1?}", start.elapsed());
         // The fastest frame is the one other work on the machine disturbed least.
         if let Some(probe) = renderer.probe.take() {
-            let best = |part: &str| probe.gpu.iter().filter(|p| p.0 == part).map(|p| p.1).fold(f64::MAX, f64::min);
-            println!("{name} fastest: clouds {:.1} ms, cloud shade {:.1} ms", best("clouds"), best("cloud shade"));
+            let times = |part: &str| probe.gpu.iter().filter(|p| p.0 == part).map(|p| p.1).collect::<Vec<_>>();
+            let clouds = times("clouds").into_iter().fold(f64::MAX, f64::min);
+            // Only some frames redraw a level of the shadow map, so this is the average over all.
+            let shade = times("cloud shade");
+            let shade = shade.iter().sum::<f64>() / shade.len() as f64;
+            println!("{name}: clouds {clouds:.1} ms, cloud shade {shade:.2} ms");
         }
     }
+}
+
+/// The lit side of the single cloud on the way down, 9 km off, forty minutes before the landing.
+fn low_sun(planet: &Planet) -> View {
+    let site = planet.site();
+    let (e, n, _) = east_north_up(site.landmark);
+    let back = site.landing - site.landmark;
+    let along = (e * back.dot(e) + n * back.dot(n)).normalize();
+    let across = site.landmark.cross(along);
+    // Metres beyond the landing spot and to the side of the way down.
+    let at = |beyond: f64, side: f64, up: f64| {
+        let off = along * (back.length() * PLANET_RADIUS + beyond) + across * side;
+        (site.landmark + off / PLANET_RADIUS).normalize() * (PLANET_RADIUS + up)
+    };
+    let (eye, cloud) = (at(8_000.0, -7_500.0, 3_500.0), at(17_000.0, -7_500.0, 3_500.0));
+    let time = trip::shot_time("landing").unwrap() - 2_400.0;
+    let sun_dir = trip::Sun::new(planet).at(time).as_vec3();
+    View { eye, rotation: View::look_at(eye, cloud, eye.normalize()), fov_y: 0.8, sun_dir, time }
 }
 
 fn above(planet: &Planet, &(_, up, east, north): &(&str, f64, f64, f64)) -> View {

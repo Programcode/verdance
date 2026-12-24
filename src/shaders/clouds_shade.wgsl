@@ -6,6 +6,9 @@ struct ShadeLevel { x: vec4f, y: vec4f, center: vec4f };
 @group(2) @binding(1) var shade_out: texture_storage_2d_array<rgba16float, write>;
 @group(2) @binding(2) var shade_raw: texture_2d_array<f32>;
 
+// Optical depth past which more cloud makes no difference.
+const DARK: f32 = 24.0;
+
 // r: light that gets through, g and b: top and base of the cloud in km, a: optical depth
 @compute @workgroup_size(8, 8, 1)
 fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
@@ -26,31 +29,38 @@ fn draw_shade(@builtin(global_invocation_id) id: vec3u) {
     if rr < top * top {
         let start = sqrt(top * top - rr);
         let end = sqrt(max(base * base - rr, 0.0));
-        let count = 32;
-        let dt = (start - end) / f32(count);
-        let jitter = fract(52.9829189 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715))));
+        // All lines are cut by the same planes, fixed to the planet. With steps of its own for each
+        // line, a low sun draws them out to kilometres and the light on a cloud breaks up into stripes.
+        // Planes under a high sun would show as rings, so there each line starts a little differently.
+        let slant = dot(sun, up_at(q + sun * (mid + start)));
+        let dt = 350.0 * exp2(floor(log2(clamp(1.4 / max(slant, 0.01), 1.0, 4.0))));
+        let grain = fract(52.9829189 * fract(dot(vec2f(id.xy), vec2f(0.06711056, 0.00583715))));
+        let jitter = grain * smoothstep(0.3, 0.6, slant);
         let blur = max(l.center.z * 2.0 / size.x, 60.0);
-        var first = -1.0;
-        var last = 1.4;
-        for (var i = 0; i < count; i++) {
-            let p = q + sun * (mid + start - dt * (f32(i) + jitter));
+        // Middle and spread of the cloud along the line, up to where no more light gets through.
+        var middle = 0.0;
+        var spread = 0.0;
+        for (var at = (floor(start / dt) - jitter) * dt; at > end && out.a < DARK; at -= dt) {
+            let p = q + sun * (mid + at);
             let h = height_at(p);
             let w = weather_at(p);
             let cover = envelope(w, h);
-            steepness = clamp(dot(sun, up_at(p)), 0.1, 1.0);
             if cover <= 0.0 { continue; }
-            let d = density(p, w, cover, 0.5, blur, false);
-            if d > 0.0 {
-                if first < 0.0 { first = h * 0.001; }
-                last = h * 0.001;
-                out.a += d * dt * THICKNESS;
-            }
+            steepness = clamp(dot(sun, up_at(p)), 0.1, 1.0);
+            let more = min(density(p, w, cover, 0.5, blur, false) * dt * THICKNESS, DARK - out.a);
+            let km = h * 0.001;
+            out.a += more;
+            middle += more * km;
+            spread += more * km * km;
         }
-        if first > 0.0 {
-            out.g = first + 0.2;
-            out.b = last - 0.2;
+        if out.a > 0.0 {
+            middle /= out.a;
+            // The even slab with the same middle and spread, never thinner than one step.
+            let one = dt * 0.001 * max(slant, 0.02);
+            let reach = sqrt(3.0 * max(spread / out.a - middle * middle, 0.0) + one * one * 0.25);
+            out.g = middle + reach;
+            out.b = middle - reach;
         }
-        out.a = min(out.a, 60.0);
         // Thick cloud still passes some light, scattered many times on the way.
         out.r = max(exp(-out.a), 0.55 * exp(-out.a * 0.22));
     }
