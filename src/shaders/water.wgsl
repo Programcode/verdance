@@ -197,8 +197,7 @@ fn fs(in: Out) -> @location(0) vec4f {
     let altitude = length(in.pos - frame.planet_center) - frame.planet_radius;
     // Seen from hundreds of kilometres up, the mesh is so coarse that its flat squares dip metres below the round sea
     // and only their corners would count as sea.
-    let afar = smoothstep(650000.0, 850000.0, frame.eye_height);
-    let dip = 1.0e-11 * dist * dist * (1.0 + 7.0 * afar);
+    let dip = 8.0e-11 * dist * dist;
     let sea = max((1.0 - smoothstep(1.5, 4.0, abs(altitude) - dip)) * (1.0 - puddle), f32(surfing));
 
     let eu = normalize(face_u(in.face) - up * dot(face_u(in.face), up));

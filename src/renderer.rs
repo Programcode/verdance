@@ -24,6 +24,7 @@ use crate::ship::voyage::Carry;
 use crate::ship::{self, Berth, Ship};
 use crate::sky::{Haze, Sky, Tables};
 use crate::smoke::Smoke;
+use crate::storm::Rain;
 use crate::terrain::Terrain;
 use crate::trip::Sun;
 use crate::view::View;
@@ -57,6 +58,7 @@ pub struct Frame {
     pub fire: [f32; 4],
     pub prev_near: Mat4,
     pub near: [f32; 4],
+    pub storm: crate::storm::Now,
 }
 
 /// The frame uniform and air tables, bound as group 0 by every pipeline.
@@ -105,6 +107,7 @@ pub struct Renderer {
     pub life: Life,
     pub light: Light,
     pub smoke: Smoke,
+    pub rain: Rain,
     pub post: Post,
     /// One pixel, for `keep_at_hand`.
     corner: Targets,
@@ -188,6 +191,7 @@ impl Renderer {
             join!(clouds, terrain, lander, ship, props, forest, sky, life, light, smoke, post)
         });
         let (terrain, water) = terrain;
+        let rain = Rain::new(gpu, g, t);
         let mut new = Self {
             lander,
             ship,
@@ -200,6 +204,7 @@ impl Renderer {
             clouds,
             life,
             light,
+            rain,
             smoke,
             post,
             shadow,
@@ -272,6 +277,7 @@ impl Renderer {
         self.clouds.resize(gpu, t);
         self.light.resize(gpu, t);
         self.smoke.resize(gpu, t);
+        self.rain.resize(gpu, t);
         self.post.resize(gpu, t, (self.quality.picture_size(size), size));
     }
 
@@ -388,6 +394,7 @@ impl Renderer {
         Probe::gpu(&mut probe, gpu, &mut encoder, "clouds");
         self.light.draw(g, t, &self.shadow, &mut encoder);
         self.smoke.draw(g, t, ground, &mut encoder);
+        self.rain.draw(g, t, &mut encoder);
         self.ship.draw_frost(gpu, g, t, &mut encoder);
         self.life.draw_drift(g, t, &self.shadow, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "mist");
@@ -431,6 +438,7 @@ impl Renderer {
         let view_proj = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0)) * still;
         let carry = self.ship.carry(view.eye);
         let (prev_eye, prev_view_proj, prev_carry) = self.previous.map_or((view.eye, still, carry), |(v, m, c)| (v.eye, m, c));
+        let step = self.previous.map_or(0.0, |(v, ..)| view.time - v.time);
         self.previous = Some((*view, still, carry));
         // What is close by has gone along with a ship under way since the last frame, and turned with it.
         let mut prev_near = prev_view_proj;
@@ -467,6 +475,7 @@ impl Renderer {
             fire: relative(self.globals.ember[1]),
             prev_near,
             near: [if carry.is_some() { ship::NEARBY as f32 } else { 0.0 }, 0.0, 0.0, 0.0],
+            storm: crate::storm::Now::at(view, e - prev_eye, step),
         };
         gpu.queue.write_buffer(&self.globals.buffer, 0, bytemuck::bytes_of(&self.globals.frame));
     }

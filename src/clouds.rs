@@ -11,6 +11,7 @@ use wgpu::TextureFormat as Format;
 use crate::gpu::{Gpu, HDR_FORMAT, OVER_BACKGROUND, both, texture_entry};
 use crate::planet::{PLANET_RADIUS, Site, east_north_up};
 use crate::renderer::{Globals, Targets, color_pass};
+use crate::storm;
 
 const FIELD: &str = include_str!("shaders/clouds_field.wgsl");
 /// `cloud_shadow(pos)`, for lit passes. Its bindings are group 1, 4 to 6.
@@ -20,6 +21,7 @@ const BIG_NOISE: u32 = 128;
 const FINE_NOISE: u32 = 64;
 const GLOBE: u32 = 1024;
 const SITE_MAP: u32 = 2048;
+const STORM_MAP: u32 = 1024;
 /// The winds that wind up the world's weather. Smooth, so a small map will do.
 const FLOW: u32 = 384;
 /// Half width of the fine weather map around the landmark.
@@ -86,6 +88,7 @@ struct Field {
     wind: Vec4,
     high: Vec4,
     far: Vec4,
+    storm: [Vec4; 3],
 }
 
 #[repr(C)]
@@ -201,7 +204,7 @@ impl Clouds {
     pub fn new(gpu: &Gpu, globals: &Globals, targets: &Targets, shade: CloudShade, site: &Site) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
         let drawing = compute | wgpu::ShaderStages::FRAGMENT;
-        let (((globe, near), big), (fine, blue)) = both(
+        let (((globe, near, storm), big), (fine, blue)) = both(
             || both(|| paint_weather(gpu, site), || fill_noise(gpu, BIG_NOISE, 0)),
             || both(|| fill_noise(gpu, FINE_NOISE, 1), || blue_noise(gpu)),
         );
@@ -230,6 +233,7 @@ impl Clouds {
             entry(7, compute, texture_type(wgpu::TextureViewDimension::D3)),
             entry(8, drawing, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
             entry(9, drawing, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            entry(10, drawing, texture_type(wgpu::TextureViewDimension::D2)),
         ];
         use wgpu::BindingResource::{Sampler, TextureView};
         let bound = |binding, resource| wgpu::BindGroupEntry { binding, resource };
@@ -241,6 +245,7 @@ impl Clouds {
             bound(7, TextureView(&fine)),
             bound(8, Sampler(&tiled)),
             bound(9, Sampler(&clamped)),
+            bound(10, TextureView(&storm)),
         ];
         let make_group = |layout, entries: &[_]| {
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("cloud field"), layout, entries })
@@ -403,6 +408,7 @@ impl Clouds {
             wind: wind.as_vec3().extend(STRETCH as f32),
             high: (high - high.floor()).as_vec3().extend((1.0 / HIGH_TILE) as f32),
             far: Vec4::new(far, fray, 0.0, 0.0),
+            storm: storm_axes(storm::REACH as f32),
         };
         gpu.queue.write_buffer(&self.field, 0, bytemuck::bytes_of(&field));
 
@@ -697,7 +703,13 @@ fn fill_noise(gpu: &Gpu, size: u32, kind: u32) -> wgpu::TextureView {
 }
 
 /// The whole globe as a cube map, and a finer map around the landmark, both with smaller copies for far views.
-fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureView) {
+/// The great storm's middle, then east and north there. The first carries `w`.
+fn storm_axes(w: f32) -> [Vec4; 3] {
+    let (east, north, up) = east_north_up(storm::middle());
+    [up.as_vec3().extend(w), east.as_vec3().extend(0.0), north.as_vec3().extend(0.0)]
+}
+
+fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
     use wgpu::BindingResource::{Sampler, TextureView};
     use wgpu::TextureViewDimension::{Cube, D2, D2Array};
     let compute = wgpu::ShaderStages::COMPUTE;
@@ -736,13 +748,17 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
     // The way down leads from beyond the landing spot towards the landmark.
     let back = site.landing - site.landmark;
     let along = DVec2::new(back.dot(east), back.dot(north)).normalize_or(DVec2::NEG_Y);
-    let settings = [0.0f32, 1.0].map(|fine| {
-        let buffer = uniform(gpu, "weather", 64);
+    let settings = [(0.0f32, 1.0), (1.0, SITE_REACH), (2.0, storm::REACH)].map(|(map, reach)| {
+        let buffer = uniform(gpu, "weather", 112);
+        let [storm, storm_east, storm_north] = storm_axes(reach as f32);
         let values = [
             up.as_vec3().extend(0.0),
             east.as_vec3().extend((back.length() * PLANET_RADIUS / 1000.0) as f32),
-            north.as_vec3().extend(SITE_REACH as f32),
-            Vec4::new(fine, PLANET_RADIUS as f32, along.x as f32, along.y as f32),
+            north.as_vec3().extend(0.0),
+            Vec4::new(map, PLANET_RADIUS as f32, along.x as f32, along.y as f32),
+            storm,
+            storm_east,
+            storm_north,
         ];
         gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&values));
         buffer
@@ -788,7 +804,7 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(FLOW.div_ceil(8), FLOW.div_ceil(8), 6);
     }
-    let maps = [(GLOBE, 6), (SITE_MAP, 1)].map(|(size, layers)| {
+    let maps = [(GLOBE, 6), (SITE_MAP, 1), (STORM_MAP, 1)].map(|(size, layers)| {
         let mips = size.ilog2() + 1;
         let texture = make(size, layers, mips, Format::Rgba8Unorm);
         let mut pass = begin(&mut encoder, "weather");
@@ -796,7 +812,7 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         let group = bind(
             &paint_layout,
             &[
-                (0, settings[(layers == 1) as usize].as_entire_binding()),
+                (0, settings[if layers == 6 { 0 } else if size == SITE_MAP { 1 } else { 2 }].as_entire_binding()),
                 (1, TextureView(&level(&texture, 0))),
                 (3, TextureView(&whole(&flow, Cube))),
                 (4, Sampler(&sampler)),
@@ -818,7 +834,7 @@ fn paint_weather(gpu: &Gpu, site: &Site) -> (wgpu::TextureView, wgpu::TextureVie
         texture
     });
     gpu.queue.submit([encoder.finish()]);
-    (whole(&maps[0], Cube), whole(&maps[1], D2))
+    (whole(&maps[0], Cube), whole(&maps[1], D2), whole(&maps[2], D2))
 }
 
 /// Void and cluster: hand out ranks so that each new point lands in the emptiest spot.
