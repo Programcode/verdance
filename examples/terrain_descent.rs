@@ -2,14 +2,17 @@
 //! tiles, triangles, build time, uploads, and how far vertices jump when levels change.
 //!
 //! cargo run --profile fast --example terrain_descent [FROM] [TO] [TIMES FASTER]
+//!
+//! MOON=1 flies the moon trip instead.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use verdance::gpu::Gpu;
-use verdance::planet::{PLANET_RADIUS, Planet};
+use verdance::moon_trip::MoonTrip;
+use verdance::planet::Planet;
 use verdance::renderer::Renderer;
-use verdance::trip::Trip;
+use verdance::trip::{Script, Sun, Trip};
 
 /// Frames flown before anything is counted.
 const RUN_UP: u32 = 60;
@@ -25,8 +28,10 @@ fn main() {
     let size = (1920, 1080);
     let mut scene = Renderer::new(&gpu, planet.clone(), size, wgpu::TextureFormat::Rgba8UnormSrgb);
 
-    let site = *planet.site();
-    let trip = Trip::through(&planet, &scene.forest.placement);
+    let bodies = Sun::bodies(planet.clone());
+    let on_moon = std::env::var_os("MOON").is_some();
+    let trip: Box<dyn Script> =
+        if on_moon { Box::new(MoonTrip::new(bodies.clone())) } else { Box::new(Trip::through(&planet, &scene.forest.placement)) };
     let view_at = |t: f64| trip.view(from + t);
     let first = view_at(0.0);
     let start = Instant::now();
@@ -74,7 +79,7 @@ fn main() {
             println!(
                 "{:5.1}s height {:9.1} m: {} loaded, {} missing ({} late), {} wanted, {} chosen, {} coarse, level {}, update {:.2} ms, {} switches, {:.3} px, gap {gap:.4} px",
                 view.time,
-                view.eye.length() - PLANET_RADIUS,
+                scene.terrain.clearance(view.eye).0,
                 s.tiles_loaded, s.tiles_missing, s.tiles_late, s.tiles_wanted, s.tiles_drawn, s.quarters_coarse, s.finest_level, s.update_ms, s.switches, s.switch_pixels
             );
         }
@@ -91,7 +96,9 @@ fn main() {
     println!("widest gap at any tile border {widest_gap:.4} px");
     println!("updates over 4 ms: {slow}, worst {worst_update:.2} ms, frames short of a tile: {behind} of {:.0}, at most {most_late} at once, worst share of ground drawn too coarse: {coarse:.2}", seconds * 30.0 - RUN_UP as f64);
     let terrain = &scene.terrain;
-    let drawn = terrain.drawn_height(site.landing).unwrap();
-    println!("drawn ground is {:+.3} m from the planet's at the landing spot", drawn - planet.height(site.landing, 0.0));
+    let body = &bodies.list()[on_moon as usize];
+    if let Some(drawn) = terrain.drawn_height_on(on_moon as usize, body.landing()) {
+        println!("drawn ground is {:+.3} m from the real one at the landing spot", drawn - body.height(body.landing(), 0.0));
+    }
     println!("{}", serde_json::to_string_pretty(&terrain.stats).unwrap());
 }

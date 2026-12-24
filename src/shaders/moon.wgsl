@@ -157,6 +157,8 @@ fn moon_in_sky(dir: vec3f, pixel: f32) -> vec4f {
     let center = frame.moon.xyz * 1e-6;
     let radius = frame.moon.w * 1e-6;
     let dist = length(center);
+    // From here on the real ground is drawn. Matches moon_ground.wgsl.
+    if dist < 7.5 * radius { return vec4f(0.0); }
     let axis = center / dist;
     // Miss distance of the ray, in radii.
     let miss = length(cross(axis, dir)) * dist / radius;

@@ -64,6 +64,12 @@ fn shadow_tap(level: u32, uv: vec2f, depth: f32) -> f32 {
     return textureSampleCompareLevel(shadow_map, shadow_compare, uv, i32(shadow.levels[level].info.z), depth);
 }
 
+// Away from the ground of whichever body `pos` is on.
+fn shadow_up(pos: vec3f) -> vec3f {
+    let moon = pos - frame.moon.xyz;
+    return normalize(select(pos - frame.planet_center, moon, dot(moon, moon) < 9.0 * frame.moon.w * frame.moon.w));
+}
+
 // The widest level reaches far enough towards the sun to catch whole ridges.
 fn shadow_far(pos: vec3f, level: u32) -> f32 {
     let last = u32(shadow.params.x) - 1u;
@@ -71,7 +77,7 @@ fn shadow_far(pos: vec3f, level: u32) -> f32 {
         return 1.0;
     }
     let texel = shadow.levels[last].info.x;
-    let up = normalize(pos - frame.planet_center);
+    let up = shadow_up(pos);
     let p = shadow_project(last, pos + (up + shadow.sun.xyz) * texel * 2.0);
     if any(p < vec3f(0.0)) || any(p > vec3f(1.0)) {
         return 1.0;
