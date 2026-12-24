@@ -7,6 +7,8 @@
 //!
 //! Around the landing the older, softer shapes stay, with one great crater laid out by hand.
 
+use std::cell::{Cell, RefCell};
+
 use glam::{DVec3, IVec3, Vec3};
 
 use crate::body::Ground;
@@ -20,6 +22,8 @@ const FIRST: f32 = 5.0;
 const FINER: f32 = 1.7;
 /// All size classes. The last has craters about a boot across.
 const CLASSES: usize = 25;
+/// Where the second lattices of small craters start counting.
+const SECOND: usize = 40;
 const DEPTH: f32 = 0.17;
 const CHANCE: f32 = 0.85;
 /// How far a crater's skirt reaches, in its own radii.
@@ -102,13 +106,36 @@ fn moon_hash(p: Vec3) -> Vec3 {
 /// Smooth noise around 0, as in the shader.
 /// In doubles: a single holds a place on the moon only to a hand's width, and its heights to some millimetres.
 fn moon_noise(p: DVec3) -> f64 {
-    let i = p.floor();
-    let f = p - i;
-    let i = i.as_vec3();
+    between(noise_corners(p.floor().as_vec3()), p)
+}
+
+/// The same for three wide waves. Neighbouring points mostly lie between the same corners, so the last ones are remembered.
+fn wide_noise(places: [DVec3; 3]) -> [f64; 3] {
+    thread_local!(static LAST: Cell<[(Vec3, [f64; 8]); 3]> = const { Cell::new([(Vec3::NAN, [0.0; 8]); 3]) });
+    let mut last = LAST.get();
+    let mut moved = false;
+    let out = std::array::from_fn(|k| {
+        let i = places[k].floor().as_vec3();
+        if last[k].0 != i {
+            (last[k], moved) = ((i, noise_corners(i)), true);
+        }
+        between(last[k].1, places[k])
+    });
+    if moved {
+        LAST.set(last);
+    }
+    out
+}
+
+fn noise_corners(i: Vec3) -> [f64; 8] {
+    std::array::from_fn(|c| moon_hash(i + Vec3::new((c & 1) as f32, (c >> 1 & 1) as f32, (c >> 2) as f32)).x as f64)
+}
+
+fn between(h: [f64; 8], p: DVec3) -> f64 {
+    let f = p - p.floor();
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let h = |x: f32, y: f32, z: f32| moon_hash(i + Vec3::new(x, y, z)).x as f64;
-    let near = blend(blend(h(0., 0., 0.), h(1., 0., 0.), u.x), blend(h(0., 1., 0.), h(1., 1., 0.), u.x), u.y);
-    let far = blend(blend(h(0., 0., 1.), h(1., 0., 1.), u.x), blend(h(0., 1., 1.), h(1., 1., 1.), u.x), u.y);
+    let near = blend(blend(h[0], h[1], u.x), blend(h[2], h[3], u.x), u.y);
+    let far = blend(blend(h[4], h[5], u.x), blend(h[6], h[7], u.x), u.y);
     blend(near, far, u.z) * 2.0 - 1.0
 }
 
@@ -227,7 +254,7 @@ impl MoonGround {
     fn wild(&self, dir: DVec3, min_wavelength: f64) -> Dust {
         let radius = self.moon.radius;
         let n = DVec3::new(dir.dot(self.axes[0]), dir.dot(self.axes[1]), dir.dot(self.axes[2]));
-        let (wide, mid, fine) = (moon_noise(n * 1.7 + 4.0), moon_noise(n * 4.1 + 9.0), moon_noise(n * 11.0 + 2.0));
+        let [wide, mid, fine] = wide_noise([n * 1.7 + 4.0, n * 4.1 + 9.0, n * 11.0 + 2.0]);
         let mut out = Dust::default();
         // Broad swells. The picture's slopes would add up to 50 km here, too much for a round moon and too gentle to miss.
         let mut h = wide * 0.0025 + mid * 0.0018 + fine * 0.0014;
@@ -309,15 +336,15 @@ impl MoonGround {
                 if calm < 1.0 {
                     // The widest craters are shallow for their size, as real ones are.
                     let k = DEPTH * fade * rough * [0.35, 0.45, 0.6, 0.8].get(class).copied().unwrap_or(1.0);
-                    add(painted(n, cells, None, min_wavelength).0, k * (1.0 - calm), cells);
+                    add(painted(n, cells, class, None, min_wavelength).0, k * (1.0 - calm), cells);
                 }
                 if calm > 0.0 {
-                    let (crater, clean) = painted(n, cells, Some(wide), min_wavelength);
+                    let (crater, clean) = painted(n, cells, class, Some(wide), min_wavelength);
                     add(crater, fade * rough * calm, cells);
                     swept = swept.max(clean * calm);
                     // More of them between the picture's, on a lattice turned so that the two never line up.
                     if class >= 3 {
-                        let (more, clean) = painted(turned, cells * 1.31, Some(wide / 1.31), min_wavelength);
+                        let (more, clean) = painted(turned, cells * 1.31, PICTURE + class, Some(wide / 1.31), min_wavelength);
                         let (h, slope, fresh) = more;
                         add((h, turn_back(slope), fresh), fade * rough * calm, cells * 1.31);
                         swept = swept.max(clean * calm);
@@ -326,9 +353,9 @@ impl MoonGround {
             } else {
                 // The wider of these are as deep as real ones. Underfoot they are gentler, or nobody could walk.
                 let k = DEPTH * fade * rough * (1.0 + 1.1 * calm * step(300.0, 2_500.0, radius as f32 / cells));
-                add(small(n, cells as f64, class as u32), k, cells);
+                add(small(n, cells as f64, class), k, cells);
                 if calm > 0.0 && class < 12 {
-                    let (h, slope, fresh) = small(turned, cells as f64 * 1.31, 40 + class as u32);
+                    let (h, slope, fresh) = small(turned, cells as f64 * 1.31, SECOND + class);
                     add((h, turn_back(slope), fresh), k * calm, cells * 1.31);
                 }
             }
@@ -464,48 +491,51 @@ impl Young {
 }
 
 /// The crater in one cell of the picture, if it has one: middle and radius in cells, and its three random numbers. It is young
-/// when the last is over 0.86. With `near`, only a crater that could reach that point.
-fn crater(cell: Vec3, cells: f32, near: Option<Vec3>) -> Option<(Vec3, f32, Vec3)> {
+/// when the last is over 0.86.
+fn crater(cell: Vec3, cells: f32) -> Option<(Vec3, f32, Vec3)> {
     // Most cells away from the ground can be told without any random numbers.
     if ((cell + 0.5).length() - cells).abs() > 0.35 + 0.21 {
         return None;
-    }
-    if let Some(p) = near {
-        let (away, up) = (cell + 0.5 - p, p / cells);
-        if (away - up * away.dot(up)).length_squared() > 0.77 * 0.77 {
-            return None;
-        }
     }
     let spot = cell + 0.38 + moon_hash(cell + cells * 7.3) * 0.24;
     if (spot.length() - cells).abs() > 0.35 {
         return None;
     }
     let centre = spot.normalize() * cells;
-    if near.is_some_and(|p| p.distance_squared(centre) > 0.49 * 0.49) {
-        return None;
-    }
     let s = moon_hash(Vec3::new(cell.z, cell.x, cell.y) + cells * 3.1 + 11.0);
     (s.x <= CHANCE).then(|| (centre, mix(0.10, 0.30, s.y * s.y * s.y), s))
 }
 
-fn corners(p: Vec3) -> impl Iterator<Item = Vec3> {
+/// Do something with the picture's craters around a point. Neighbouring points mostly share them, so the last ones of every
+/// lattice are remembered.
+fn craters(p: Vec3, cells: f32, lattice: usize, each: impl FnMut(&(Vec3, f32, Vec3))) {
+    type Last = RefCell<(Vec3, Vec<(Vec3, f32, Vec3)>)>;
+    thread_local!(static LAST: [Last; 2 * PICTURE] = const { [const { RefCell::new((Vec3::NAN, Vec::new())) }; 2 * PICTURE] });
     let base = (p - 0.5).floor();
-    (0..8).map(move |c| base + Vec3::new((c & 1) as f32, ((c >> 1) & 1) as f32, (c >> 2) as f32))
+    LAST.with(|last| {
+        let (at, found) = &mut *last[lattice].borrow_mut();
+        if *at != base {
+            *at = base;
+            found.clear();
+            found.extend((0..8).filter_map(|c| crater(base + Vec3::new((c & 1) as f32, (c >> 1 & 1) as f32, (c >> 2) as f32), cells)));
+        }
+        found.iter().for_each(each);
+    })
 }
 
 /// Craters of the picture near a point: height in cells, slope and fresh dust, then how far this is inside a young one. With
 /// the metres of a cell they have the shape of real ones, without it that of the picture.
-fn painted(n: DVec3, cells: f32, metres: Option<f32>, min_wavelength: f64) -> ((f64, Vec3, f32), f32) {
+fn painted(n: DVec3, cells: f32, lattice: usize, metres: Option<f32>, min_wavelength: f64) -> ((f64, Vec3, f32), f32) {
     let p = n * cells as f64;
     let mut out = (0.0, Vec3::ZERO, 0.0f32);
     let mut swept = 0.0f32;
-    for (centre, radius, s) in corners(p.as_vec3()).filter_map(|cell| crater(cell, cells, Some(p.as_vec3()))) {
+    craters(p.as_vec3(), cells, lattice, |&(centre, radius, s)| {
         let away = p - centre.as_dvec3();
         let d = away.length() / radius as f64;
         let young = s.z >= 0.86;
         let reach = if metres.is_some() && young { 0.47 / radius } else { SKIRT };
         if d > reach as f64 {
-            continue;
+            return;
         }
         let way = (away / (d * radius as f64).max(1e-5)).as_vec3();
         let near = d as f32;
@@ -521,7 +551,7 @@ fn painted(n: DVec3, cells: f32, metres: Option<f32>, min_wavelength: f64) -> ((
                 // Dust darkens with age. Only the last few still shine.
                 out.2 = out.2.max(mix(0.20, 1.0, step(0.92, 0.985, s.z)) * rays(near, way, s.x, reach));
             }
-            continue;
+            return;
         }
         let (h, fall) = bowl(d);
         out.0 += h * radius as f64;
@@ -532,7 +562,7 @@ fn painted(n: DVec3, cells: f32, metres: Option<f32>, min_wavelength: f64) -> ((
             let streak = 0.5 + 0.5 * turn(Vec3::new(5.1, -3.7, 4.3), s.x * 40.0) * turn(Vec3::new(-6.7, 5.9, 7.1), s.y * 50.0);
             out.2 = out.2.max(0.7 * (-near * mix(2.6, 0.9, streak)).exp() * (1.0 - step(1.0, SKIRT, near)));
         }
-    }
+    });
     (out, swept)
 }
 
@@ -565,44 +595,64 @@ fn star_at(n: DVec3, (middle, wide): (Vec3, f32), size: f32, moon: f64) -> (f64,
     ((h * wide * fade) as f64, way * fall * fade, ray.max(0.95 * (-(d - 1.0).max(0.0) * 1.5).exp()) * (1.0 - step(16.0, 26.0, d)))
 }
 
+/// One of the small craters: the corner of its cell beside the first, its place in there, and its radius in cells.
+struct Pit {
+    corner: Vec3,
+    within: Vec3,
+    radius: f32,
+    age: f32,
+}
+
+/// Do something with the small craters in the eight cells from `base` on. As in `craters`, the last of every lattice are
+/// remembered.
+fn pits(base: DVec3, cells: f64, lattice: usize, each: impl FnMut(&Pit)) {
+    type Last = RefCell<(DVec3, Vec<Pit>)>;
+    thread_local!(static LAST: [Last; SECOND + CLASSES] = const { [const { RefCell::new((DVec3::NAN, Vec::new())) }; SECOND + CLASSES] });
+    LAST.with(|last| {
+        let (at, found) = &mut *last[lattice].borrow_mut();
+        if *at != base {
+            *at = base;
+            found.clear();
+            for c in 0..8 {
+                let o = IVec3::new(c & 1, (c >> 1) & 1, c >> 2);
+                let cell = base.as_ivec3() + o;
+                let h = hash(cell.x, cell.y, cell.z, 900 + lattice as u32);
+                let more = h.wrapping_mul(0x9e37_79b1);
+                let last = more.wrapping_mul(0x85eb_ca6b);
+                let part = |h: u32, k: u32| ((h >> (k * 10)) & 1023) as f32 / 1023.0;
+                let within = Vec3::new(part(h, 1), part(h, 2), part(more, 0)) * 0.24;
+                // Only cells the ground passes through the middle of have one.
+                if part(h, 0) > CHANCE || ((cell.as_dvec3() + 0.38 + within.as_dvec3()).length() - cells).abs() > 0.36 {
+                    continue;
+                }
+                let size = part(more, 1);
+                found.push(Pit { corner: o.as_vec3(), within, radius: mix(0.10, 0.30, size * size * size), age: part(last, 1) });
+            }
+        }
+        found.iter().for_each(each);
+    })
+}
+
 /// Craters too small for the picture. Most are worn soft, a few are sharp and bright.
 ///
 /// At this size the ground across one crater is flat, so the work happens on the plane touching it.
-fn small(n: DVec3, cells: f64, class: u32) -> (f64, Vec3, f32) {
+fn small(n: DVec3, cells: f64, lattice: usize) -> (f64, Vec3, f32) {
     let p = n * cells;
     let base = (p - 0.5).floor();
-    let corner = IVec3::new(base.x as i32, base.y as i32, base.z as i32);
     let up = n.as_vec3();
     let bend = 0.5 / cells as f32;
     let from = (base - p).as_vec3();
     let mut out = (0.0f64, Vec3::ZERO, 0.0f32);
-    for c in 0..8 {
-        let o = IVec3::new(c & 1, (c >> 1) & 1, c >> 2);
-        let cell = from + o.as_vec3();
-        // Most cells away from the ground can be told without any random numbers.
-        let above = (cell + 0.5).dot(up);
-        if above.abs() > 0.35 + 0.22 || (cell + 0.5 - up * above).length_squared() > 0.70 * 0.70 {
-            continue;
-        }
-        let h = hash(corner.x + o.x, corner.y + o.y, corner.z + o.z, 900 + class);
-        let more = h.wrapping_mul(0x9e37_79b1);
-        let last = more.wrapping_mul(0x85eb_ca6b);
-        let part = |h: u32, k: u32| ((h >> (k * 10)) & 1023) as f32 / 1023.0;
-        if part(h, 0) > CHANCE {
-            continue;
-        }
-        let spot = cell + 0.38 + Vec3::new(part(h, 1), part(h, 2), part(more, 0)) * 0.24;
+    pits(base, cells, lattice, |&Pit { corner, within, radius, age }| {
+        let spot = from + corner + 0.38 + within;
         let above = spot.dot(up);
         let flat = spot - up * above;
         // Fades out where the shader's rule drops a crater, so a rounding error never cuts one.
         let there = 1.0 - step(0.31, 0.35, (above + flat.length_squared() * bend).abs());
-        let size = part(more, 1);
-        let radius = mix(0.10, 0.30, size * size * size);
         let d = flat.length() / radius;
         if d > SKIRT || there == 0.0 {
-            continue;
+            return;
         }
-        let age = part(last, 1);
         let (h, fall) = bowl(d as f64);
         let (h, fall) = (h as f32, fall as f32);
         // Old bowls have slumped to a dish without a rim.
@@ -612,7 +662,7 @@ fn small(n: DVec3, cells: f64, class: u32) -> (f64, Vec3, f32) {
         out.0 += (mix(dish, h, sharp) * radius * there) as f64;
         out.1 -= flat / (d * radius).max(1e-5) * mix(dish_fall, fall, sharp) * there;
         out.2 = out.2.max(step(0.9, 0.97, age) * 0.6 * (-d * 1.3).exp() * (1.0 - step(1.0, SKIRT, d)) * there);
-    }
+    });
     out
 }
 

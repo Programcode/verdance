@@ -88,11 +88,17 @@ const MOON_BASIN: vec3f = vec3f(0.0, 0.0, 1.0);
 // Two young craters whose bright dust shot out in long rays: middle and radius.
 const MOON_STARS = array<vec4f, 2>(vec4f(0.02, 0.69, 0.72353, 0.022), vec4f(-0.5571, 0.7428, 0.3714, 0.011));
 
-fn moon_star(n: vec3f, star: vec4f, size: f32) -> MoonGround {
+// The crater you fly over on the way down, OVERFLOWN in moon_ground.rs. Its rays are this many times shorter.
+const MOON_NEAREST = vec4f(0.32861, 0.94168, 0.07245, 0.0089234);
+const MOON_NEAREST_SHORT = 3.7;
+
+fn moon_star(n: vec3f, star: vec4f, short: f32, size: f32) -> MoonGround {
     let away = n - star.xyz;
     let d = length(away) / star.w;
+    // As if it were this far out, for the dust.
+    let out_there = max(d - 1.0, 0.0) * short + min(d, 1.0);
     var out = MoonGround(vec3f(0.0), 0.0);
-    if d > 26.0 { return out; }
+    if out_there > 26.0 { return out; }
     let fade = 1.0 - smoothstep(0.2, 0.7, size / star.w);
     var fall = 0.0;
     if d < 1.0 { fall = 4.0 * 0.085 * d * d * d; } else { fall = -1.4 * 0.085 * exp(-(d - 1.0) * 5.0); }
@@ -101,9 +107,9 @@ fn moon_star(n: vec3f, star: vec4f, size: f32) -> MoonGround {
     // Streaks: narrow, broken, of different lengths.
     let streak = moon_noise(way * 7.0 + star.xyz * 40.0).w + 0.55 * moon_noise(way * 17.0 + star.zxy * 30.0).w;
     let broken = 0.75 + 0.5 * moon_noise(n * 60.0).w;
-    let reach = exp(-d * mix(0.30, 0.085, smoothstep(0.0, 0.8, streak)));
+    let reach = exp(-out_there * mix(0.30, 0.085, smoothstep(0.0, 0.8, streak)));
     let ray = smoothstep(0.10, 0.75, streak) * reach * broken * smoothstep(0.9, 1.6, d);
-    out.fresh = max(ray, 0.95 * exp(-max(d - 1.0, 0.0) * 1.5)) * (1.0 - smoothstep(16.0, 26.0, d));
+    out.fresh = max(ray, 0.95 * exp(-max(d - 1.0, 0.0) * 1.5)) * (1.0 - smoothstep(16.0, 26.0, out_there));
     return out;
 }
 
@@ -147,8 +153,9 @@ fn moon_skin(n: vec3f, pixel: f32, real: f32) -> MoonSkin {
         fresh = max(fresh, c.fresh * fade);
         cells *= 1.7;
     }
-    for (var i = 0; i < 2; i++) {
-        let star = moon_star(n, MOON_STARS[i], size);
+    for (var i = 0; i < 3; i++) {
+        var star = MoonGround(vec3f(0.0), 0.0);
+        if i < 2 { star = moon_star(n, MOON_STARS[i], 1.0, size); } else { star = moon_star(n, MOON_NEAREST, MOON_NEAREST_SHORT, size); }
         slope += star.slope;
         fresh = max(fresh, star.fresh);
     }
