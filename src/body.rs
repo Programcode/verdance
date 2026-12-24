@@ -130,7 +130,7 @@ pub struct Bodies {
 impl Bodies {
     /// `sun` is the direction to the sun around the time of the visit.
     pub fn new(planet: Arc<Planet>, sun: DVec3) -> Self {
-        let moon = Arc::new(MoonGround::new(Moon::new(&planet), sun));
+        let moon = Arc::new(MoonGround::new(Moon::new(&planet)));
         let ember = Arc::new(EmberGround::new(&planet, sun));
         let ship = Arc::new(crate::ship::hull(&planet));
         Self { planet, moon, ember, ship }

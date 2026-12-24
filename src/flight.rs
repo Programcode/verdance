@@ -46,7 +46,7 @@ pub struct World<'a> {
     pub bodies: &'a Bodies,
     /// Drawn height on a body, by its place in `Bodies::list`.
     pub drawn: Option<&'a dyn Fn(usize, DVec3) -> Option<f64>>,
-    /// Trees close enough to bump into.
+    /// Trees and stones close enough to bump into, measured from the centre of the body they stand on.
     pub trunks: &'a [Trunk],
 }
 
@@ -377,8 +377,7 @@ impl Player {
         let index = self.body;
         let bodies = world.bodies.list();
         let drawn = |dir| world.drawn.and_then(|f| f(index, dir));
-        let trunks = if index == PLANET { world.trunks } else { &[] };
-        let ground = &Ground { body: &*bodies[index], drawn: Some(&drawn), trunks };
+        let ground = &Ground { body: &*bodies[index], drawn: Some(&drawn), trunks: world.trunks };
         let pressed = controls.act && !self.was_acting;
         let jump = controls.jump && !self.was_jumping;
         self.was_acting = controls.act;
@@ -1508,6 +1507,29 @@ mod tests {
             assert!(time < 60.0, "never came down");
         }
         (time, (p.eye().position - start).dot(ahead), top)
+    }
+
+    /// A walker on the moon goes round boulders, not through them.
+    #[test]
+    fn boulders_are_solid() {
+        let bodies = test_bodies();
+        let moon = &*bodies.moon;
+        let landing = moon.point(moon.landing(), 0.0);
+        let stones = crate::terrain::rocks::solid(moon, landing, 90.0);
+        assert!(stones.len() > 5, "only {} boulders by the landing", stones.len());
+        let world = World { bodies, drawn: None, trunks: &stones };
+        for t in &stones {
+            let up = t.base.normalize();
+            let start = walk_over(up, -tangent(moon.landing(), up), 4.0);
+            let (mut p, ..) = standing_on(MOON);
+            p.look = tangent(up, start);
+            p.mode = Mode::Walk(Walker::standing(&Ground::of(moon), start));
+            for _ in 0..150 {
+                p.step(&world, &Controls { travel: dvec2(0.0, 1.0), ..Default::default() }, DT);
+            }
+            let away = p.eye().position - moon.center() - t.base;
+            assert!((away - up * away.dot(up)).length() > t.radius as f64, "walked into a boulder");
+        }
     }
 
     #[test]

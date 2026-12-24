@@ -9,6 +9,7 @@ use glam::{DVec3, Quat, Vec3};
 use super::tree::{self, TileId, finest_level};
 use super::{TILE_SHADER, shadow};
 use crate::body::Ground;
+use crate::forest::place::Trunk;
 use crate::gpu::{DEPTH_FORMAT, Gpu, HDR_FORMAT, both};
 
 /// Metres around the eye that have rocks.
@@ -21,6 +22,8 @@ const SMALLEST: f32 = 0.0035;
 /// Wider than this beside its distance, it gets the finer mesh.
 const FINE: f32 = 0.04;
 const SHAPES: usize = 5;
+/// Metres across from which a rock stops a walker. Smaller ones are stepped over.
+const SOLID: f32 = 0.5;
 
 #[derive(Clone, Copy)]
 struct Rock {
@@ -54,6 +57,8 @@ pub struct Rocks {
     empty: Vec<TileId>,
     /// Where the eye was when the cells were last gathered.
     gathered: DVec3,
+    /// Centre of the body they lie on.
+    center: DVec3,
     draws: Vec<(Range<u32>, Range<u32>)>,
 }
 
@@ -144,6 +149,7 @@ impl Rocks {
             cells: HashMap::new(),
             empty: Vec::new(),
             gathered: DVec3::INFINITY,
+            center: DVec3::ZERO,
             draws: Vec::new(),
         }
     }
@@ -161,7 +167,11 @@ impl Rocks {
         }
         if !(self.gathered.distance(eye) < 8.0) {
             self.gathered = eye;
-            self.gather(body, eye);
+            self.center = body.center();
+            // Keep the cells near the eye, and list the new ones.
+            let near = cells_near(body, eye, REACH);
+            self.cells.retain(|id, _| near.contains(id));
+            self.empty = near.into_iter().filter(|id| !self.cells.contains_key(id)).collect();
         }
         for id in self.empty.split_off(self.empty.len().saturating_sub(FILLS_PER_FRAME)) {
             self.cells.insert(id, fill(body, id));
@@ -189,32 +199,15 @@ impl Rocks {
         self.empty.is_empty()
     }
 
-    /// Keep the cells near the eye, and list the new ones.
-    fn gather(&mut self, body: &dyn Ground, eye: DVec3) {
-        let level = finest_level(body.radius()) - 1;
-        let up = body.up(eye);
-        let (east, north) = (up.any_orthonormal_vector(), up.cross(up.any_orthonormal_vector()));
-        let step = tree::tile_size(body.radius(), level) * 0.6;
-        let n = (REACH / step) as i32;
-        let near: HashSet<TileId> = (-n..=n)
-            .flat_map(|i| (-n..=n).map(move |j| (i, j)))
-            .filter(|(i, j)| i * i + j * j <= n * n)
-            .map(|(i, j)| {
-                let out = (east * i as f64 + north * j as f64) * step / body.radius();
-                let (face, a, b) = tree::locate((up + out).normalize());
-                let cells = (1u32 << level) as f64;
-                let cell = |v: f64| (((v * 0.5 + 0.5) * cells) as u32).min((1 << level) - 1);
-                TileId { body: 0, face, level, x: cell(a), y: cell(b) }
-            })
-            .collect();
-        self.cells.retain(|id, _| near.contains(id));
-        self.empty = near.into_iter().filter(|id| !self.cells.contains_key(id)).collect();
-    }
-
     /// Middle and width of every rock wider than `size` metres within `reach`, to bump into.
     pub fn near(&self, position: DVec3, reach: f64, size: f32) -> impl Iterator<Item = (DVec3, f32)> {
         let all = self.cells.values().flatten().map(|r| (r.at, r.size));
         all.filter(move |(at, wide)| *wide > size && at.distance(position) < reach)
+    }
+
+    /// The same rocks as obstacles for a walker, measured from the centre of their body.
+    pub fn solid_near(&self, position: DVec3, reach: f64) -> impl Iterator<Item = Trunk> {
+        self.near(position, reach, SOLID).map(|(at, wide)| obstacle(at - self.center, wide))
     }
 
     /// Use what rocks are drawn from, without drawing one.
@@ -250,6 +243,36 @@ impl Rocks {
             pass.draw_indexed(triangles.clone(), 0, 0..places.end - places.start);
         }
     }
+}
+
+fn cells_near(body: &dyn Ground, eye: DVec3, reach: f64) -> HashSet<TileId> {
+    let level = finest_level(body.radius()) - 1;
+    let up = body.up(eye);
+    let (east, north) = (up.any_orthonormal_vector(), up.cross(up.any_orthonormal_vector()));
+    let step = tree::tile_size(body.radius(), level) * 0.6;
+    let n = (reach / step) as i32;
+    (-n..=n)
+        .flat_map(|i| (-n..=n).map(move |j| (i, j)))
+        .filter(|(i, j)| i * i + j * j <= n * n)
+        .map(|(i, j)| {
+            let out = (east * i as f64 + north * j as f64) * step / body.radius();
+            let (face, a, b) = tree::locate((up + out).normalize());
+            let cells = (1u32 << level) as f64;
+            let cell = |v: f64| (((v * 0.5 + 0.5) * cells) as u32).min((1 << level) - 1);
+            TileId { body: 0, face, level, x: cell(a), y: cell(b) }
+        })
+        .collect()
+}
+
+/// Rocks near a place that stop a walker, found without drawing any.
+pub fn solid(body: &dyn Ground, position: DVec3, reach: f64) -> Vec<Trunk> {
+    let rocks = cells_near(body, position, reach).into_iter().flat_map(|id| fill(body, id));
+    rocks.filter(|r| r.size > SOLID && r.at.distance(position) < reach).map(|r| obstacle(r.at - body.center(), r.size)).collect()
+}
+
+/// Rocks are broader than tall, and sit in the dust to their middle.
+fn obstacle(base: DVec3, size: f32) -> Trunk {
+    Trunk { base, radius: size * 0.42, height: size * 0.35 }
 }
 
 /// The rocks of one cell. The same every time.
