@@ -60,7 +60,8 @@ fn spot(planet: &Planet, name: &str) -> DVec3 {
             let foot = (0..800).map(|k| walk_over(site.landing, to, 600.0 + k as f64 * 10.0)).find(|d| steep(planet, *d, 60.0) > 0.6).unwrap_or(site.landmark);
             best(around(foot, 0.0, 500.0).filter(woods).filter(|d| steep(planet, *d, 25.0) < 0.35).collect(), &|d| -arc(d, foot))
         }
-        // A way off from water that cannot be seen yet: the river, and a brook that is only a few metres across.
+        // A way off from water that cannot be seen yet: the river in two places, and a brook that is only a few metres across.
+        "shore2" => best(around(at(-2_600.0, 5_100.0), 0.0, 900.0).filter(woods).collect(), &|d| -(planet.surface(d, 0.0).bank as f64 - 70.0).abs()),
         "shore" => best(around(at(-5_400.0, 3_700.0), 0.0, 900.0).filter(woods).collect(), &|d| -(planet.surface(d, 0.0).bank as f64 - 70.0).abs()),
         "brook" => best(around(at(1_500.0, 8_000.0), 0.0, 900.0).filter(woods).filter(|d| steep(planet, *d, 20.0) < 0.3).collect(), &|d| -(planet.surface(d, 0.0).bank as f64 - 55.0).abs()),
         "edge" => {
@@ -229,7 +230,7 @@ fn main() {
             let there = walk_over(site.landing, heading, away.parse().unwrap());
             let p = Player::on_foot(&planet, there, tangent(heading, there) + there * 0.07);
             scene.picture(&p, &name, "standing".into());
-        } else if name == "shore" || name == "brook" {
+        } else if name.starts_with("shore") || name == "brook" {
             let from = spot(&planet, &name);
             let (east, north, _) = east_north_up(from);
             let bank = |v: DVec3| planet.surface(walk_over(from, v, 15.0), 0.0).bank as f64;
@@ -240,8 +241,8 @@ fn main() {
             let behind = walk_over(site.landing, towards(200.0), 350.0);
             let rooms = scene.renderer.forest.placement.rooms_about(behind, 250.0);
             let r = rooms.iter().filter(|r| r.kin == kin).nth(n).expect("no such room near");
-            let there = walk_over(r.mid, r.sight, -16.0);
-            let p = Player::on_foot(&planet, there, r.sight + there * 0.12);
+            let there = walk_over(r.mid, r.sight.as_dvec3(), -16.0);
+            let p = Player::on_foot(&planet, there, r.sight.as_dvec3() + there * 0.12);
             scene.picture(&p, &name, format!("{:.0} m from the landing", arc(there, site.landing)));
         } else if let Some(degrees) = name.strip_prefix("back") {
             let from = walk_over(site.landing, towards(degrees.parse().unwrap()), far + 150.0);

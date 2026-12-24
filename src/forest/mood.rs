@@ -8,7 +8,7 @@
 use super::place::{Rng, cube_dir, cube_uv, patches, smooth};
 use crate::flora::Kind;
 use crate::planet::PLANET_RADIUS;
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 
 /// Cube subdivision with one room per square, about 76 m.
 const LEVEL: u32 = 17;
@@ -37,9 +37,9 @@ pub struct Room {
     pub kin: Kin,
     pub hash: u64,
     /// Level direction towards the landmark.
-    pub sight: DVec3,
+    pub sight: Vec3,
     /// And towards the low sun.
-    pub dawn: DVec3,
+    pub dawn: Vec3,
 }
 
 impl Room {
@@ -85,8 +85,10 @@ impl Moods {
         if d > 700.0 {
             return 1.0;
         }
-        let (ahead, aside) = (from.dot(self.ahead) as f32, from.dot(self.right).abs() as f32);
-        let watched = smooth(aside * 0.75, aside * 0.95 + 10.0, ahead) * smooth(700.0, 500.0, d as f32);
+        let (ahead, right) = (from.dot(self.ahead) as f32, from.dot(self.right) as f32);
+        // The trip looks across the river: from well to the left of the landmark all the way round to the sun on the right.
+        let edge = if right > 0.0 { -0.25 * right } else { -0.6 * right };
+        let watched = smooth(edge, edge + 0.2 * right.abs() + 10.0, ahead) * smooth(700.0, 500.0, d as f32);
         smooth(55.0, 95.0, d as f32) * (1.0 - watched)
     }
 
@@ -118,7 +120,7 @@ impl Moods {
                 }
                 let at = |v: i64, r: f32| v as f64 + 0.5 + (r as f64 - 0.5) * 0.6;
                 let mid = cube_dir(face, LEVEL, at(x, rng.unit()), at(y, rng.unit()));
-                let level = |to: DVec3| (to - mid * to.dot(mid)).normalize_or_zero();
+                let level = |to: DVec3| (to - mid * to.dot(mid)).normalize_or_zero().as_vec3();
                 let room = Room { mid, kin, hash: rng.bits(), sight: level(self.landmark - mid), dawn: level(self.sun) };
                 if room.matters(dir, reach) {
                     out.push(room);
@@ -137,36 +139,43 @@ impl Moods {
         }
         // No straight edges between rooms, and no round holes.
         let ragged = (patches(dir, 23.0, 401) - 0.5) * 16.0;
-        let mut nearest = f32::MAX;
-        for r in rooms {
-            nearest = nearest.min((dir - r.mid).length() as f32 * PLANET_RADIUS as f32 + ragged * side(r));
-        }
+        let from = |r: &Room| ((dir - r.mid) * PLANET_RADIUS).as_vec3();
+        let nearest = rooms.iter().map(|r| from(r).length_squared()).fold(f32::MAX, f32::min).sqrt();
+        // The nearest once their edges wobble: that moves none of them by more than 4 m.
+        let far = (nearest + 20.0) * (nearest + 20.0);
+        let edge = |r: &Room| from(r).length() + ragged * side(r);
+        let first = rooms.iter().filter(|r| from(r).length_squared() < far).map(edge).fold(f32::MAX, f32::min);
         let mut total = 0.0;
         for r in rooms {
-            let from = (dir - r.mid) * PLANET_RADIUS;
-            let d = from.length() as f32;
-            let share = smooth(11.0, 0.0, d + ragged * side(r) - nearest);
-            total += share;
-            match r.kin {
-                Kin::Old => {}
-                Kin::Hall => mood.hall += share,
-                Kin::Gap => mood.gap += share,
-                Kin::Thicket => mood.thicket += share,
-                Kin::Glade => mood.glade += share,
+            let from = from(r);
+            let away = from.length_squared();
+            if away < far {
+                let share = smooth(11.0, 0.0, edge(r) - first);
+                total += share;
+                match r.kin {
+                    Kin::Old => {}
+                    Kin::Hall => mood.hall += share,
+                    Kin::Gap => mood.gap += share,
+                    Kin::Thicket => mood.thicket += share,
+                    Kin::Glade => mood.glade += share,
+                }
             }
-            if r.kin == Kin::Gap {
-                mood.open = mood.open.max(smooth(22.0, 15.0, d + ragged * 0.6));
-                for (way, wider) in [(r.sight, 0.05), (r.dawn, 0.0)] {
-                    let along = from.dot(way) as f32;
-                    let across = (from - way * along as f64).length() as f32;
-                    // Crowns reach some ten metres into it from either side.
-                    let half = 13.0 + wider * along.max(0.0) + ragged * 0.2;
-                    let view = smooth(half + 3.0, half - 1.0, across) * smooth(-2.0, 6.0, along) * smooth(SIGHT as f32, SIGHT as f32 - 20.0, along);
-                    mood.open = mood.open.max(view);
-                    if along > 0.0 && along < OVER as f32 {
-                        // To the sides crowns may rise like the walls of a valley.
-                        mood.roof = mood.roof.min(3.0 + 0.23 * along + 1.6 * (across - half).max(0.0));
-                    }
+            if r.kin != Kin::Gap || away > (OVER * OVER) as f32 {
+                continue;
+            }
+            mood.open = mood.open.max(smooth(22.0, 15.0, away.sqrt() + ragged * 0.6));
+            for (way, wider) in [(r.sight, 0.05), (r.dawn, 0.0)] {
+                let along = from.dot(way);
+                if along < -2.0 {
+                    continue;
+                }
+                let across = (from - way * along).length();
+                // Crowns reach some ten metres into it from either side.
+                let half = 13.0 + wider * along.max(0.0) + ragged * 0.2;
+                mood.open = mood.open.max(smooth(half + 3.0, half - 1.0, across) * smooth(-2.0, 6.0, along) * smooth(SIGHT as f32, SIGHT as f32 - 20.0, along));
+                if along > 0.0 {
+                    // To the sides crowns may rise like the walls of a valley.
+                    mood.roof = mood.roof.min(3.0 + 0.23 * along + 1.6 * (across - half).max(0.0));
                 }
             }
         }

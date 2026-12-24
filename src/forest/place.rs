@@ -687,11 +687,15 @@ impl Placement {
         // Dense stands, thin places between them, gaps where a giant fell and light comes in, and
         // now and then a wide opening that reads from the air.
         let stand = 0.42 + 0.58 * smooth(0.36, 0.56, patches(dir, 130.0, 13));
-        let gap = smooth(0.24, 0.36, patches(dir, 62.0, 11)) * smooth(0.2, 0.27, patches(dir, 210.0, 15));
+        let wide = smooth(0.2, 0.27, patches(dir, 210.0, 15));
+        let gap = smooth(0.24, 0.36, patches(dir, 62.0, 11)) * wide;
         let chance = rng.unit();
+        if chance >= 0.98 {
+            return None;
+        }
         let mood = self.moods.at(dir, rooms);
         // Past the landing the rooms of the forest decide.
-        let keep = (gap * stand * (1.0 - mood.away) + mood.trees() * mood.away) * self.wild(dir, 30.0, 46.0, 1.0) * 0.98;
+        let keep = (gap * stand * (1.0 - mood.away) + mood.trees() * (0.6 + 0.4 * stand) * wide * mood.away) * self.wild(dir, 30.0, 46.0, 1.0) * 0.98;
         if chance >= keep {
             return None;
         }
@@ -856,7 +860,7 @@ impl Placement {
             if !dry || s.forest < 0.45 || s.climb > 0.05 || s.sand > 0.5 || slope_at(planet, r.mid, 6.0).1 > 0.45 {
                 return None;
             }
-            let along = r.sight * (turn as f64).cos() + r.mid.cross(r.sight) * (turn as f64).sin();
+            let along = r.sight.as_dvec3() * (turn as f64).cos() + r.mid.cross(r.sight.as_dvec3()) * (turn as f64).sin();
             Some(Prop { dir: r.mid, along, kind, shape, scale })
         };
         rooms.iter().filter_map(piece).collect()
@@ -1236,7 +1240,10 @@ impl Placement {
             return None;
         }
         let known = wet.then(|| planet.surface(dir, 0.0));
+        // Here and there the growth along a river stands back, so that whoever comes to it sees the water first.
+        let window = known.as_ref().map_or(0.0, |s| smooth(0.44, 0.56, patches(dir, 60.0, 402)) * smooth(45.0, 30.0, s.bank) * smooth(-3.0, 0.0, s.bank) * self.moods.away(dir) * smooth(0.12, 0.05, s.climb));
         if let Some(s) = &known
+            && window < 0.5
             && let Some(p) = self.verge(planet, layer, dir, s, origin, &mut Rng::at(300 + layer as u64, face, level, at.0, at.1))
         {
             return Some(p);
@@ -1280,7 +1287,7 @@ impl Placement {
                 (Some(c), Kind::Carpet) => 0.45 + 0.55 * smooth(0.3, 0.8, c.off),
                 _ => 1.0,
             };
-            weights[i] = r.chance * cover * light * wild * roots * own * mood.grows(r.kind);
+            weights[i] = r.chance * cover * light * wild * roots * own * mood.grows(r.kind) * if r.kind == Kind::Fern { 1.0 } else { 1.0 - 0.85 * window };
             total += weights[i];
         }
         if roll >= total {

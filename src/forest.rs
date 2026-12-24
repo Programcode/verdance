@@ -148,6 +148,8 @@ impl Trees {
             // Measured along the ground, so someone high in the air still meets the trees they pass.
             let below = dir * (PLANET_RADIUS + forest.planet.height(dir, 0.0));
             self.near = if low { forest.trunks_near(below, 12.0) } else { Vec::new() };
+            // At the height of the eyes the fins of a great trunk stand out further than its core.
+            self.near.iter_mut().filter(|t| t.height > 15.0).for_each(|t| t.radius *= 1.3);
             self.near.extend(forest.stream.solid(below, 12.0).filter(|_| low));
             self.asked = eye;
         }
