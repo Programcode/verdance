@@ -17,6 +17,7 @@ mod leaves;
 mod mesh;
 mod paint;
 mod plants;
+mod saved;
 mod textures;
 mod tree;
 mod util;
@@ -58,14 +59,14 @@ pub struct Textures {
     /// `Rgba8UnormSrgb`. rgb albedo, a coverage. Mips keep the coverage of the top level at 0.5.
     pub albedo: TextureArray,
     /// `Rgba8Unorm`. rg: tangent normal xy (0.5 = flat), b: roughness, a: thickness, where 0 lets
-    /// all light through the leaf and 1 none. Solid layers have a = 1.
+    /// all light through the leaf and 1 none. Solid layers have a = 1. Half the size of `albedo`.
     pub detail: TextureArray,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
-    pub base_vertex: i32,
-    /// Ranges into `Flora::indices`. Either may be empty.
+    /// Ranges into `Flora::indices`, which point straight at `Flora::vertices`: the Mac runner's
+    /// graphics driver keeps only 16 bits of a draw's base vertex. Either may be empty.
     pub solid: Range<u32>,
     pub cutout: Range<u32>,
 }
@@ -265,7 +266,7 @@ mod tests {
                 assert!(cost.windows(2).all(|w| w[0] > w[1]), "{} {cost:?}", s.name);
                 for l in &v.lods {
                     let m = &f.meshes[l.mesh];
-                    let at = |i: &u32| &f.vertices[(m.base_vertex as u32 + i) as usize];
+                    let at = |i: &u32| &f.vertices[*i as usize];
                     let range = |r: &Range<u32>| &f.indices[r.start as usize..r.end as usize];
                     assert!(range(&m.solid).iter().all(|i| (at(i).wind[3] as u32) < layer::FIRST_LEAF));
                     assert!(range(&m.cutout).iter().map(at).all(|v| {

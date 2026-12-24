@@ -1,6 +1,7 @@
 //! Keeps the slow results (rivers cutting land takes a while) on disk between runs. The packaged game brings them along.
 
 use super::pack::{self, Layer};
+use crate::flora::Flora;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
@@ -22,12 +23,13 @@ const CODE: &[&str] = &[
     include_str!("site.rs"),
 ];
 
-fn name(seed: u32) -> String {
-    let key = CODE.iter().flat_map(|c| c.bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    format!("planet-{seed}-{key:016x}.grids")
+/// What a file made by this code is called.
+pub fn name(what: &str, seed: u32, code: &[&str]) -> String {
+    let key = code.iter().flat_map(|c| c.bytes()).fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("{what}-{seed}-{key:016x}")
 }
 
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     let var = |v: &str| std::env::var_os(v).map(PathBuf::from);
     if let Some(d) = var("VERDANCE_CACHE") {
         return Some(d);
@@ -48,12 +50,14 @@ fn brought() -> impl Iterator<Item = PathBuf> {
     program.into_iter().flat_map(|p| [p.with_file_name(""), p.with_file_name("../Resources")])
 }
 
-fn read(path: &Path, layers: &[Layer]) -> Option<Vec<f32>> {
-    pack::unpack(&std::fs::read(path).ok()?, layers)
+/// The file of this name if `unpack` can make sense of it, and whether it came with the game.
+pub fn find<T>(name: &str, unpack: impl Fn(&[u8]) -> Option<T>) -> Option<(T, bool)> {
+    let read = |f: PathBuf| unpack(&std::fs::read(f.join(name)).ok()?);
+    brought().find_map(read).map(|t| (t, true)).or_else(|| folder().and_then(read).map(|t| (t, false)))
 }
 
 /// Writes beside it and renames, so another copy of the game never reads half a file.
-fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let temp = path.with_extension(format!("{}.part", std::process::id()));
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path)).inspect_err(|_| {
@@ -63,12 +67,9 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Reads the grids the game came with or kept earlier, or makes and keeps them.
 pub fn keep(seed: u32, layers: &[Layer], make: impl FnOnce() -> Vec<f32>) -> Vec<f32> {
-    let name = name(seed);
-    if let Some(grids) = brought().find_map(|f| read(&f.join(&name), layers)) {
-        BROUGHT.store(true, Relaxed);
-        return grids;
-    }
-    if let Some(grids) = folder().and_then(|f| read(&f.join(&name), layers)) {
+    let name = name("planet", seed, CODE) + ".grids";
+    if let Some((grids, brought)) = find(&name, |bytes| pack::unpack(bytes, layers)) {
+        BROUGHT.store(brought, Relaxed);
         return grids;
     }
     eprintln!("Shaping the planet. This happens once.");
@@ -85,20 +86,23 @@ pub fn keep(seed: u32, layers: &[Layer], make: impl FnOnce() -> Vec<f32>) -> Vec
     data
 }
 
-/// `verdance planet`: gets the planet ready and says where it came from. Packaging runs it with `VERDANCE_CACHE` set to the
-/// game's own folder to put the planet there, and again with `--brought`, which fails unless the game finds it.
+/// `verdance planet`: gets the planet and its plants ready and says where they came from. Packaging runs it with
+/// `VERDANCE_CACHE` set to the game's own folder to put them there, and again with `--brought`, which fails unless the game
+/// finds both.
 pub fn run(args: &[String]) {
+    let from = |brought: bool, made: bool| if brought { "it came with the game" } else if made { "shaped now" } else { "kept from an earlier start" };
     let started = Instant::now();
     super::Planet::new(1);
-    let took = started.elapsed().as_secs_f32();
-    let from = match (BROUGHT.load(Relaxed), SHAPING.load(Relaxed)) {
-        (true, _) => "it came with the game",
-        (_, true) => "shaped now",
-        _ => "kept from an earlier start",
-    };
-    println!("planet ready in {took:.2} s: {from}");
-    if args.iter().any(|a| a == "--brought") && !BROUGHT.load(Relaxed) {
-        eprintln!("This game did not bring its planet along.");
+    let planet = BROUGHT.load(Relaxed);
+    println!("planet ready in {:.2} s: {}", started.elapsed().as_secs_f32(), from(planet, SHAPING.load(Relaxed)));
+    let started = Instant::now();
+    let found = Flora::load(1).map(|(_, brought)| brought);
+    if found.is_none() {
+        Flora::build(1).save(1);
+    }
+    println!("plants ready in {:.2} s: {}", started.elapsed().as_secs_f32(), from(found == Some(true), found.is_none()));
+    if args.iter().any(|a| a == "--brought") && !(planet && found == Some(true)) {
+        eprintln!("This game did not bring everything along.");
         std::process::exit(1);
     }
 }
