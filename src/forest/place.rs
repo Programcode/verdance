@@ -151,7 +151,7 @@ const FACES: [(DVec3, DVec3, DVec3); 6] = [
 ];
 
 /// Direction of a point on a cube face, `u` and `v` in lattice squares at `level`.
-pub(super) fn cube_dir(face: u8, level: u32, u: f64, v: f64) -> DVec3 {
+pub(crate) fn cube_dir(face: u8, level: u32, u: f64, v: f64) -> DVec3 {
     let n = (1u64 << level) as f64;
     let (axis, a, b) = FACES[face as usize];
     let s = ((u / n * 2.0 - 1.0) * FRAC_PI_4).tan();
@@ -160,7 +160,7 @@ pub(super) fn cube_dir(face: u8, level: u32, u: f64, v: f64) -> DVec3 {
 }
 
 /// Face and position on it in lattice squares at `level`.
-pub(super) fn cube_uv(dir: DVec3, level: u32) -> (u8, f64, f64) {
+pub(crate) fn cube_uv(dir: DVec3, level: u32) -> (u8, f64, f64) {
     let mut face = 0;
     let mut best = f64::MIN;
     for (i, (axis, _, _)) in FACES.iter().enumerate() {

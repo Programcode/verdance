@@ -179,17 +179,23 @@ impl Props {
             gpu.queue.write_buffer(&b, 0, bytes);
             b
         };
-        let low = vertices.iter().fold(Vec3::INFINITY, |a, v| a.min(v.pos));
-        let high = vertices.iter().fold(Vec3::NEG_INFINITY, |a, v| a.max(v.pos));
-        let middle = (low + high) * 0.5;
+        let (middle, radius) = around(vertices);
         self.meshes.push(Mesh {
             vertices: buffer("prop", bytemuck::cast_slice(vertices), wgpu::BufferUsages::VERTEX),
             indices: buffer("prop indices", bytemuck::cast_slice(indices), wgpu::BufferUsages::INDEX),
             count: indices.len() as u32,
             middle,
-            radius: vertices.iter().map(|v| v.pos.distance(middle)).fold(0.0, f32::max),
+            radius,
         });
         MeshId(self.meshes.len() - 1)
+    }
+
+    /// Give a mesh a new shape: as many vertices as it was added with, joined by the same triangles. For things that bend.
+    pub fn reshape(&mut self, gpu: &Gpu, mesh: MeshId, vertices: &[Vertex]) {
+        let m = &mut self.meshes[mesh.0];
+        assert_eq!(m.vertices.size(), size_of_val(vertices) as u64, "a prop keeps its number of vertices");
+        gpu.queue.write_buffer(&m.vertices, 0, bytemuck::cast_slice(vertices));
+        (m.middle, m.radius) = around(vertices);
     }
 
     /// The ball around a prop, in planet space.
@@ -306,6 +312,13 @@ impl Props {
             pass.draw_indexed(0..mesh.count, 0, 0..b.instances.len() as u32);
         }
     }
+}
+
+/// Middle and reach of a ball that holds all of them.
+fn around(vertices: &[Vertex]) -> (Vec3, f32) {
+    let (low, high) = vertices.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), v| (a.min(v.pos), b.max(v.pos)));
+    let middle = (low + high) * 0.5;
+    (middle, vertices.iter().map(|v| v.pos.distance_squared(middle)).fold(0.0, f32::max).sqrt())
 }
 
 fn instance(p: &Prop, eye: DVec3) -> Instance {

@@ -21,7 +21,7 @@ mod plants;
 mod saved;
 mod textures;
 mod tree;
-mod util;
+pub(crate) mod util;
 
 use bytemuck::{Pod, Zeroable};
 use plants::species;

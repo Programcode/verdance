@@ -6,6 +6,7 @@ pub mod app;
 pub mod away_trip;
 pub mod bench;
 pub mod body;
+pub mod bowback;
 pub mod capture;
 pub mod clouds;
 pub mod curious;

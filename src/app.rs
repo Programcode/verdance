@@ -15,6 +15,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::body::Bodies;
 use crate::flight::{self, Player};
+use crate::bowback::Bowbacks;
 use crate::forest::Trees;
 use crate::gpu::Gpu;
 use crate::hud::Hud;
@@ -51,6 +52,7 @@ struct World {
     player: Player,
     sun: Sun,
     trees: Trees,
+    bowbacks: Bowbacks,
     /// What plays when nobody is at the controls.
     script: Option<Box<dyn Script>>,
 }
@@ -86,9 +88,11 @@ impl World {
                 Watch::Away(to) => away_trip::script(bodies.clone(), to),
             }
         });
+        let bowbacks = Bowbacks::new(renderer.forest.planet().clone(), renderer.forest.placement.clone());
         Self {
             bodies,
             renderer,
+            bowbacks,
             player: Player::in_orbit(planet),
             sun: Sun::new(planet),
             trees: Trees::default(),
@@ -262,8 +266,11 @@ impl App {
                 world.trees.follow(&world.renderer.forest, world.player.eye().position);
                 let mut solid = world.trees.near.clone();
                 solid.extend(terrain.rocks.solid_near(world.player.eye().position, 12.0));
+                solid.extend(world.bowbacks.solid());
                 let around = flight::World { bodies: world.bodies, drawn: Some(&drawn), trunks: &solid, leaves: &world.trees.crowns };
                 world.player.step(&around, &controls, dt);
+                let at = world.player.eye().position;
+                world.bowbacks.live(&s.gpu, &mut world.renderer.props, &world.renderer.forest, at, !world.player.walking(), dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());
             world.renderer.ship.set(world.player.ship());

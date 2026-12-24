@@ -380,9 +380,20 @@ impl Forest {
         self.stream.loaded()
     }
 
+    pub fn planet(&self) -> &Arc<Planet> {
+        &self.planet
+    }
+
     /// Trunks near `pos`, to bump into.
     pub fn trunks_near(&self, pos: DVec3, radius: f64) -> Vec<Trunk> {
         self.placement.trunks_near(&self.planet, pos, radius)
+    }
+
+    /// All that stands in the way of something large: trunks, small trees, logs and boulders.
+    pub fn obstacles(&self, pos: DVec3, radius: f64) -> Vec<Trunk> {
+        let mut out = self.trunks_near(pos, radius);
+        out.extend(self.stream.solid(pos, radius));
+        out
     }
 
     /// Pick what this frame draws. Runs before any pass that draws plants.
