@@ -216,7 +216,7 @@ impl MoonPilot {
         let wanted = gaze.map_or(DVec2::ZERO, |g| (face(p, g) * 1.8).clamp_length_max(0.9));
         self.pan += (wanted - self.pan) * (1.0 - (-dt / 0.3).exp());
         // Hands off lets the view drift back to where the course points.
-        let look = if gaze.is_some() { self.pan * dt } else { DVec2::ZERO };
+        let look = if gaze.is_some() || self.pan.length() > 0.004 { self.pan * dt } else { DVec2::ZERO };
         let aimed = matches!(p.aim(), Some(Aim::Across { .. }));
         let walk = Controls { travel: dvec2(0.0, 1.0), ..idle };
         let (done, controls) = match self.stage {
