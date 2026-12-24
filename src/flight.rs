@@ -242,6 +242,7 @@ enum Mode {
     Climb { walker: Walker, out: bool, time: f64 },
 }
 
+#[derive(Clone)]
 pub struct Player {
     mode: Mode,
     /// The nearest body. All positions below are from its centre.
@@ -417,6 +418,11 @@ impl Player {
         let list = world.bodies.list();
         let away = |i: &usize| list[*i].away(position);
         let nearest = (0..list.len()).min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
+        // On the way to somewhere else, only the ship's walls matter.
+        let passing = self.course.is_some_and(|c| !matches!(c.goal, Goal::Cross { to: SHIP }));
+        if nearest == SHIP && passing && away(&SHIP) > 2_500.0 {
+            return;
+        }
         if nearest == self.body || !matches!(self.mode, Mode::Fly) {
             return;
         }
@@ -676,16 +682,21 @@ impl Player {
         let landmark = ground.point(ground.body.landmark());
         let to = landmark - eye;
         let close = to.normalize().dot(self.look) > 0.09_f64.cos();
-        if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
-            return Some(Aim::Place(self.center + landmark));
-        }
-        // The ship is small and far, so a glance near it is enough.
-        let to = bodies.ship.berth.position - self.center - eye;
-        if self.body != SHIP
-            && self.look.dot(to.normalize()) > 0.05_f64.cos()
-            && ray_to_sphere(eye, to.normalize(), radius).is_none()
+        // The ship is small and far, so a glance near it is enough. When the landmark lies behind it, or the other way
+        // round, the one looked at more exactly is meant. From another world the ship is a speck beside the planet, and
+        // the planet is meant.
+        let to_ship = bodies.ship.berth.position - self.center - eye;
+        let at_ship = self.look.dot(to_ship.normalize());
+        // From right above it the view stops 0.07 short of straight down.
+        if self.body == PLANET
+            && at_ship > 0.09_f64.cos()
+            && (!close || at_ship > self.look.dot(to.normalize()))
+            && ray_to_sphere(eye, to_ship.normalize(), radius).is_none_or(|t| t > to_ship.length())
         {
             return Some(Aim::Across { to: SHIP, center: bodies.ship.berth.position });
+        }
+        if close && ray_to_sphere(eye, to.normalize(), radius).is_none_or(|t| t > to.length() * 0.98) {
+            return Some(Aim::Place(self.center + landmark));
         }
         // The other body, when it is not behind this one.
         for (i, other) in bodies.list().iter().enumerate().filter(|(_, b)| b.hull().is_none()) {
@@ -827,7 +838,7 @@ impl Player {
             }
             // To a stop in front of the open bay.
             Goal::Cross { to: SHIP } => {
-                let there = bodies.ship.berth.outside(bodies.ship.gate) - self.center - position;
+                let there = bodies.ship.way_to_gate(self.center + position) - self.center - position;
                 let pace = (0.3 * there.length()).min(top_speed(clear));
                 let height = position.length() - ground.radius();
                 let low = if self.body == SHIP { 0.0 } else { 1.0 - smooth((height - 60_000.0) / 300_000.0) };

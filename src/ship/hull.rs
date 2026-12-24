@@ -3,7 +3,7 @@
 //! To the player the ship is one more body. Down is the ship's own floor, so its "centre" lies one planet radius under
 //! the deck. That far off, up is the same everywhere aboard and a flat deck is flat to a millimetre.
 
-use glam::DVec3;
+use glam::{DVec3, dvec3};
 
 use super::Berth;
 use crate::body::Ground;
@@ -33,6 +33,8 @@ pub struct Deck {
 pub struct Hull {
     pub berth: Berth,
     solids: Vec<Solid>,
+    /// Stops people but not the lander, which flies through: the open side of the bay.
+    rail: Solid,
     decks: Vec<Deck>,
     /// A box round everything.
     all: Solid,
@@ -41,10 +43,10 @@ pub struct Hull {
 }
 
 impl Hull {
-    pub fn new(berth: Berth, solids: Vec<Solid>, decks: Vec<Deck>, gate: DVec3) -> Self {
+    pub fn new(berth: Berth, solids: Vec<Solid>, rail: Solid, decks: Vec<Deck>, gate: DVec3) -> Self {
         let low = solids.iter().fold(DVec3::INFINITY, |a, s| a.min(s.low));
         let high = solids.iter().fold(DVec3::NEG_INFINITY, |a, s| a.max(s.high));
-        Self { berth, solids, decks, all: Solid { low, high }, gate }
+        Self { berth, solids, rail, decks, all: Solid { low, high }, gate }
     }
 
     /// Metres from a position in planet space to the nearest wall.
@@ -78,6 +80,28 @@ impl Hull {
         (x * x + z * z) / (2.0 * PLANET_RADIUS)
     }
 
+    /// Where to steer next, on the way from outside to the gate: straight there, or round the ship when it is in the way.
+    pub fn way_to_gate(&self, position: DVec3) -> DVec3 {
+        let from = self.berth.inside(position);
+        let wide = Solid { low: self.all.low - 40.0, high: self.all.high + 40.0 };
+        let (low, high) = (wide.low - 30.0, wide.high + 30.0);
+        // Over and under the ship along its middle, and past bow and stern.
+        let corners = [
+            dvec3(high.x, high.y, 0.0), dvec3(high.x, low.y, 0.0), dvec3(low.x, high.y, 0.0), dvec3(low.x, low.y, 0.0),
+            dvec3(high.x, 0.0, low.z), dvec3(high.x, 0.0, high.z),
+        ];
+        let straight = |a: DVec3, b: DVec3| if wide.between(a, b) { f64::MAX } else { a.distance(b) };
+        // From each corner to the gate, over one more corner if need be.
+        let onward = |c: DVec3| corners.iter().map(|d| straight(c, *d) + straight(*d, self.gate)).fold(straight(c, self.gate), f64::min);
+        let next = if straight(from, self.gate) < f64::MAX {
+            self.gate
+        } else {
+            let far = |c: &DVec3| straight(from, *c) + onward(*c);
+            corners.into_iter().min_by(|a, b| far(a).total_cmp(&far(b))).filter(|c| far(c) < f64::MAX).unwrap_or(self.gate)
+        };
+        self.berth.outside(next)
+    }
+
     /// Move a ball out of whatever it is in. Two rounds are enough for a corner.
     pub fn keep_out(&self, position: DVec3, radius: f64) -> DVec3 {
         let start = self.berth.inside(position);
@@ -98,7 +122,7 @@ impl Hull {
         let start = self.berth.inside(feet);
         let mut p = start;
         for _ in 0..3 {
-            for s in self.solids.iter().filter(|s| s.high.y > start.y + STEP && s.low.y < start.y + 1.85) {
+            for s in self.solids.iter().chain([&self.rail]).filter(|s| s.high.y > start.y + STEP && s.low.y < start.y + 1.85) {
                 let flat = Solid { low: s.low.with_y(-1.0), high: s.high.with_y(1.0) };
                 p = flat.push(p.with_y(0.0), radius);
             }
@@ -109,6 +133,13 @@ impl Hull {
 }
 
 impl Solid {
+    /// Whether it lies between two places.
+    fn between(&self, a: DVec3, b: DVec3) -> bool {
+        let inverse = (b - a).recip();
+        let (t0, t1) = ((self.low - a) * inverse, (self.high - a) * inverse);
+        t0.min(t1).max_element().max(0.0) < t0.max(t1).min_element().min(1.0)
+    }
+
     fn distance(&self, p: DVec3) -> f64 {
         p.distance(p.clamp(self.low, self.high))
     }
