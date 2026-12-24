@@ -376,6 +376,7 @@ impl Renderer {
         Probe::gpu(&mut probe, gpu, &mut encoder, "clouds");
         self.light.draw(g, t, &self.shadow, &mut encoder);
         self.smoke.draw(g, t, ground, &mut encoder);
+        self.ship.draw_frost(gpu, g, t, &mut encoder);
         self.life.draw_drift(g, t, &self.shadow, &mut encoder);
         Probe::gpu(&mut probe, gpu, &mut encoder, "mist");
         self.post.draw(gpu, g, &mut encoder, output, |e, part| Probe::gpu(&mut probe, gpu, e, part));

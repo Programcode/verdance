@@ -4,6 +4,7 @@
 use glam::{Vec2, Vec3, vec2, vec3};
 
 use super::hull::{Deck, Solid};
+use super::moving::Mover;
 
 /// How far away a part still matters. Each is drawn only that near.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -32,6 +33,18 @@ pub enum Skin {
     Cabins,
 }
 
+/// How the light a surface gives off changes with time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beat {
+    Steady,
+    /// A wave that runs along the ship to its bow.
+    Wave,
+    /// On its last legs.
+    Failing,
+    /// A slow beacon.
+    Beacon,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Paint {
     pub color: [f32; 3],
@@ -40,14 +53,18 @@ pub struct Paint {
     /// Light given off, times the colour.
     pub glow: f32,
     pub skin: Skin,
+    pub beat: Beat,
 }
 
 impl Paint {
     pub const fn new(color: [f32; 3], rough: f32, metal: f32, skin: Skin) -> Self {
-        Self { color, rough, metal, glow: 0.0, skin }
+        Self { color, rough, metal, glow: 0.0, skin, beat: Beat::Steady }
     }
     pub const fn lamp(color: [f32; 3], glow: f32) -> Self {
-        Self { color, rough: 0.4, metal: 0.0, glow, skin: Skin::Plain }
+        Self { color, rough: 0.4, metal: 0.0, glow, skin: Skin::Plain, beat: Beat::Steady }
+    }
+    pub const fn beating(self, beat: Beat) -> Self {
+        Self { beat, ..self }
     }
 }
 
@@ -58,6 +75,7 @@ pub struct Corner {
     pub paint: Paint,
     /// 0 is outside. Anything else is lit by lamps and openings, not by the whole planet.
     pub room: u8,
+    pub mover: Mover,
 }
 
 /// Light that never changes, so it is worked out once for every corner.
@@ -79,8 +97,12 @@ pub struct Build {
     /// What the parts made from now on count as.
     pub size: Size,
     pub room: u8,
+    pub mover: Mover,
     pub lamps: Vec<Lamp>,
     pub solids: Vec<Solid>,
+    /// Walls for people only, and walls for the lander only.
+    pub rails: Vec<Solid>,
+    pub nets: Vec<Solid>,
     pub decks: Vec<Deck>,
 }
 
@@ -91,14 +113,17 @@ impl Build {
             triangles: Vec::new(),
             size: Size::Hull,
             room: 0,
+            mover: Mover::Still,
             lamps: Vec::new(),
             solids: Vec::new(),
+            rails: Vec::new(),
+            nets: Vec::new(),
             decks: Vec::new(),
         }
     }
 
     fn corner(&mut self, pos: Vec3, normal: Vec3, paint: Paint) -> u32 {
-        self.corners.push(Corner { pos, normal, paint, room: self.room });
+        self.corners.push(Corner { pos, normal, paint, room: self.room, mover: self.mover });
         self.corners.len() as u32 - 1
     }
 
@@ -117,6 +142,11 @@ impl Build {
     /// Something to bump into, drawn or not.
     pub fn wall(&mut self, a: Vec3, b: Vec3) {
         self.solids.push(Solid { low: a.min(b).as_dvec3(), high: a.max(b).as_dvec3() });
+    }
+
+    /// The same for people only. Light goes through, so what lies on it is not in the dark.
+    pub fn seat(&mut self, a: Vec3, b: Vec3) {
+        self.rails.push(Solid { low: a.min(b).as_dvec3(), high: a.max(b).as_dvec3() });
     }
 
     /// A box that is also solid.

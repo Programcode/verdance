@@ -287,7 +287,7 @@ impl Terrain {
             let module = gpu.shader_parts("terrain shadow", &[shadow::CASTER_WGSL, TILE_SHADER, include_str!("shaders/terrain_shadow.wgsl")]);
             pipeline(gpu, "terrain shadow", &module, &caster_groups, None, shadow::caster_depth())
         };
-        let earth = || lit("terrain", &[include_str!("shaders/terrain.wgsl")]);
+        let earth = || lit("terrain", &[include_str!("shaders/from_afar.wgsl"), include_str!("shaders/terrain.wgsl")]);
         let dust = || lit("moon ground", &[include_str!("shaders/moon_light.wgsl"), include_str!("shaders/moon_ground.wgsl")]);
         let fire = || lit("ember ground", &[include_str!("shaders/ember_light.wgsl"), include_str!("shaders/ember_ground.wgsl")]);
         let ((earth, (dust, fire)), ((shadow_pipeline, rocks), textures)) = both(

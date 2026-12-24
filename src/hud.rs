@@ -297,6 +297,7 @@ fn words(hint: Hint, device: Device) -> (&'static str, &'static str, &'static st
         Hint::LiftOff => ("", if pad { "RT" } else { "Space" }, "Lift off"),
         Hint::TooSteep => ("", "", "Too steep to land"),
         Hint::Water => ("", "", "Find dry ground to land"),
+        Hint::TakeLift => ("", act, "Take the lift"),
     }
 }
 

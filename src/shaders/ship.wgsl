@@ -4,6 +4,12 @@ struct Place {
     x: vec4f, y: vec4f, z: vec4f,
     // The openings towards the planet: z, y, z, y. Both lie in the ship's side.
     panes: array<vec4f, 2>,
+    // The lamp that is giving up, and its light.
+    failing: vec4f,
+    // Rounds of the wave and of the beacons, 0 to 1, and the strength of that lamp.
+    beats: vec4f,
+    // Rows that put every moving part in its place on the ship.
+    movers: array<mat3x4f, 6>,
 };
 const SIDE: f32 = 64.0;
 @group(2) @binding(0) var<uniform> place: Place;
@@ -30,11 +36,37 @@ fn vs(
     @location(0) pos: vec3f, @location(1) normal: vec4f, @location(2) paint: vec4f, @location(3) finish: vec4u,
     @location(4) light: vec4f,
 ) -> Hull {
-    let p = vec4f(pos, 1.0);
+    let mover = place.movers[finish.w & 15u];
+    let own = vec4f(pos, 1.0) * mover;
+    let n = vec4f(normal.xyz, 0.0) * mover;
+    let p = vec4f(own, 1.0);
     let world = vec3f(dot(place.x, p), dot(place.y, p), dot(place.z, p));
-    return Hull(frame.view_proj * vec4f(world, 1.0), world, pos, normal.xyz, vec4f(paint.rgb * paint.rgb, paint.a),
-        vec4f(light.rgb * light.rgb * BRIGHTEST, light.w * light.w),
-        vec3f(f32(finish.x) / 255.0, f32(finish.y) / 8.0, f32(finish.z)));
+    var lamps = light.rgb * light.rgb * BRIGHTEST;
+    // The failing lamp reaches the hall and nothing else.
+    let to = place.failing.xyz - pos;
+    if abs(to.z) < 9.0 && pos.x > 43.4 && pos.x < 47.2 && pos.y > -0.1 && pos.y < 3.2 {
+        let d2 = max(dot(to, to), 0.04);
+        lamps += vec3f(1.0, 0.58, 0.25) * place.failing.w * saturate(dot(to, normal.xyz) / sqrt(d2)) / (d2 + 0.05);
+    }
+    // The cabin's own lamp goes up the shaft with it.
+    if (finish.w & 15u) == 0u && pos.x > 40.1 && pos.x < 43.5 && pos.z > -44.7 && pos.z < -41.3 && pos.y < 50.0 {
+        let to = vec3f(41.8, place.movers[1][1].w + 2.2, -43.0) - pos;
+        let d2 = max(dot(to, to), 0.3);
+        lamps += vec3f(1.0, 0.80, 0.58) * 20.0 * saturate(dot(to, normal.xyz) / sqrt(d2)) / d2;
+    }
+    return Hull(frame.view_proj * vec4f(world, 1.0), world, pos, n, vec4f(paint.rgb * paint.rgb, paint.a),
+        vec4f(lamps, light.w * light.w),
+        vec3f(f32(finish.x) / 255.0, f32(finish.y) / 8.0 * beating(finish.w >> 4u, pos.z), f32(finish.z)));
+}
+
+// How bright a lamp that beats is right now, by the kind of beat in build.rs.
+fn beating(kind: u32, z: f32) -> f32 {
+    switch kind {
+        case 1u: { return 0.02 + pow(0.5 + 0.5 * cos(6.28319 * (z / 620.0 + place.beats.x)), 9.0); }
+        case 2u: { return place.beats.z; }
+        case 3u: { return 0.12 + 1.1 * pow(0.5 + 0.5 * cos(6.28319 * place.beats.y), 5.0); }
+        default: { return 1.0; }
+    }
 }
 
 fn turned(n: vec3f) -> vec3f {
@@ -199,7 +231,7 @@ fn fs(in: Hull) -> @location(0) vec4f {
     rough = clamp(rough, 0.08, 1.0);
     // Lamps show as gleams on whatever is smooth. Their soft light is already in the corners.
     var gleam = vec3f(0.0);
-    if in.light.w < 0.5 && rough < 0.75 {
+    if in.light.w < 0.2 && rough < 0.75 {
         let mirror = reflect(-v, n);
         let sharp = 2.0 / pow(rough, 4.0);
         for (var i = 0u; i < u32(shadow.sun.w); i++) {

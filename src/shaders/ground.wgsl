@@ -17,6 +17,8 @@ struct Out {
     @location(4) @interpolate(flat) corner_size: vec4f,
     // Metres above the nearest water.
     @location(5) rise: f32,
+    // The landmark relative to the eye.
+    @location(6) @interpolate(flat) landmark: vec3f,
 };
 
 @vertex
@@ -32,6 +34,7 @@ fn vs(v: Vertex, tile: Tile) -> Out {
     let level = mix(mix(tile.levels.x, tile.levels.y, out.uv.x), mix(tile.levels.z, tile.levels.w, out.uv.x), out.uv.y);
     out.rise = out.height_morph.x - level;
     out.corner_size = vec4f(tile.corner_range.xy, tile.offset_size.w, tile.corner_range.w);
+    out.landmark = tile.focus.xyz;
     return out;
 }
 

@@ -122,6 +122,16 @@ fn moonlight(normal: vec3f) -> vec3f {
     return vec3f(5.5e-4, 6.0e-4, 6.8e-4) * full * full * (0.35 + 0.65 * max(dot(normal, to_moon), 0.0));
 }
 
+// The same from thousands of kilometres up. Really it is far too dim to see beside the sunlit half,
+// but without it the night side is a hole among the stars.
+fn night_from_afar(up: vec3f, normal: vec3f) -> vec3f {
+    let far = smoothstep(9.0e5, 5.0e6, frame.eye_height);
+    if far <= 0.0 { return vec3f(0.0); }
+    let to_moon = normalize(frame.moon.xyz - frame.planet_center);
+    let night = 1.0 - smoothstep(-0.12, 0.10, dot(up, frame.sun_dir));
+    return frame.sun_illuminance * vec3f(0.013, 0.018, 0.028) * far * night * (0.14 + 1.25 * pow(max(dot(normal, to_moon), 0.0), 1.4));
+}
+
 // What the planet's day side sends out into space, `h` km up along `up`. Real planetshine
 // far away is too dim to see beside sunlit dust, so it is helped along with distance.
 fn planetshine(up: vec3f, h: f32, normal: vec3f) -> vec3f {

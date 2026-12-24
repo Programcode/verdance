@@ -201,6 +201,7 @@ impl App {
                 tour.frames.push((trip.chapter(self.time), whole * 1e3));
             }
             world.renderer.lander.pose = trip.lander(self.time);
+            world.renderer.ship.lift = trip.lift(self.time);
             trip.view(self.time)
         } else {
             let controls = self.input.poll(dt);
@@ -214,6 +215,7 @@ impl App {
                 world.player.step(&around, &controls, dt);
             }
             world.renderer.lander.pose = Some(world.player.lander());
+            world.renderer.ship.lift = world.player.lift();
             let eye = world.player.eye();
             View {
                 eye: eye.position,

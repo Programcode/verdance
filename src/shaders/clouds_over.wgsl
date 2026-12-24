@@ -39,7 +39,7 @@ fn far_layer(ray: vec3f, limit: f32) -> vec4f {
 
     let mu = dot(ray, frame.sun_dir);
     let sun = frame.sun_illuminance * sun_transmittance(p);
-    let sky = sky_irradiance(p, up) / 3.14159;
+    let sky = (sky_irradiance(p, up) + night_from_afar(up, up)) / 3.14159;
     // Sheets are greyer than heaps, and low sun spreads over more cloud.
     let bright = mix(0.8, 1.12, smoothstep(0.1, 0.6, w.g)) * pow(max(sun_up, 0.02), 0.35);
     let thick = sun * scattered(deep, mu) * bright + sky * 0.62;
