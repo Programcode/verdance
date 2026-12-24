@@ -29,11 +29,13 @@ pub struct Pilot {
     pub stage: Stage,
     /// Seconds in this stage.
     time: f64,
+    /// Where the walk out went, a metre apart. The same way leads back, round whatever stands between.
+    trail: Vec<DVec3>,
 }
 
 impl Default for Pilot {
     fn default() -> Self {
-        Self { stage: Stage::Choose, time: 0.0 }
+        Self { stage: Stage::Choose, time: 0.0, trail: Vec::new() }
     }
 }
 
@@ -84,6 +86,10 @@ impl Pilot {
                 if t > WALK {
                     next(self, Return);
                 }
+                let eye = p.eye().position;
+                if self.trail.last().is_none_or(|last| last.distance(eye) > 1.0) {
+                    self.trail.push(eye);
+                }
                 let turn = if (t % 9.0) > 7.5 { 0.45 } else { 0.0 };
                 let level = -p.look().dot(p.up()) * 0.8;
                 Controls {
@@ -99,7 +105,11 @@ impl Pilot {
                     next(self, GetIn);
                     return idle;
                 }
-                let yaw = face(p, p.lander().0 - p.eye().position).x;
+                let eye = p.eye().position;
+                while self.trail.last().is_some_and(|last| (*last - eye).reject_from(p.up()).length() < 1.5) {
+                    self.trail.pop();
+                }
+                let yaw = face(p, self.trail.last().unwrap_or(&p.lander().0) - eye).x;
                 let turn = dvec2(yaw, -p.look().dot(p.up()) * 0.3);
                 Controls { travel: dvec2(0.0, 1.0), look: turn * 3.0 * dt, ..idle }
             }
@@ -315,6 +325,27 @@ mod tests {
         assert!(steps > 25, "{steps} steps");
         assert!(p.eye().position.length() - PLANET_RADIUS > 380_000.0);
         assert!(arc(p.lander().0.normalize(), planet.site().landing) < 2.0e6);
+    }
+
+    /// The forest by the landing stands between the end of the walk and the lander.
+    #[test]
+    fn finds_the_way_back_through_the_trees() {
+        const DT: f64 = 1.0 / 60.0;
+        let planet = test_planet();
+        let mut p = Player::at_rest(planet);
+        let mut trunks = crate::trip::tests::test_forest().trunks_near(planet, p.lander().0, 90.0);
+        // As wide as they are to a walker in the game.
+        trunks.iter_mut().filter(|t| t.height > 15.0).for_each(|t| t.radius *= 1.3);
+        let world = World { trunks: &trunks, ..World::of(test_bodies()) };
+        let mut pilot = Pilot { stage: Stage::LookAround, ..Pilot::default() };
+        for _ in 0..(90.0 / DT) as usize {
+            let controls = pilot.controls(&p, DT);
+            p.step(&world, &controls, DT);
+            if pilot.stage == Stage::LiftOff {
+                return;
+            }
+        }
+        panic!("{:?}, {:.1} m from the lander", pilot.stage, p.eye().position.distance(p.lander().0));
     }
 
     #[test]
