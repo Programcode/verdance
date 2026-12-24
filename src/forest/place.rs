@@ -88,12 +88,12 @@ pub const LAYERS: [Layer; 6] = [
 pub fn kind_range(kind: Kind) -> f64 {
     let layer = match kind {
         Kind::Canopy => CANOPY,
-        Kind::Midstorey | Kind::TreeFern => MID,
+        Kind::Midstorey | Kind::TreeFern | Kind::Pipes => MID,
         Kind::Vine | Kind::Beard => HANGING,
         Kind::Moss | Kind::Carpet | Kind::Fungus | Kind::Water => HERB,
         Kind::Giant => return 520.0,
         Kind::Beacon => return 900.0,
-        Kind::Grass => GRASS,
+        Kind::Grass | Kind::Straw => GRASS,
         _ => SHRUB,
     };
     LAYERS[layer].range
@@ -1038,6 +1038,11 @@ impl Placement {
                         for y in by..by + block {
                             for x in bx..bx + block {
                                 let at = (lo.0 + x, lo.1 + y);
+                                // Few plants of the forest last here. Some places have neither kind.
+                                if ground.dry > 0.0 && let Some(own) = self.arid(planet, layer, ground.dry, id.face, at, origin, wet) {
+                                    plants.extend(own);
+                                    continue;
+                                }
                                 let grown = self.sprout(planet, layer, rules, climb > 0.5, id.face, at, &giants, &rooms, (treeless, sparse), origin, wet);
                                 if layer == MID && climb > 0.05 && climb < 0.62 {
                                     self.beards(grown.as_ref(), climb, &mut plants);
@@ -1271,6 +1276,122 @@ impl Placement {
             color: plant.light,
             reach: l.w * scale,
         })
+    }
+
+    /// What stands in a square of dry country, or `None` where the forest's own rules hold: along rivers, and here and
+    /// there where the forest thins out. Everything keeps to clumps with open ground between.
+    #[allow(clippy::too_many_arguments)]
+    fn arid(&self, planet: &Planet, layer: usize, dry: f32, face: u8, at: (u32, u32), origin: DVec3, wet: bool) -> Option<Option<Instance>> {
+        let level = LAYERS[layer].lattice;
+        let mut rng = Rng::at(500 + layer as u64, face, level, at.0, at.1);
+        if rng.unit() >= smooth(0.0, 0.25, dry) {
+            return None;
+        }
+        let dir = cube_dir(face, level, at.0 as f64 + rng.unit() as f64, at.1 as f64 + rng.unit() as f64);
+        // What a patch has less than half of the ground for, 0 outside it.
+        let within = |wide: f64, salt: u64, from: f32| smooth(from, from + 0.14, patches(dir, wide, salt));
+        let stony = within(38.0, 501, 0.52);
+        let scrub = within(46.0, 502, 0.50) * (1.0 - 0.7 * stony);
+        let tufts = within(9.0, 503, 0.46) * within(70.0, 504, 0.40);
+        let fat = within(24.0, 505, 0.56);
+        // Deserts have less of everything that grows.
+        let lush = 1.0 - 0.5 * smooth(0.6, 1.0, dry);
+        // Kind, chance, and smallest and largest scale.
+        let mut some = [(Kind::Stone, 0.0, 0.0, 0.0); 4];
+        match layer {
+            MID => {
+                // One place in every other block of 150 m can carry a tall one, sometimes with its young close by.
+                let block = (at.0 >> 4, at.1 >> 4);
+                let mut own = Rng::at(520, face, level, block.0, block.1);
+                if own.unit() < 0.42 {
+                    let mut middle = |v: u32| (v << 4) as f32 + 3.0 + (own.unit() * 9.99).floor();
+                    let off = (at.0 as f32 - middle(block.0)).hypot(at.1 as f32 - middle(block.1));
+                    if off < 0.5 {
+                        some[0] = (Kind::Pipes, 1.0, 1.2, 2.1);
+                    } else if off < 3.0 {
+                        some[0] = (Kind::Pipes, 0.12, 0.25, 0.7);
+                    }
+                }
+                some[1] = (Kind::Stone, 0.004 + 0.035 * stony, 1.2, 3.8);
+            }
+            SHRUB => {
+                some[0] = (Kind::Stone, 0.003 + 0.09 * stony, 0.25, 1.3);
+                some[1] = (Kind::Thorn, (0.012 + 0.42 * scrub) * lush, 0.7, 1.8);
+                some[2] = (Kind::Keeper, (0.006 + 0.20 * fat) * lush, 1.0, 2.2);
+            }
+            HERB => {
+                some[0] = (Kind::Stone, 0.02 + 0.30 * stony, 0.35, 1.1);
+                some[1] = (Kind::Straw, (0.02 + 0.42 * tufts) * lush, 0.55, 1.35);
+                some[2] = (Kind::Keeper, (0.006 + 0.10 * fat) * lush, 0.6, 1.2);
+                some[3] = (Kind::Thorn, 0.05 * scrub * lush, 0.4, 0.8);
+            }
+            GRASS => {
+                some[0] = (Kind::Stone, 0.01 + 0.14 * stony, 0.25, 0.6);
+                some[1] = (Kind::Straw, (0.01 + 0.38 * tufts) * lush, 0.35, 0.9);
+            }
+            _ => {}
+        }
+        let mut roll = rng.unit();
+        let Some(&(kind, _, small, big)) = some.iter().find(|s| {
+            roll -= s.1;
+            roll < 0.0
+        }) else {
+            // Rivers keep a green edge even here.
+            return if wet && planet.surface(dir, 0.0).bank < 14.0 { None } else { Some(None) };
+        };
+        let s = planet.surface(dir, 0.0);
+        if s.bank < 14.0 {
+            return None;
+        }
+        let shapes = self.shapes(kind);
+        // Gravel is the last two shapes of stone, for the small layers, and only big stones lie with the big things.
+        let shapes = match (kind, layer) {
+            (Kind::Stone, HERB | GRASS) => shapes.get(3..).unwrap_or_default(),
+            (Kind::Stone, _) => shapes.get(..3).unwrap_or_default(),
+            (Kind::Straw, HERB) => shapes.get(1..4).unwrap_or_default(),
+            _ => shapes,
+        };
+        // A patch is mostly one shape.
+        let mixed = (patches(dir, 60.0, 510 + kind as u64) * 1.4 - 0.2 + 0.35 * (rng.unit() - 0.5)).clamp(0.0, 0.999);
+        let Some(&shape) = shapes.get((mixed * shapes.len() as f32) as usize) else { return Some(None) };
+        let p = &self.plants[shape];
+        let (normal, slope) = slope_at(planet, dir, if layer == MID { 4.0 } else { 0.8 });
+        let stone = kind == Kind::Stone;
+        if s.height < s.water.max(0.0) + 0.12 || s.snow > 0.3 || s.salt > 0.3 || slope > p.max_slope || (!stone && rng.unit() < 0.8 * s.rock) || (matches!(kind, Kind::Pipes | Kind::Keeper) && s.cold > 0.02) {
+            return Some(None);
+        }
+        let size = rng.unit();
+        let scale = small + (big - small) * if stone { size * size * size } else { size };
+        let lean = match kind {
+            Kind::Stone => 0.9,
+            Kind::Keeper => 0.6,
+            _ => 0.15,
+        };
+        let up = dir.as_vec3().lerp(normal, lean).normalize();
+        // Sand has blown up around the stones.
+        let sink = if stone { scale * p.height * rng.range(0.04, 0.22) } else { ((p.trunk_radius * scale).max(0.05) * slope).min(1.0) + 0.02 * scale };
+        let pos = dir * (PLANET_RADIUS + s.height - sink as f64);
+        let warm = patches(dir, 40.0, 31) * 0.24 - 0.12 + rng.range(-0.1, 0.1);
+        let mut tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.2, 1.0 - warm * 0.6) * rng.range(0.85, 1.15);
+        if kind == Kind::Straw {
+            // Bleached in places, rust in others, and here and there one that is still a little green.
+            let rust = smooth(0.45, 0.70, patches(dir, 80.0, 511));
+            let mix = |a: f32, b: f32| a + (b - a) * rust;
+            tint = if rng.unit() < 0.35 * smooth(0.95, 0.4, dry) {
+                (tint * Vec3::new(1.7, 1.4, 1.15)).min(Vec3::splat(1.86))
+            } else {
+                // Above 1.9 the shader paints dry stalks, see `tinted`.
+                Vec3::new(1.95, mix(rng.range(1.25, 1.5), 1.05), mix(rng.range(0.65, 0.95), 0.5))
+            };
+        }
+        if stone {
+            // The colour of the ground around them.
+            let rust = patches(dir, 2_600.0, 512);
+            tint = tint.lerp(Vec3::new(1.5, 0.75, 0.5), 0.8 * smooth(0.4, 0.7, rust));
+        }
+        let yaw = rng.range(0.0, std::f32::consts::TAU);
+        let reach = (LAYERS[layer].range / kind_range(kind)) as f32;
+        Some(Some(instance((pos - origin).as_vec3(), up, yaw, scale, shape, 1.0, tint, reach, &mut rng)))
     }
 
     #[allow(clippy::too_many_arguments)]

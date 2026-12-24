@@ -11,6 +11,7 @@
 //! - Texture layer = `Vertex::wind[3]`. Both arrays use the same layer numbers.
 //! - There is no tangent. Build the tangent frame from the screen derivatives of position and uv.
 
+mod arid;
 mod giants;
 mod ground;
 mod leaves;
@@ -127,6 +128,12 @@ pub enum Kind {
     Beard,
     /// A rare crimson tree hung with lanterns. One of these can carry a whole picture.
     Beacon,
+    /// Dry country: a tall landmark, low scrub, plants that store water, stones no moss grows on, and dry grass.
+    Pipes,
+    Thorn,
+    Keeper,
+    Stone,
+    Straw,
 }
 
 #[derive(Clone, Debug)]

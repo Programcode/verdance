@@ -85,8 +85,8 @@ impl Anywhere {
             };
             let s = planet.surface(spot, 0.0);
             eprintln!(
-                "spot {}: latitude {:.0}, {:.0} km from the horn, {here:.0} m up, relief {:.0} m in 1 km, {:.0} in 5, {:.0} in 20, forest {:.2}, damp {:.2}, sun {:.0} degrees up",
-                i + 1, spot.y.asin().to_degrees(), arc(spot, planet.site().landmark) / 1000.0, range(1_000.0), range(5_000.0), range(20_000.0), s.forest, s.moisture, sun.dot(spot).asin().to_degrees()
+                "spot {}: latitude {:.0}, {:.0} km from the horn, {here:.0} m up, relief {:.0} m in 1 km, {:.0} in 5, {:.0} in 20, forest {:.2}, damp {:.2}, dry {:.2}, sun {:.0} degrees up",
+                i + 1, spot.y.asin().to_degrees(), arc(spot, planet.site().landmark) / 1000.0, range(1_000.0), range(5_000.0), range(20_000.0), s.forest, s.moisture, s.dry, sun.dot(spot).asin().to_degrees()
             );
         }
         Self { planet, views }

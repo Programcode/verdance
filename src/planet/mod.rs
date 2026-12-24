@@ -52,6 +52,9 @@ pub struct Surface {
     /// How far up the belts of the high ranges this is: 0 in the forest at their foot and everywhere else, then through
     /// mossy forest, low twisted trees, tussocks and cushions to 1 on bare rock.
     pub climb: f32,
+    /// 0 where it rains enough for a forest floor to 1 in a desert. Always 0 in the landmark's country, whose dry places
+    /// have a look of their own.
+    pub dry: f32,
 }
 
 /// The authored place the trip leads to. All unit directions.
@@ -637,8 +640,8 @@ impl Planet {
     }
 
     /// How far rain falls short here, 0 to 1. Then how much of that trees feel: the forest around the clearing only turns
-    /// paler, and further out it opens.
-    fn drought(&self, dir: DVec3, p: DVec3, min_wavelength: f64) -> (f32, f32) {
+    /// paler, and further out it opens. The last number is how much of this is the landmark's own country.
+    fn drought(&self, dir: DVec3, p: DVec3, min_wavelength: f64) -> (f32, f32, f32) {
         let (mut short, mut near, mut pale) = (0.0, 1.0, 1.0);
         let mut home = 0.0;
         if self.local.faces(dir) {
@@ -648,7 +651,7 @@ impl Planet {
                 let away = (DVec2::new(x, y) - self.landing).length();
                 (near, pale) = (smoothstep(5_500.0, 15_000.0, away), smoothstep(2_000.0, 6_000.0, away));
                 if pale == 0.0 {
-                    return (0.0, 0.0);
+                    return (0.0, 0.0, 1.0);
                 }
                 let of = |grid: &grid::Square| grid.sample(x, y, grid::level_for(grid.cell, min_wavelength, grid.levels.len())).0 as f64;
                 let valley = self.valley.weight(x, y);
@@ -659,7 +662,7 @@ impl Planet {
             short += (1.0 - home) * region::climate(p, self.seed);
         }
         let short = smoothstep(-0.25, 0.65, short);
-        ((short * pale) as f32, (short * near) as f32)
+        ((short * pale) as f32, (short * near) as f32, home as f32)
     }
 
     /// What grows on the way up the high ranges, one belt fraying into the next.
@@ -708,7 +711,7 @@ impl Planet {
         let frost = if h > 1_200.0 { 6.0 * g.carved as f64 * smoothstep(1_200.0, 3_200.0, h) } else { 0.0 };
         let warmth = 29.0 - 44.0 * (lat * lat) as f32 - 6.3e-3 * h.max(0.0) as f32 + 2.0 * patch - frost as f32;
         let climate = self.globe.rain.sample(dir, 0) + 0.08 * patch;
-        let (pale, dry) = self.drought(dir, p, min_wavelength);
+        let (pale, dry, home) = self.drought(dir, p, min_wavelength);
         let rain = climate - 0.62 * dry * smooth(0.1, 0.5, climate);
         let wet_bank = smooth(60.0, 2.0, g.bank);
         let moisture = noise::lerp(1.0, 0.25, g.beach as f64) as f32 * (rain.min(climate - 0.30 * pale) + 0.35 * wet_bank - 0.18 * g.slope.min(1.5)).clamp(0.0, 1.0);
@@ -756,7 +759,10 @@ impl Planet {
         let hold = smooth(1.35, 0.75, g.slope) * (1.0 - 0.85 * rock);
         let dry = smooth(1.5, 7.0, g.bank) * smooth(0.6, 2.0, h as f32) * (depth == 0.0) as u32 as f32;
         let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (1.0 - g.crag * smooth(8.0, 5.0, h as f32 + small)) * (0.92 + 0.25 * patch).min(1.0);
-        let mut s = Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river, climb: 0.0, salt: g.beach.max(spray), shoal };
+        // Where it is cool the plants of the wet forest do no better than where it is dry.
+        let cool = 0.7 * smooth(8.0, 2.0, warmth);
+        let parched = (1.0 - home) * smooth(0.46, 0.18, rain).max(cool) * smooth(-5.0, -1.0, warmth) * (1.0 - g.carved as f32) * (1.0 - forest.clamp(0.0, 1.0));
+        let mut s = Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river, climb: 0.0, salt: g.beach.max(spray), shoal, dry: parched };
         let own = g.carved * smooth(500.0, 1_100.0, h as f32);
         if own > 0.0 {
             self.belts(p, &g, warmth - 2.0 * patch, min_wavelength, own, &mut s);

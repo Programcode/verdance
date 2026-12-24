@@ -234,7 +234,7 @@ impl Forest {
                     reach,
                     bin: args.len() as u32 / 2,
                     impostor: if tree { subjects.len() as i32 } else { -1 },
-                    dithers: (tree || matches!(species.kind, Kind::Giant | Kind::Beacon)) as u32,
+                    dithers: (tree || matches!(species.kind, Kind::Giant | Kind::Beacon | Kind::Pipes)) as u32,
                     pad: 0,
                 });
                 for l in &lods {

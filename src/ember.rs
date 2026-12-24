@@ -446,6 +446,7 @@ impl Ground for EmberGround {
             forest: smoothstep(-0.35, 0.45, fbm(p, 1_900.0, 3, 0.55, 63)) as f32,
             moisture: here.glow as f32,
             climb: 0.0,
+            dry: 0.0,
             salt: 0.0,
             shoal: 0.0,
         }

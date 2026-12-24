@@ -243,6 +243,12 @@ pub(super) fn species() -> Vec<(Species, Make, u32)> {
             4,
         ),
         (Species { density: 0.0, ..base("moss beard", Kind::Beard) }, giants::beard, 3),
+        // Where it hardly rains. New ones go to the end: the seed of each comes from its place in this list.
+        (Species { trunk_radius: 0.5, max_slope: 0.6, density: 0.0, ..base("pipe tree", Kind::Pipes) }, arid::pipe_tree, 3),
+        (Species { max_slope: 0.9, density: 0.0, ..base("thorn bush", Kind::Thorn) }, arid::thorn_bush, 3),
+        (Species { max_slope: 0.9, density: 0.0, ..base("water keeper", Kind::Keeper) }, arid::water_keeper, 4),
+        (Species { trunk_radius: 0.7, max_slope: 1.6, density: 0.0, ..base("bare stone", Kind::Stone) }, arid::bare_stone, 5),
+        (Species { max_slope: 1.2, density: 0.0, ..base("straw", Kind::Straw) }, arid::straw, 4),
     ]
 }
 
@@ -761,7 +767,7 @@ fn moss_clump(seed: u32, _variant: u32) -> Built {
 }
 
 /// Low turf, a plain tuft, tall drooping sedge, half dried grass that lies over, and a thin young tuft.
-fn forest_grass(seed: u32, variant: u32) -> Built {
+pub fn forest_grass(seed: u32, variant: u32) -> Built {
     struct Look {
         size: (f32, f32),
         /// Radius of its foot, metres.
@@ -1055,6 +1061,38 @@ fn shelf(b: &mut Builder, at: Vec3, out: Vec3, r: f32, rng: &mut Rng, fine: bool
     b.solid.extend(part.solid);
 }
 
+/// A ball of `n` x `n` squares for each side of a cube, pushed into shape: `shape` says where each direction ends up.
+pub fn lump(b: &mut Builder, n: u32, shape: impl Fn(Vec3) -> Vec3) {
+    for face in 0..6 {
+        let (u, v) = (perp([Vec3::X, Vec3::Y, Vec3::Z][face / 2]), face % 2);
+        let axis = [Vec3::X, Vec3::Y, Vec3::Z][face / 2] * (1.0 - 2.0 * v as f32);
+        let w = axis.cross(u);
+        let at = |i: u32, j: u32| {
+            let f = |k: u32| ((k as f32 / n as f32 * 2.0 - 1.0) * 0.785).tan();
+            shape((axis + u * f(i) + w * f(j)).normalize())
+        };
+        for i in 0..n {
+            for j in 0..n {
+                let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                    let g = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or(Vec3::Y).abs();
+                    for p in t {
+                        let uv = if g.y > g.x && g.y > g.z {
+                            glam::Vec2::new(p.x, p.z)
+                        } else if g.x > g.z {
+                            glam::Vec2::new(p.z, p.y)
+                        } else {
+                            glam::Vec2::new(p.x, p.y)
+                        };
+                        let k = b.push(V { p, uv: uv / 2.0, layer: layer::ROCK, ..V::default() });
+                        b.solid.push(k);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn mossy_boulder(seed: u32, _variant: u32) -> Built {
     let mut rng = Rng::new(seed, 1);
     let size = Vec3::new(rng.range(0.8, 1.5), rng.range(0.55, 1.05), rng.range(0.8, 1.4));
@@ -1074,34 +1112,7 @@ fn mossy_boulder(seed: u32, _variant: u32) -> Built {
         .enumerate()
         .map(|(lod, n)| {
             let mut b = Builder::default();
-            for face in 0..6 {
-                let (u, v) = (perp([Vec3::X, Vec3::Y, Vec3::Z][face / 2]), face % 2);
-                let axis = [Vec3::X, Vec3::Y, Vec3::Z][face / 2] * (1.0 - 2.0 * v as f32);
-                let w = axis.cross(u);
-                let at = |i: u32, j: u32| {
-                    let f = |k: u32| ((k as f32 / n as f32 * 2.0 - 1.0) * 0.785).tan();
-                    shape((axis + u * f(i) + w * f(j)).normalize())
-                };
-                for i in 0..n {
-                    for j in 0..n {
-                        let q = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
-                        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
-                            let g = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or(Vec3::Y).abs();
-                            for p in t {
-                                let uv = if g.y > g.x && g.y > g.z {
-                                    glam::Vec2::new(p.x, p.z)
-                                } else if g.x > g.z {
-                                    glam::Vec2::new(p.z, p.y)
-                                } else {
-                                    glam::Vec2::new(p.x, p.y)
-                                };
-                                let k = b.push(V { p, uv: uv / 2.0, layer: layer::ROCK, ..V::default() });
-                                b.solid.push(k);
-                            }
-                        }
-                    }
-                }
-            }
+            lump(&mut b, n, shape);
             b.smooth_solid();
             orient(&mut b);
             for v in &mut b.verts {

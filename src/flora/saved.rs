@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 
 /// The code that makes the plants. A change to any of it makes new ones.
 const CODE: &[&str] = &[
+    include_str!("arid.rs"),
     include_str!("giants.rs"),
     include_str!("ground.rs"),
     include_str!("leaves.rs"),

@@ -241,6 +241,56 @@ fn river_bank(s: Spot, rise: f32, edge: f32, wide: f32, small: f32, fine: f32, d
     return b;
 }
 
+// Dry country, wherever the landmark's own is far away: what lies on the ground where hardly anything grows.
+struct Parched {
+    // 0..1, how much of this place it is.
+    here: f32,
+    // Gravel in drifts, plates of dried mud, bare shelves of rock and sand the wind left between them.
+    gravel: f32,
+    plates: f32,
+    shelf: f32,
+    sand: f32,
+};
+
+// `patches` are patterns of 16, 4 and 1 m, 0..1, which repeat, so from the air only what never does is left of them.
+fn parched_at(whole: vec2f, footprint: f32, here: f32, patches: vec3f, broad: f32) -> Parched {
+    if here <= 0.0 {
+        return Parched(0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    let close = mix(vec3f(0.5), patches, 1.0 - smoothstep(0.25, 1.2, footprint));
+    let wide = 0.5 + stand(whole, 67.0, footprint) * 0.55 + stand(whole + 3100.0, 410.0, footprint) * 0.45;
+    let other = 0.5 + stand(whole + 7700.0, 39.0, footprint) * 0.45 + stand(whole + 1900.0, 240.0, footprint) * 0.40 + stand(whole + 5200.0, 1700.0, footprint) * 0.25;
+    // Seen from high up their edges are too fine to make out.
+    let soft = 0.10 * smoothstep(0.5, 6.0, footprint);
+    let shelf = smoothstep(0.62 - soft, 0.67 + soft, wide * 0.72 + close.x * 0.20 + close.y * 0.08);
+    let sand = smoothstep(0.50 - soft, 0.60 + soft, other * 0.62 + broad * 0.23 + close.y * 0.15) * (1.0 - shelf);
+    let gravel = smoothstep(0.42, 0.62, close.x * 0.35 + close.y * 0.30 + close.z * 0.15 + wide * 0.20) * (1.0 - 0.8 * sand);
+    let plates = smoothstep(0.54 - soft, 0.61 + soft, (1.0 - wide) * 0.75 + (1.0 - close.x) * 0.25) * (1.0 - gravel);
+    return Parched(here, gravel, plates, shelf, sand);
+}
+
+// Ripples the wind pressed into sand: their tilt, and how high a point lies on them, around 0. The numbers of waves are
+// whole on the 4096 m after which positions start over.
+fn wind_ripples(p: vec2f, warp: vec3f, footprint: f32) -> vec3f {
+    const TURN: f32 = 6.2831853 / 4096.0;
+    var out = vec3f(0.0);
+    let fine = 1.0 - smoothstep(0.012, 0.045, footprint);
+    if fine > 0.0 {
+        let way = vec2f(24831.0, 13127.0);
+        let a = dot(fract(p * way / 4096.0), vec2f(6.2831853)) + warp.x * 34.0 + warp.y * 17.0 + warp.z * 2.5;
+        // Gentle towards the wind, steep behind.
+        let b = a + 0.5 * sin(a);
+        out += vec3f(normalize(way) * cos(b) * 0.30, sin(b)) * fine;
+    }
+    let large = 1.0 - smoothstep(0.12, 0.6, footprint);
+    if large > 0.0 {
+        let way = vec2f(1530.0, 1190.0);
+        let a = dot(p, way * TURN) + warp.x * 11.0 + warp.y * 3.0;
+        out += vec3f(normalize(way) * cos(a + 0.6 * sin(a)) * 0.13, 0.35 * sin(a)) * large;
+    }
+    return out;
+}
+
 fn specular(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: f32) -> f32 {
     let h = normalize(v + l);
     let a = max(rough * rough, 0.02);
@@ -305,9 +355,11 @@ fn fs(in: Out) -> @location(0) vec4f {
     // How much there is of everything, from the ground up: mud, what falls and grows on it, then
     // stones, sand, rock and snow.
     let damp = smoothstep(0.35, 0.65, moisture);
+    let abroad = smoothstep(330000.0, 480000.0, distance(in.pos, in.landmark));
+    let drought = abroad * (1.0 - smoothstep(0.20, 0.40, moisture)) * (1.0 - forest) * (1.0 - high_range) * (1.0 - smoothstep(0.10, 0.28, cover.y)) * (1.0 - shore);
     let shed = max(forest * 1.3, damp * 0.75);
     // Between living plants the earth is never swept clean: dead leaves and a film of green lie there.
-    let alive = (1.0 - cover.z) * (1.0 - shore) * smoothstep(0.15, 0.40, moisture) * (1.0 - smoothstep(60.0, 140.0, dist) * step(high_range, 0.5));
+    let alive = (1.0 - drought) * (1.0 - cover.z) * (1.0 - shore) * smoothstep(0.15, 0.40, moisture) * (1.0 - smoothstep(60.0, 140.0, dist) * step(high_range, 0.5));
     // Open slopes in the high ranges are green or straw at any distance, where no forest covers them.
     let turf = step(0.5, high_range) * (1.0 - forest) * (1.0 - cover.x) * smoothstep(0.10, 0.30, moisture);
     let litter = saturate(shed * 1.5 - 0.55 + 0.75 * alive + (small - 0.5) * 2.4 - shore);
@@ -316,15 +368,19 @@ fn fs(in: Out) -> @location(0) vec4f {
     // Moss takes the high spots and leaves the rest bare. Ragged at the edge: a last pattern a hand
     // wide decides each tuft.
     let tuft = blotches(s, 1.0) - 0.5;
+    // Sand by the sea, as far up as waves and storms reach.
+    let coast = f32(abs(in.height_morph.x - in.rise) < 0.05) * smoothstep(0.25, 0.7, cover.z) * (1.0 - smoothstep(3.0, 5.0, in.rise)) * smoothstep(-14.0, -9.0, in.rise) * (1.0 - smoothstep(15000.0, 40000.0, dist));
+    let arid = parched_at(whole, footprint, drought * (1.0 - coast), vec3f(patchy, step_wide, tuft + 0.5), broad);
     // Brooks and lakes up here have no silt: turf, snow and stones reach down to the water.
     var bar = Bank();
     if high_range < 0.5 { bar = river_bank(s, in.rise, edge, patchy - 0.5, step_wide - 0.5, tuft, dist, footprint); }
-    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive + 0.8 * turf - shore * 0.8 - hollow) * mix(0.9, 1.0, turf);
-    let pebbles = bank * (1.0 - cover.z) * step(depth, 60.0) * (1.0 - bar.here);
+    let green = saturate((small - 0.54) * 3.2 + tuft * 1.3 + (moisture - 0.5) * 0.8 + uneven * 0.8 + 0.7 * alive + 0.8 * turf - shore * 0.8 - hollow) * mix(0.9, 1.0, turf) * (1.0 - arid.here);
+    let pebbles = max(bank * (1.0 - cover.z) * step(depth, 60.0) * (1.0 - bar.here), arid.here * arid.gravel);
+    let sand = mix(cover.z, max(cover.z * (0.35 + 0.65 * smoothstep(0.30, 0.55, 1.0 - arid.gravel)), arid.sand), arid.here);
     // In the high ranges the planet knows best where rock comes through.
     let sod = 0.15 * step(0.5, high_range);
-    let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17 + sod, 0.36 + sod, steep)) + uneven * 0.35 * step(0.02, cover.x + steep));
-    let ledge = bare * saturate(smoothstep(0.55, 0.9, s.n.z) * moisture * 1.5 + hollow * 0.4 + uneven + tuft * 0.5 - 0.35) * (1.0 - cover.y);
+    let bare = saturate(max(cover.x * 1.15 - 0.1, smoothstep(0.17 + sod, 0.36 + sod, steep)) + uneven * 0.35 * step(0.02, cover.x + steep) + arid.here * arid.shelf);
+    let ledge = (1.0 - arid.here) * bare * saturate(smoothstep(0.55, 0.9, s.n.z) * moisture * 1.5 + hollow * 0.4 + uneven + tuft * 0.5 - 0.35) * (1.0 - cover.y);
     // Distant forest is the tops of its trees.
     let painted = smoothstep(CANOPY_NEAR, CANOPY_FAR, dist);
     let crown = saturate((forest * 1.25 - 0.2) * 2.2 - 0.4) * painted;
@@ -379,8 +435,8 @@ fn fs(in: Out) -> @location(0) vec4f {
     // From the ground up. Kept in vectors: an array indexed in a loop lives in slow memory.
     // The river swept its silt clean of what lies on a forest floor.
     let swept = 1.0 - bar.here * smoothstep(0.02, 0.15, cover.z);
-    let low_amounts = vec4f(1.0, vec3f(litter * swept, tangle * swept * (1.0 - turf), green) * (1.0 - frozen));
-    let middle_amounts = vec4f(pebbles, cover.z, bare, bare * grown);
+    let low_amounts = vec4f(1.0, vec3f(litter * swept * (1.0 - arid.here), tangle * swept * (1.0 - turf) * (1.0 - arid.here), max(green, arid.here * arid.plates)) * (1.0 - frozen));
+    let middle_amounts = vec4f(pebbles, sand, bare, bare * grown);
     // Close to a river the last three are what lies on its bank. From afar they are treetops and snow.
     let on_bank = bar.here > 0.0 && painted <= 0.0;
     let lying = vec3f(bar.crust, bar.wrack, bar.stones) * cover_z_or(bar, cover.z);
@@ -398,8 +454,6 @@ fn fs(in: Out) -> @location(0) vec4f {
             break;
         }
     }
-    // Sand by the sea, as far up as waves and storms reach.
-    let coast = f32(abs(in.height_morph.x - in.rise) < 0.05) * smoothstep(0.25, 0.7, cover.z) * (1.0 - smoothstep(3.0, 5.0, in.rise)) * smoothstep(-14.0, -9.0, in.rise) * (1.0 - smoothstep(15000.0, 40000.0, dist));
     let dry = saturate(1.0 - moisture * 1.9 + uneven * 0.5);
     var g: Matter;
     for (var i = first; i < 12; i++) {
@@ -411,9 +465,9 @@ fn fs(in: Out) -> @location(0) vec4f {
         switch i {
             case 1: { layer.material = LITTER; }
             case 2: { layer.material = ROOTS; layer.period = 8.0; }
-            case 3: { layer.material = MOSS; layer.tint = mossy; }
+            case 3: { if arid.here > 0.5 { layer.material = CRUST; layer.period = 5.0; layer.tint = vec3f(1.25, 1.02, 0.82); } else { layer.material = MOSS; layer.tint = mossy; } }
             case 8: { if on_bank && fringe > ledge { layer.material = ROOTS; layer.period = 5.0; layer.tint = vec3f(0.75, 0.74, 0.70); } else { layer.material = MOSS; layer.tint = mossy; } }
-            case 4: { layer.material = STONES; }
+            case 4: { layer.material = STONES; layer.tint = mix(plain, vec3f(1.75, 1.35, 1.02), arid.here); }
             case 5: { layer.material = SAND; layer.tint = mix(mix(plain, SILT, bar.by), BEACH, coast); }
             case 6: { layer.material = ROCK; layer.period = block; }
             case 7: { layer.material = ROCK; layer.period = min(block * 4.0, 4096.0); layer.turned = true; }
@@ -441,11 +495,15 @@ fn fs(in: Out) -> @location(0) vec4f {
         b.color *= layer.tint;
         if layer.material == ROCK {
             // Granite, greyer than the horn.
-            b.color *= mix(vec3f(1.0), vec3f(0.84, 0.94, 1.06), step(0.5, high_range));
+            b.color *= mix(vec3f(1.0), vec3f(0.84, 0.94, 1.06), step(0.5, high_range)) * mix(vec3f(1.0), vec3f(1.45, 1.18, 0.95), arid.here * (1.0 - smoothstep(0.1, 0.4, steep)));
         }
         if i <= 3 {
             // Dry country bleaches to straw and dust.
-            b.color = mix(b.color, vec3f(0.25, 0.245, 0.07) * (0.55 + 0.9 * b.height), dry * 0.85) * (0.75 + 0.5 * broad);
+            b.color = mix(b.color, vec3f(0.25, 0.245, 0.07) * (0.55 + 0.9 * b.height), dry * 0.85 * (1.0 - arid.here)) * (0.75 + 0.5 * broad);
+            if arid.here > 0.0 {
+                // Baked earth, from pale dust to rust.
+                b.color = mix(b.color, mix(vec3f(0.40, 0.29, 0.17), vec3f(0.33, 0.165, 0.080), smoothstep(0.35, 0.75, broad)) * (0.45 + 0.8 * b.height), 0.8 * arid.here);
+            }
         }
         if i == first {
             g = b;
@@ -473,6 +531,13 @@ fn fs(in: Out) -> @location(0) vec4f {
         // Lone trees and thickets in the grass.
         g.color *= 1.0 - 0.5 * open_grass * painted * grain * smoothstep(-0.10, 0.45, roof.tone);
         g.n = normalize(g.n - vec3f(roof.lean * crown * grain, 0.0));
+    }
+    let blown = arid.here * smoothstep(0.35, 0.75, sand) * (1.0 - bare);
+    if blown > 0.01 && footprint < 0.6 {
+        let ripple = wind_ripples(s.p.xy, vec3f(patchy, step_wide, tuft), footprint) * blown * smoothstep(0.30, 0.50, step_wide * 0.5 + patchy * 0.5);
+        g.n = normalize(g.n - vec3f(ripple.xy, 0.0));
+        // Coarse dark grains stay behind in the troughs.
+        g.color *= 1.0 + 0.16 * ripple.z;
     }
     // Rock grown large is only a hint of shape.
     g.n = normalize(mix(g.n, s.n, bare * saturate(octave * 0.12)));

@@ -694,6 +694,7 @@ impl Ground for MoonGround {
             salt: 0.0,
             shoal: 0.0,
             climb: 0.0,
+            dry: 0.0,
         }
     }
     fn has_air(&self) -> bool {
