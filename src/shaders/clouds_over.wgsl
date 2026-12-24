@@ -53,9 +53,9 @@ fn lit_within(cloud: vec4f, uv: vec2f) -> vec4f {
     if frame.storm_here.z <= 0.0 || cloud.a > 0.98 { return cloud; }
     let ray = view_ray(uv);
     let level = select(CLOUD_BASE, 7000.0, frame.eye_height > 7000.0);
-    let cross = cross_height(ray, level);
+    let shell = cross_height(ray, level);
     var t = 5000.0;
-    if abs(frame.eye_height - 4200.0) > 2900.0 && cross.x <= cross.y { t = select(cross.y, cross.x, cross.x > 0.0); }
+    if abs(frame.eye_height - 4200.0) > 2900.0 && shell.x <= shell.y { t = select(shell.y, shell.x, shell.x > 0.0); }
     if t <= 0.0 { return cloud; }
     let p = ray * t;
     // From very far away a flash fills at least a pixel or two.
@@ -67,8 +67,17 @@ fn lit_within(cloud: vec4f, uv: vec2f) -> vec4f {
     for (var i = 0; i < 4; i++) {
         let bolt = frame.bolts[i];
         if bolt.w <= 0.0 { continue; }
-        let d = distance(bolt.xyz, p) / wide;
-        sum += bolt.w * (exp(-d * d) + 0.10 / (1.0 + d * d * 0.5));
+        var off = p - bolt.xyz;
+        if frame.storm.w > 0.0 && high * night > 0.0 {
+            // From orbit it runs along the arm it struck, and leaves the others dark.
+            let up = up_at(bolt.xyz);
+            let out = bolt.xyz - frame.storm.xyz;
+            let level = normalize(out - up * dot(out, up));
+            let arm = normalize(level + 2.5 * cross(up, level));
+            off -= arm * dot(off, arm) * 0.62 * high * night;
+        }
+        let d = length(off) / wide;
+        sum += bolt.w * (exp(-d * d) + 0.10 * (1.0 - 0.8 * high * night) / (1.0 + d * d * 0.5));
     }
     // Under a dark sky it blinds, against sunlit cloud or the lit half of the globe it has to compete.
     let bright = mix(0.36, 0.11, frame.storm_here.x) * mix(1.0, 0.25 + 1.0 * night, high);
