@@ -58,6 +58,8 @@ pub struct Cove {
     pub rocky: f64,
     /// Metres inland of the water's edge.
     pub inland: f64,
+    /// Whether this is a rock standing in the sea.
+    pub stack: bool,
 }
 
 /// Union of two shapes given by how far inside they are, rounded where they meet.
@@ -122,8 +124,8 @@ fn shore(q: DVec2, p: DVec3, min_wavelength: f64, seed: u32) -> (f64, f64) {
 }
 
 /// Height of the ground, given the height the grids have here.
-fn height(q: DVec2, p: DVec3, old: f64, min_wavelength: f64, seed: u32) -> (f64, f64, f64) {
-    let (mut s, mut rocky) = shore(q, p, min_wavelength, seed);
+fn height(q: DVec2, p: DVec3, old: f64, min_wavelength: f64, seed: u32) -> (f64, f64, f64, bool) {
+    let (s, mut rocky) = shore(q, p, min_wavelength, seed);
     let deep = -s;
     let sand = if s < 0.0 {
         // Steep where the waves run up, then a long shallow, a bar where they break, and deep water.
@@ -151,6 +153,7 @@ fn height(q: DVec2, p: DVec3, old: f64, min_wavelength: f64, seed: u32) -> (f64,
     h = lerp(h, old.max(9.0), smoothstep(1_500.0, 3_000.0, s));
     // The floor of the open sea.
     h = lerp(h, old.min(-4.0), smoothstep(700.0, 2_200.0, deep));
+    let mut stack = false;
     if s < 60.0 && min_wavelength < 200.0 {
         for (x, y, wide, tall) in STACKS {
             let off = q - DVec2::new(x, y);
@@ -161,12 +164,12 @@ fn height(q: DVec2, p: DVec3, old: f64, min_wavelength: f64, seed: u32) -> (f64,
                 let foot = -14.0 + 14.6 * smoothstep(1.55 * wide, 1.0 * wide, d);
                 let body = foot + (top - foot) * (0.16 * smoothstep(1.02 * wide, 0.86 * wide, d) + 0.84 * smoothstep(0.90 * wide, 0.48 * wide, d));
                 if body > h {
-                    (h, s, rocky) = (body, (wide - d).max(0.0), 1.0);
+                    (h, rocky, stack) = (body, 1.0, true);
                 }
             }
         }
     }
-    (h, s, rocky)
+    (h, s, rocky, stack)
 }
 
 /// The bay at a point of the flat map, or nothing far from it. `old` is the height of the grids there.
@@ -176,13 +179,19 @@ pub fn cove(map: DVec2, p: DVec3, axes: (DVec3, DVec3), old: f64, min_wavelength
     if far > REACH {
         return None;
     }
-    let (h, s, rocky) = height(q, p, old, min_wavelength, seed);
+    let (h, s, rocky, stack) = height(q, p, old, min_wavelength, seed);
     let step = min_wavelength.clamp(0.5, 60.0);
     let next = |east: f64, north: f64| (height(q + DVec2::new(east, north), p + axes.0 * east + axes.1 * north, old, min_wavelength, seed).0 - h) / step;
     let slope = DVec2::new(next(step, 0.0), next(0.0, step));
     let edge = 58.0 + 14.0 * at(p, 45.0, seed + 411) + 5.0 * at(p, 13.0, seed + 412);
     let sand = (1.0 - smoothstep(0.3, 0.6, rocky)) * smoothstep(edge + 8.0, edge - 6.0, s);
-    Some(Cove { own: smoothstep(REACH, 0.72 * REACH, far), height: h, slope, sand, rocky, inland: s })
+    Some(Cove { own: smoothstep(REACH, 0.72 * REACH, far), height: h, slope, sand, rocky, inland: s, stack })
+}
+
+/// Metres of water at a distance from the edge, as waves feel it: the sand's own profile, without the rocks lying on it.
+/// The shader turns it back into the distance.
+pub fn shoal(off: f64) -> f64 {
+    0.085 * off.clamp(0.0, 14.0) + 0.021 * (off - 14.0).max(0.0)
 }
 
 /// Where to land and the tallest stack, on the flat map.

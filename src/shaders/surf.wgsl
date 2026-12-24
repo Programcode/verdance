@@ -50,7 +50,8 @@ fn surf_bend(p: vec2f) -> f32 {
 fn surf_size(wave: f32, p: vec2f) -> f32 {
     let q = p * (6.2831853 / 4096.0);
     let own = hash12(vec2f(wave + 7.0, 3.0));
-    return (0.55 + 0.45 * own) * (0.76 + 0.24 * sin(dot(q, vec2f(-23.0, 14.0)) + wave * 1.9) + 0.13 * sin(dot(q, vec2f(83.0, 51.0)) + wave * 4.1));
+    return (0.55 + 0.45 * own) * (0.76 + 0.24 * sin(dot(q, vec2f(-23.0, 14.0)) + wave * 1.9) + 0.13 * sin(dot(q, vec2f(83.0, 51.0)) + wave * 4.1)
+        + 0.050 * sin(dot(q, vec2f(431.0, 263.0)) + wave * 2.7) + 0.035 * sin(dot(q, vec2f(-811.0, 977.0)) + wave * 5.3));
 }
 
 // How far up the sand a wave stands `age` seconds after it broke on the edge, metres.

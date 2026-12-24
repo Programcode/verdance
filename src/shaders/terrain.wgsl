@@ -560,15 +560,15 @@ fn fs(in: Out) -> @location(0) vec4f {
         let soaking = max(exp(-left / 11.0), 0.72 * reached) * coast;
         // Nothing lies loose where waves have combed it.
         g.n = normalize(mix(g.n, s.n, soaking * 0.9 * step(0.0, in.rise)));
-        g.color *= mix(vec3f(1.0), vec3f(0.40, 0.41, 0.44), soaking);
+        g.color *= mix(vec3f(1.0), vec3f(0.50, 0.50, 0.52), soaking);
         g.rough = mix(g.rough, 0.42, soaking);
         mirror = exp(-left / 3.4) * coast * smoothstep(-0.04, 0.02, in.rise);
-        if in.rise < 0.0 {
+        if in.rise < 0.0 && dist < 130.0 {
             // Light gathered by the waves above plays over the bed.
             let slide = vec2f(0.31, 0.17) * frame.time;
             let net = abs(blotches(Spot(s.p + vec3f(slide, 0.0), s.dx, s.dy, s.n, s.eye, s.sun, 0.0), 5.0) - blotches(Spot(s.p.yxz - vec3f(slide, 0.0), s.dx.yxz, s.dy.yxz, s.n, s.eye, s.sun, 0.0), 6.3));
-            g.color *= mix(1.0, 0.72 + 1.5 * pow(1.0 - smoothstep(0.0, 0.16, net), 2.0), smoothstep(0.0, -0.5, in.rise) * (1.0 - smoothstep(2.0, 5.0, -in.rise)));
-        } else if dist < 160.0 {
+            g.color *= mix(1.0, 0.72 + 1.5 * pow(1.0 - smoothstep(0.0, 0.16, net), 2.0), smoothstep(0.0, -0.5, in.rise) * (1.0 - smoothstep(1.5, 4.0, -in.rise)) * (1.0 - smoothstep(45.0, 130.0, dist)));
+        } else if in.rise > 0.0 && dist < 160.0 {
             // What the highest waves carried up and left: weed and twigs in a wandering line, shells below it.
             let line = in.rise - 1.16 - ragged * 0.34;
             let older = in.rise - 1.72 - ragged * 0.55;

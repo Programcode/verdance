@@ -47,6 +47,8 @@ pub struct Surface {
     pub river: f64,
     /// 1 on a beach by the sea, where salt and waves keep everything off the sand.
     pub salt: f32,
+    /// Metres of sea here as waves feel it, smoother than `water - height`.
+    pub shoal: f32,
 }
 
 /// The authored place the trip leads to. All unit directions.
@@ -114,6 +116,8 @@ struct Ground {
     /// Beach and rock of the bay, 0 to 1.
     beach: f32,
     crag: f32,
+    /// Metres inland of the sea's edge by the bay.
+    inland: Option<f64>,
 }
 
 impl Planet {
@@ -349,7 +353,7 @@ impl Planet {
                 // Ocean floors are smooth, and coasts keep a little shape.
                 let r = r.min(3.0 + 0.3 * (height as f32).abs()) * if height < 0.0 { 0.5 } else { 1.0 };
                 // Waves comb the sand flat, and leave the rock its shape.
-                r * bay.as_ref().map_or(1.0, |b| 1.0 - (b.own * smoothstep(300.0, 60.0, b.inland) * noise::lerp(0.98, 0.72, smoothstep(0.3, 0.7, b.rocky))) as f32)
+                r * bay.as_ref().map_or(1.0, |b| 1.0 - (b.own * if b.stack { 1.0 } else { smoothstep(300.0, 60.0, b.inland) } * noise::lerp(0.98, 0.78, smoothstep(0.3, 0.7, b.rocky))) as f32)
             },
             // Cliffs break in big pieces, soil in small ones.
             falloff: 0.84 + 0.28 * cliff,
@@ -381,7 +385,7 @@ impl Planet {
             }
             let (h, lean) = high::gullies(far, DVec2::new(gx as f64, gy as f64), 1.0 - in_range, min_wavelength, self.seed);
             // Waves have cut the walls of the bay. A little of this gives them flutes.
-            let own = calm * carved * bay.as_ref().map_or(1.0, |b| noise::lerp(1.0, 0.10, b.own));
+            let own = calm * carved * bay.as_ref().map_or(1.0, |b| noise::lerp(1.0, 0.05, b.own));
             height += h * own;
             gx += (lean.x * own) as f32;
             gy += (lean.y * own) as f32;
@@ -435,8 +439,12 @@ impl Planet {
         let (mut beach, mut crag) = (0.0, 0.0);
         if let Some(b) = &bay {
             (beach, crag) = ((b.sand * b.own) as f32, (b.rocky * b.own) as f32);
+            // Whatever the bumps did, no hollow behind the shore lies below the sea.
+            if b.inland > 0.0 && !b.stack {
+                height = height.max(height + ((0.10 * b.inland).min(0.8) - height).max(0.0) * b.own);
+            }
             // Broken rock lies at the foot of the walls and out in the surf.
-            let lies = smoothstep(-90.0, -20.0, b.inland) * smoothstep(26.0, 8.0, b.inland) * smoothstep(0.3, 0.8, b.rocky);
+            let lies = if b.stack { 0.0 } else { 1.0 } * smoothstep(-90.0, -20.0, b.inland) * smoothstep(26.0, 8.0, b.inland) * smoothstep(0.3, 0.8, b.rocky);
             if lies * b.own > 0.0 && min_wavelength < 12.0 {
                 let (h, s) = self.boulders(x, y, (2.2 * lies * b.own) as f32, min_wavelength);
                 height += h as f64;
@@ -456,7 +464,7 @@ impl Planet {
             }
             rim = r as f32;
         }
-        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake, carved: carved as f32, beach, crag }
+        Ground { height, slope, hard: cliff, relief, bank, river, clearing, gully, rim, stone, lake, carved: carved as f32, beach, crag, inland: bay.as_ref().filter(|b| b.own > 0.99).map(|b| b.inland) }
     }
 
     /// Channel, gravel bars, banks and terraces. Returns the ground, metres to the water's edge and how level it is here.
@@ -646,14 +654,21 @@ impl Planet {
             0.4 * smooth(2.0, 7.0, g.bank)
         };
         let bar = (bar * (1.0 - 0.9 * tongue.max(g.rim))).max(smooth(0.25, 0.7, g.gully));
+        // Waves wash the foot of the rocks bare.
+        let spray = g.crag * smooth(4.6, 2.6, h as f32 + small);
+        let rock = rock.max(0.95 * spray);
+        let shoal = match g.inland {
+            Some(s) if h < 0.0 => noise::lerp(-h, cove::shoal(-s), smoothstep(0.1, 1.2, -h)) as f32,
+            _ => -h as f32,
+        };
         let desert = smooth(0.24, 0.12, climate) * smooth(8.0, 14.0, warmth);
         let beach = (beach * (1.0 - g.crag)).max(g.beach);
         let sand = beach.max(bar).max(desert * (1.0 - 0.8 * rock)) * (1.0 - snow);
         let trees = smooth(0.32, 0.55, rain + 0.10 * small) * smooth(2.0, 8.0, warmth + 2.0 * small);
         let hold = smooth(1.35, 0.75, g.slope) * (1.0 - 0.85 * rock);
         let dry = smooth(1.5, 7.0, g.bank) * smooth(0.6, 2.0, h as f32) * (depth == 0.0) as u32 as f32;
-        let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (0.92 + 0.25 * patch).min(1.0);
-        Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river, salt: g.beach }
+        let forest = trees * hold * dry * (1.0 - g.clearing) * (1.0 - snow) * (1.0 - beach) * (1.0 - spray) * (0.92 + 0.25 * patch).min(1.0);
+        Surface { height: h, water, rock: rock.min(1.0), snow, cold, sand, forest: forest.clamp(0.0, 1.0), moisture: moisture.max(if depth > 0.0 { 1.0 } else { 0.0 }), bank: g.bank, river: g.river, salt: g.beach.max(spray), shoal }
     }
 }
 

@@ -32,8 +32,8 @@ use tree::{Focus, GROWTH, MAX_LEVEL, MORPH_START, TileId, below_horizon, finest_
 /// Tiles held at once. With their textures this is about 250 MB.
 const SLOTS: usize = COLUMNS * 46;
 const COLUMNS: usize = 33;
-/// Tiles that may also carry a water surface.
-const WATER_SLOTS: usize = 700;
+/// Tiles that may also carry a water surface. Low over the open sea nearly all of them do.
+const WATER_SLOTS: usize = 1100;
 /// Largest mesh quad on screen, in pixels, when a level hands over to the next.
 const QUAD_PIXELS: f64 = 8.0;
 /// How far past its range a level is loaded ahead of time.

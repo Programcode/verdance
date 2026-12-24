@@ -365,7 +365,7 @@ fn water_mesh(
             // Rivers too narrow for this mesh are painted on the ground instead.
             let river = quad < RIVER_QUAD && (s.bank as f64) < quad * 2.5;
             // Waves run up a beach by the sea.
-            if s.salt > 0.0 && s.height >= 0.0 && s.height < 1.6 {
+            if s.salt > 0.3 && s.height >= 0.0 && s.height < 1.6 {
                 return Some(0.0);
             }
             if s.water != f64::MIN && (s.height < 0.0 || river || quad < 1.3) { Some(s.water) } else { river.then_some(s.river) }
@@ -405,7 +405,7 @@ fn water_mesh(
                 let (i, j) = (k % SIDE, k / SIDE);
                 let dir = id.dir(i as f64 / QUADS as f64, j as f64 / QUADS as f64);
                 let pos = body.center() + dir * (body.radius() + level.unwrap_or(0.0)) - origin;
-                let depth = if *level == Some(0.0) { -ground[k] } else { INLAND };
+                let depth = if *level != Some(0.0) { INLAND } else if ground[k] < 0.0 { surface[k].shoal } else { -ground[k] };
                 let mut coarse_depth = (0.0, 0.0);
                 let coarse = parent_water.map_or(pos, |(parent_origin, water)| {
                     let mut dry = false;

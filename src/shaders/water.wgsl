@@ -151,10 +151,10 @@ fn whiten(color: vec3f, in: Out, shore: Surf, fall: vec2f, thick: f32, dx: vec2f
     let trail = select(0.0, exp(-e * 0.55), e > 0.0) + 0.16;
     var foam = shore.broken * max(face * smoothstep(0.24, 0.42, lace + 0.10 * face), smoothstep(0.66 - 0.36 * trail, 0.84 - 0.36 * trail, lace) * 0.85);
     // The tongue of water on the sand carries its foam at the tip and leaves the rest in a net.
-    let tip = 1.0 - smoothstep(0.15, 0.9 + 1.6 * wide, shore.inside);
+    let tip = 1.0 - smoothstep(0.05, 0.25 + 1.1 * wide + 0.5 * fine, shore.inside);
     let net = smoothstep(0.50, 0.66, lace) * (1.0 - smoothstep(3.0, 14.0, shore.inside)) * 0.7;
     let ashore = 1.0 - smoothstep(-2.0, 5.0, shore.off);
-    foam = max(foam, ashore * max(tip * smoothstep(0.30, 0.45, lace + 0.1), net));
+    foam = max(foam, ashore * max(tip * smoothstep(0.34, 0.52, lace + 0.08), net));
     // Round rocks the sea never rests.
     let ring = (1.0 - smoothstep(0.2, 1.8 + 0.8 * shore.tall, thick)) * smoothstep(0.35, 0.9, in.depth);
     foam = max(foam, ring * smoothstep(0.40, 0.58, lace + 0.10 * sin(frame.time * 0.9 + shore.off)));
@@ -208,7 +208,8 @@ fn fs(in: Out) -> @location(0) vec4f {
         // Slope of the wave itself, never finer than a pixel.
         let step = max(0.02, 0.7 * max(abs(depth_x), abs(depth_y)));
         let rise = (surf(in.depth + step, in.place).level - shore.level) / step;
-        let steep = fall * rise;
+        // Over broken rock there is no telling which way a wave leans.
+        let steep = fall * rise * (1.0 - smoothstep(0.16, 0.5, length(fall)));
         // The bay is sheltered: small waves are smaller here, and gone where the water is only a film.
         w.slope = w.slope * mix(0.12, 0.75, smoothstep(0.0, 60.0, shore.off)) + steep * min(1.0, 0.9 / max(length(steep), 1e-3)) * (1.0 - smoothstep(2500.0, 6000.0, dist));
         w.hidden *= mix(0.1, 1.0, smoothstep(0.0, 40.0, shore.off));

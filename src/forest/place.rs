@@ -1079,7 +1079,7 @@ impl Placement {
                 continue;
             }
             let stone = matches!(r.kind, Kind::Boulder | Kind::Moss | Kind::Carpet);
-            let bare = (1.0 - s.sand) * (1.0 - s.snow);
+            let bare = (1.0 - s.sand) * (1.0 - s.snow) * (1.0 - s.salt);
             let fits = match r.kind {
                 Kind::Boulder => (0.4 + 1.6 * s.rock + 0.5 * s.sand).min(1.6) * (1.0 - 0.93 * s.salt),
                 Kind::Moss => bare * (0.3 + 0.7 * s.moisture),
