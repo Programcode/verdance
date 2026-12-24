@@ -216,8 +216,7 @@ fn fs(in: Out) -> @location(0) vec4f {
         let steep = fall * rise * (1.0 - smoothstep(0.16, 0.5, length(fall)));
         // The bay is sheltered: small waves are smaller here, and gone where the water is only a film.
         w.slope = w.slope * mix(0.12, 0.75, smoothstep(0.0, 60.0, shore.off)) + steep * min(1.0, 0.9 / max(length(steep), 1e-3)) * (1.0 - smoothstep(2500.0, 6000.0, dist));
-        // The face of a wave is torn and full of ripples: it shimmers, where a smooth one would flash like glass.
-        w.hidden = w.hidden * mix(0.1, 1.0, smoothstep(0.0, 40.0, shore.off)) + 0.045 * smoothstep(0.08, 0.5, length(steep)) * smoothstep(-2.0, 12.0, shore.off);
+        w.hidden = w.hidden * mix(0.1, 1.0, smoothstep(0.0, 40.0, shore.off));
     }
     let n = normalize(up - (eu * w.slope.x + ev * w.slope.y));
 
@@ -277,8 +276,9 @@ fn fs(in: Out) -> @location(0) vec4f {
 
     // The sun broken up by waves: a point nearby, a wide glint from orbit.
     let h = normalize(v + frame.sun_dir);
-    let nh = max(dot(n, h), 0.0);
-    let tan2 = (1.0 - nh * nh) / max(nh * nh, 1e-4);
+    // Never zero: where a wave leans far away from it, that would flash instead of staying dark.
+    let nh = max(dot(n, h), 0.01);
+    let tan2 = (1.0 - nh * nh) / (nh * nh);
     let spread = 2.0 * rough2;
     let glint = exp(-tan2 / spread) / (3.14159 * spread * pow(nh, 4.0));
     let facing = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);

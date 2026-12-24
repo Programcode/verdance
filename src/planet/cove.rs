@@ -117,7 +117,7 @@ fn shore(q: DVec2, p: DVec3, min_wavelength: f64, seed: u32) -> (f64, f64) {
     let rocky = (1.0 - bay).max(rib);
     inland += 150.0 * rib * smoothstep(-700.0, -100.0, inland);
     // Rock breaks along its cracks, sand lies in one long curve with little horns.
-    let ragged = 105.0 * fbm(p, 780.0, 2, 0.5, seed + 400) + 30.0 * seen(150.0) * at(p, 150.0, seed + 402) + 9.0 * seen(38.0) * at(p, 38.0, seed + 403);
+    let ragged = 105.0 * fbm(p, 780.0, 2, 0.5, seed + 400) + 24.0 * seen(150.0) * at(p, 150.0, seed + 402) + 4.5 * seen(38.0) * at(p, 38.0, seed + 403);
     let even = 16.0 * at(p, 900.0, seed + 404) + 2.2 * seen(31.0) * at(p, 31.0, seed + 405);
     inland += lerp(even, ragged, rocky) * smoothstep(-900.0, -200.0, inland);
     (inland, rocky)
@@ -140,7 +140,7 @@ fn height(q: DVec2, p: DVec3, old: f64, min_wavelength: f64, seed: u32) -> (f64,
         let foot = -(1.4 + 0.075 * deep.max(0.0)).min(12.0 + 0.012 * deep.max(0.0));
         // A shelf at the foot, washed by every wave, then the wall.
         let shelf = smoothstep(-34.0, 2.0, s);
-        let wall = smoothstep(3.0, 30.0 + 14.0 * at(p, 90.0, seed + 407), s);
+        let wall = smoothstep(2.0, 56.0 + 18.0 * at(p, 90.0, seed + 407), s);
         lerp(lerp(foot, 0.7, shelf), tall.max(9.0), wall)
     } else {
         0.0
