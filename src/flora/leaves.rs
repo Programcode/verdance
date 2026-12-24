@@ -508,15 +508,18 @@ pub fn grass(seed: u32) -> Canvas {
         size: Vec2::new(0.5, 1.0),
         aspect: 1.0,
     };
+    // Few long blades and many short ones, some dead, so a card has a ragged top.
     for i in 0..60 {
         let x = rng.signed();
+        let dead = rng.chance(0.14);
+        let color = if dead { Vec3::new(0.150, 0.140, 0.070) } else { blade.color };
         c.leaf(p, &Leaf {
-            base: Vec2::new(0.5 + x * 0.10, -0.01),
-            angle: x * 0.45 + rng.signed() * 0.2,
-            len: rng.range(0.5, 0.98) * (1.0 - x.abs() * 0.25),
-            half: rng.range(0.007, 0.012),
-            curve: x * 0.22 + rng.signed() * 0.1,
-            color: vary(blade.color, &mut rng, 0.25) * mix(0.55, 1.15, i as f32 / 60.0),
+            base: Vec2::new(0.5 + x * 0.24, -0.01),
+            angle: x * 0.32 + rng.signed() * 0.24,
+            len: mix(0.28, 0.98, rng.f().powf(1.5)),
+            half: rng.range(0.007, 0.013),
+            curve: x * 0.18 + rng.signed() * 0.22,
+            color: vary(color, &mut rng, 0.25) * mix(0.55, 1.15, i as f32 / 60.0),
             tilt: Vec2::new(rng.signed(), rng.signed()) * 0.4,
             age: (rng.f() * 1.6 - 0.8).max(0.0),
             seed: rng.u32() >> 8,
@@ -599,11 +602,13 @@ pub fn vine(seed: u32) -> Canvas {
 pub fn fungus(seed: u32) -> Canvas {
     let mut c = Canvas::new();
     let n = super::textures::SIZE;
+    let mut walk = Walk::new();
     for i in 0..n * n {
+        walk.step();
         let uv = Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32;
-        let gill = tile_noise(Vec2::new(uv.x * 46.0, uv.y * 3.0), (46, 3), seed) * 0.5 + 0.5;
+        let gill = walk.tile(Vec2::new(uv.x * 46.0, uv.y * 3.0), (46, 3), seed) * 0.5 + 0.5;
         let ridge = smooth(0.35, 0.75, gill) * smooth(0.30, 0.60, uv.y);
-        let fleck = tile_fbm(uv, (14, 14), 4, seed + 3);
+        let fleck = walk.fbm(uv, (14, 14), 4, seed + 3);
         let stem = Vec3::new(0.10, 0.12, 0.13) * (1.0 + 0.8 * fleck);
         let cap = Vec3::new(0.035, 0.26, 0.30).lerp(Vec3::new(0.16, 0.62, 0.52), smooth(0.70, 1.0, uv.y));
         let mut rgb = stem.lerp(cap, smooth(0.25, 0.62, uv.y));
@@ -620,29 +625,32 @@ pub fn fungus(seed: u32) -> Canvas {
 pub fn pad(seed: u32) -> Canvas {
     let mut c = Canvas::new();
     let n = super::textures::SIZE;
+    let mut walk = Walk::new();
     for i in 0..n * n {
+        walk.step();
         let uv = Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / n as f32;
         let q = (uv - 0.5) * 2.0;
         let (r, a) = (q.length(), q.y.atan2(q.x));
-        let wave = noise3(Vec3::new(a.cos() * 3.0, a.sin() * 3.0, 0.0), seed);
+        let wave = walk.noise3(Vec3::new(a.cos() * 3.0, a.sin() * 3.0, 0.0), seed);
         let rim = 0.955 + 0.035 * wave;
         let notch = (a.abs() - 0.10 - 0.05 * wave) * r;
         let gap = (rim - r).min(notch);
         let alpha = (gap * n as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
         // Ribs fork twice on the way out.
+        let bent = 0.02 * walk.noise3(q.extend(0.0) * 6.0, seed + 2);
         let rib = |k: f32, from: f32| {
-            let d = ((a * k / std::f32::consts::TAU + 0.02 * noise3(q.extend(0.0) * 6.0, seed + 2)).fract() - 0.5).abs();
+            let d = ((a * k / std::f32::consts::TAU + bent).fract() - 0.5).abs();
             let w = 0.010 * (1.25 - r) / r.max(0.05) * k / std::f32::consts::TAU + 0.02;
             smooth(w * 1.8, w * 0.4, d) * smooth(from, from + 0.06, r)
         };
         let ribs = rib(9.0, 0.02).max(rib(18.0, 0.34)).max(0.7 * rib(36.0, 0.66));
-        let blotch = fbm3(q.extend(0.0) * 3.0, 4, seed + 3);
-        let fine = noise3(q.extend(1.0) * 60.0, seed + 4);
+        let blotch = walk.fbm3(q.extend(0.0) * 3.0, 4, seed + 3);
+        let fine = walk.noise3(q.extend(1.0) * 60.0, seed + 4);
         let mut rgb = Vec3::new(0.050, 0.105, 0.022) * (1.0 + 0.9 * blotch + 0.15 * fine);
         rgb = rgb.lerp(Vec3::new(0.30, 0.22, 0.030), smooth(0.05, 0.40, blotch + (r - 0.7) * 0.8) * 0.85);
         rgb = rgb.lerp(Vec3::new(0.30, 0.040, 0.015), smooth(0.10, 0.0, rim - r) * 0.8);
         rgb = rgb.lerp(Vec3::new(0.20, 0.17, 0.05), ribs * 0.55);
-        rgb = rgb.lerp(Vec3::new(0.07, 0.035, 0.012), smooth(0.38, 0.50, fbm3(q.extend(5.0) * 7.0, 3, seed + 6)) * 0.8);
+        rgb = rgb.lerp(Vec3::new(0.07, 0.035, 0.012), smooth(0.38, 0.50, walk.fbm3(q.extend(5.0) * 7.0, 3, seed + 6)) * 0.8);
         c.color[i] = rgb.extend(alpha);
         c.height[i] = -0.006 * ribs + 0.004 * blotch;
         c.rough[i] = 0.20 + 0.10 * fine.abs() + 0.1 * ribs;
@@ -727,10 +735,12 @@ pub fn accent(seed: u32) -> Canvas {
     });
     // Green and dark towards the heart of the rosette, amber at the tip.
     let n = super::textures::SIZE;
+    let mut walk = Walk::new();
     for i in 0..n * n {
+        walk.step();
         let uv = Vec2::new((i % n) as f32, (i / n) as f32) / n as f32;
         if uv.x < 0.5 {
-            let k = 1.0 - smooth(0.02, 0.42, uv.y + 0.05 * noise3(uv.extend(0.0) * 14.0, seed));
+            let k = 1.0 - smooth(0.02, 0.42, uv.y + 0.05 * walk.noise3(uv.extend(0.0) * 14.0, seed));
             let q = c.color[i];
             let mut rgb = q.truncate();
             let lum = rgb.dot(Vec3::new(0.5, 0.4, 0.1));
@@ -741,8 +751,8 @@ pub fn accent(seed: u32) -> Canvas {
             let (u, v) = ((uv.x - 0.5) * 2.0, uv.y);
             let rib = ((u * 8.0).fract() - 0.5).abs() * 2.0;
             let line = smooth(0.80, 0.97, rib);
-            let net = noise3(Vec3::new(u * 60.0, v * 26.0, 0.0), seed) * 0.5
-                + noise3(Vec3::new(u * 140.0, v * 60.0, 0.0), seed + 1) * 0.5;
+            let net = walk.noise3(Vec3::new(u * 60.0, v * 26.0, 0.0), seed) * 0.5
+                + walk.noise3(Vec3::new(u * 140.0, v * 60.0, 0.0), seed + 1) * 0.5;
             let web = smooth(0.12, 0.0, net.abs());
             let mut rgb = Vec3::new(0.62, 0.20, 0.018).lerp(Vec3::new(0.48, 0.065, 0.012), smooth(0.35, 0.0, v));
             rgb = rgb.lerp(Vec3::new(0.20, 0.028, 0.009), line * 0.85 + web * 0.22);

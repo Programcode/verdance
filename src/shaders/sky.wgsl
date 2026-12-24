@@ -167,7 +167,7 @@ fn paint(in: Screen) -> Air {
         let away = smoothstep(1500.0, 6000.0, eye_km());
         if away > 0.0 && air_place(pos).x < AIR_KM {
             let rim = 1.0 - max(dot(up_at(pos), -pos / far), 0.0);
-            air.light += away * vec3f(0.005, 0.011, 0.022) * (0.6 + 2.4 * rim * rim * rim);
+            air.light += away * vec3f(0.006, 0.013, 0.027) * (0.6 + 2.4 * rim * rim * rim);
         }
         return air;
     }

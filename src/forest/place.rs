@@ -285,18 +285,20 @@ struct Hero {
     yaw: f32,
 }
 
-/// Metres towards the landmark and to the right of the landing spot, which canopy shape, scale.
+/// Metres towards the landmark and to the right of the landing spot, which canopy shape, scale,
+/// and how far it is turned, in radians. The scripted walk is planned round their places and sizes.
 /// Two dark trunks close by hold the summit between them, and the rows behind step back
 /// towards the river so the eye has something to travel along.
-const HEROES: [(f64, f64, usize, f32); 8] = [
-    (25.0, -15.5, 1, 1.12),
-    (40.0, 20.5, 4, 1.08),
-    (47.0, -27.0, 4, 1.0),
-    (57.0, 40.5, 0, 1.1),
-    (21.0, 47.0, 2, 1.05),
-    (-6.0, -31.0, 0, 1.08),
-    (-30.0, 16.0, 4, 1.1),
-    (76.0, 52.0, 2, 1.0),
+const HEROES: [(f64, f64, usize, f32, f32); 8] = [
+    (25.0, -15.5, 1, 1.12, 0.0),
+    (40.0, 20.5, 4, 1.08, 2.4),
+    // Placed and turned so that its leaves clear both the moon and the tip of the summit.
+    (47.0, -28.0, 4, 1.02, 3.625),
+    (57.0, 40.5, 0, 1.1, 7.2),
+    (21.0, 47.0, 2, 1.05, 9.6),
+    (-6.0, -31.0, 0, 1.08, 12.0),
+    (-30.0, 16.0, 4, 1.1, 14.4),
+    (76.0, 52.0, 2, 1.0, 16.8),
 ];
 /// Places with a view of the landmark to keep open: metres towards it and to the right of the
 /// landing spot, and half the width of the gap.
@@ -339,6 +341,47 @@ pub struct Placement {
     right: DVec3,
 }
 
+/// Small plants spread from a parent, so they stand in clumps with gaps between.
+struct Clump {
+    /// Its middle, in lattice squares.
+    mid: DVec2,
+    /// 0 in the middle, about 1 where the next clump begins.
+    off: f32,
+    /// How close its plants crowd together.
+    pull: f64,
+    /// What its plants have in common, each 0 to 1.
+    pick: f32,
+    tall: f32,
+    dry: f32,
+    dark: f32,
+}
+
+/// The clump nearest to a spot on the lattice.
+fn clump(face: u8, level: u32, at: DVec2) -> Clump {
+    const WIDE: f64 = 3.2;
+    let square = (at / WIDE).floor();
+    let mut best = (f64::MAX, DVec2::ZERO, Rng(0));
+    for i in 0..9 {
+        let s = square + DVec2::new((i % 3) as f64 - 1.0, (i / 3) as f64 - 1.0);
+        let mut rng = Rng::at(200, face, level, s.x as i64 as u32, s.y as i64 as u32);
+        let mid = (s + DVec2::new(rng.unit() as f64, rng.unit() as f64)) * WIDE;
+        let d = mid.distance_squared(at);
+        if d < best.0 {
+            best = (d, mid, rng);
+        }
+    }
+    let (d, mid, mut rng) = best;
+    Clump {
+        mid,
+        off: (d.sqrt() / (WIDE * 0.75)) as f32,
+        pull: rng.range(0.15, 0.6) as f64,
+        pick: rng.unit(),
+        tall: rng.unit(),
+        dry: rng.unit(),
+        dark: rng.unit(),
+    }
+}
+
 /// One kind of plant in a layer: how likely a free square grows it when everything suits.
 struct Rule {
     kind: Kind,
@@ -374,8 +417,8 @@ const HERB_RULES: &[Rule] = &[
     Rule { kind: Kind::Moss, chance: 0.3, share: 0.7, patch: 11.0, light: (0.0, 0.8), scale: (0.6, 1.5), lean: 1.0 },
 ];
 const GRASS_RULES: &[Rule] = &[
-    Rule { kind: Kind::Carpet, chance: 0.5, share: 0.8, patch: 6.0, light: (0.0, 0.8), scale: (0.6, 1.2), lean: 1.0 },
-    Rule { kind: Kind::Grass, chance: 0.9, share: 0.75, patch: 8.0, light: (0.25, 1.0), scale: (0.6, 1.3), lean: 0.6 },
+    Rule { kind: Kind::Carpet, chance: 1.0, share: 0.95, patch: 6.0, light: (0.0, 1.0), scale: (0.6, 2.1), lean: 1.0 },
+    Rule { kind: Kind::Grass, chance: 0.95, share: 0.72, patch: 8.0, light: (0.25, 1.0), scale: (0.55, 1.5), lean: 0.6 },
     Rule { kind: Kind::Moss, chance: 0.25, share: 0.5, patch: 5.0, light: (0.0, 0.7), scale: (0.4, 0.9), lean: 1.0 },
 ];
 
@@ -394,12 +437,12 @@ impl Placement {
         let to_landmark = (to - landing * to.dot(landing)).normalize_or_zero();
         let right = to_landmark.cross(landing);
         let shapes = by_kind.iter().find(|(k, _)| *k == Kind::Canopy).map_or(&[][..], |(_, l)| l);
-        let heroes = (HEROES.iter().enumerate())
+        let heroes = (HEROES.iter())
             .filter(|_| !shapes.is_empty())
-            .map(|(i, &(ahead, aside, shape, scale))| {
+            .map(|&(ahead, aside, shape, scale, yaw)| {
                 let dir = (landing + (to_landmark * ahead + right * aside) / PLANET_RADIUS).normalize();
                 let (face, u, v) = cube_uv(dir, LAYERS[CANOPY].lattice);
-                Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw: i as f32 * 2.4 }
+                Hero { dir, face, square: (u as u32, v as u32), shape: shapes[shape % shapes.len()], scale, yaw }
             })
             .collect();
         let props = (PROPS.iter())
@@ -805,7 +848,12 @@ impl Placement {
     fn sprout(&self, planet: &Planet, layer: usize, rules: &[Rule], face: u8, at: (u32, u32), giants: &[Giant], origin: DVec3) -> Option<Instance> {
         let level = LAYERS[layer].lattice;
         let mut rng = Rng::at(100 + layer as u64, face, level, at.0, at.1);
-        let dir = cube_dir(face, level, at.0 as f64 + rng.unit() as f64, at.1 as f64 + rng.unit() as f64);
+        let mut spot = DVec2::new(at.0 as f64 + rng.unit() as f64, at.1 as f64 + rng.unit() as f64);
+        let clump = (layer == GRASS).then(|| clump(face, level, spot));
+        if let Some(c) = &clump {
+            spot += (c.mid - spot) * c.pull;
+        }
+        let dir = cube_dir(face, level, spot.x, spot.y);
         let (clear, grown, view) = match layer {
             MID => (19.0, 36.0, 0.7),
             SHRUB => (8.0, 18.0, 0.0),
@@ -842,7 +890,13 @@ impl Placement {
             let light = smooth(r.light.0 - 0.15, r.light.0 + 0.1, sky) * smooth(r.light.1 + 0.25, r.light.1 - 0.05, sky);
             // Fungi crowd the roots of the giants.
             let roots = if r.kind == Kind::Fungus { 0.12 + 0.88 * smooth(5.0, 1.5, trunk) } else { 1.0 };
-            weights[i] = r.chance * cover * light * wild * roots;
+            // Grass holds the middle of a clump, creeping plants the gaps.
+            let own = match (&clump, r.kind) {
+                (Some(c), Kind::Grass) => smooth(1.05, 0.45, c.off),
+                (Some(c), Kind::Carpet) => 0.45 + 0.55 * smooth(0.3, 0.8, c.off),
+                _ => 1.0,
+            };
+            weights[i] = r.chance * cover * light * wild * roots * own;
             total += weights[i];
         }
         if roll >= total {
@@ -877,11 +931,22 @@ impl Placement {
                 continue;
             }
             let pick = patches(dir, r.patch * 1.7, 90 + layer as u64 * 8 + i as u64);
-            let k = ((pick * 0.8 + rng.unit() * 0.9) / 1.7 * shapes.len() as f32) as usize;
+            // A clump is mostly one shape.
+            let mixed = match &clump {
+                Some(c) => (c.pick + rng.unit() * 0.3) / 1.3,
+                None => (pick * 0.8 + rng.unit() * 0.9) / 1.7,
+            };
+            let k = (mixed * shapes.len() as f32) as usize;
             let shape = shapes[k.min(shapes.len() - 1)];
             let p = &self.plants[shape];
             // Bigger towards the middle of a patch, which gives clumps a rounded outline.
-            let scale = r.scale.0 + (r.scale.1 - r.scale.0) * (0.35 * pick + 0.65 * rng.unit()) * wild.max(0.35);
+            let mut size = 0.35 * pick + 0.65 * rng.unit();
+            if let Some(c) = &clump {
+                // Grass is low at the edge of its clump. All of it is stunted where the ground turns to sand.
+                let edge = if r.kind == Kind::Grass { (1.0 - 0.5 * c.off * c.off).max(0.2) } else { 1.0 };
+                size = (0.6 * c.tall + 0.4 * rng.unit()) * edge * (1.0 - 0.7 * s.sand);
+            }
+            let scale = r.scale.0 + (r.scale.1 - r.scale.0) * size * wild.max(0.35);
             let foot = (p.trunk_radius * scale).max(0.05);
             if slope > p.max_slope || (!stone && trunk < foot + 0.1) || (r.kind == Kind::Log && trunk < 2.5) {
                 return None;
@@ -891,7 +956,13 @@ impl Placement {
             let pos = dir * (PLANET_RADIUS + s.height - sink as f64);
             let warm = patches(dir, 40.0, 31) * 0.24 - 0.12 + rng.range(-0.1, 0.1);
             let light = 1.0 + rng.range(-0.16, 0.16);
-            let tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.2, 1.0 - warm * 0.6) * light;
+            let mut tint = Vec3::new(1.0 + warm, 1.0 + warm * 0.2, 1.0 - warm * 0.6) * light;
+            if let Some(c) = &clump {
+                // Some clumps have dried out, more of them near sand, and some are old and dark.
+                let dry = (smooth(0.74, 1.0, c.dry) + 0.6 * s.sand + rng.range(-0.15, 0.15)).clamp(0.0, 1.0);
+                let dry = if r.kind == Kind::Grass { dry } else { dry * 0.3 };
+                tint *= Vec3::ONE.lerp(Vec3::new(1.22, 0.96, 1.6), dry) * (1.05 - 0.5 * smooth(0.35, 1.0, c.dark));
+            }
             let yaw = rng.range(0.0, std::f32::consts::TAU);
             let reach = (LAYERS[layer].range / kind_range(r.kind)) as f32;
             return Some(instance((pos - origin).as_vec3(), up, yaw, scale, shape, sky, tint, reach, &mut rng));
