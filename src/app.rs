@@ -220,7 +220,9 @@ impl App {
             }
         };
         if !self.settled {
-            self.settled = world.renderer.stream(&s.gpu, &view) || self.waited > SETTLE_SECONDS;
+            // Nobody is waiting at the controls of a tour, so it starts complete.
+            let patience = if self.tour.is_some() { 90.0 } else { SETTLE_SECONDS };
+            self.settled = world.renderer.stream(&s.gpu, &view) || self.waited > patience;
         }
         let hints = self.tour.is_none() && self.time > FADE_SECONDS;
         if hints {
