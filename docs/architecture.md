@@ -50,13 +50,13 @@ Bind group 0 is the same for every pass and defined in `shaders/globals.wgsl`, p
 
 Shadow maps are squares of fixed world size around the eye: 14 m, 70 m, 350 m and so on, moving up the ladder with altitude. Receivers bind `shadow.bind_group` as group 1, put `shadow::WGSL` in front of their shader and call `shadow_at(pos, normal)`, or `shadow_fast(pos)` for a single tap. Casters add `draw_shadow(pass, cascade)` with `shadow::CASTER_WGSL` and `caster.view_proj`. Both keep their own resources in group 2 and up.
 
-Every frame is drawn with a subpixel shift, already part of `view_proj`, and gathered in `post`. The scene may be drawn smaller than the output (`src/quality.rs`, `VERDANCE_QUALITY=laptop|high`). `Renderer::render_still` averages several frames of one instant for clean pictures.
+Every frame is drawn with a subpixel shift, already part of `view_proj`, and gathered in `post`. The scene may be drawn smaller than the output (`src/quality.rs`, `VERDANCE_QUALITY=laptop|high`). On `laptop` the picture has at most as many pixels as 1440x900 and the scene three quarters of its width; `post` stretches it over larger windows, such as Retina ones, and the hints go on top at full size. `Governor` lowers the drawn size further when frames come late. `Renderer::render_still` averages several frames of one instant for clean pictures.
 
 All light uses one scale: linear HDR where the sun at the top of the atmosphere has illuminance `SUN_ILLUMINANCE = 20.0` and exposure is applied only in `post`. Atmosphere functions used by other passes (`sun_transmittance`, `sky_irradiance`, `apply_haze`) live in `shaders/atmosphere.wgsl`.
 
 ## Your own objects
 
-A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on both bodies. All instances of a mesh in view go in one draw call, and an empty list costs nothing. `examples/props.rs` is a complete program.
+A program that uses the crate adds things to the scene through `renderer.props` (`src/props.rs`). Register each mesh once with `props.add(&gpu, &vertices, &indices)`, then fill `props.list` before every frame with a `Prop` for each object: mesh, f64 position in planet space, rotation, scale, tint, glow and, if it should light its surroundings, a small light. They are drawn, shadowed and hazed like the lander on both bodies. All instances of a mesh in view go in one draw call, and an empty list costs next to nothing. `examples/props.rs` is a complete program.
 
 ## Running
 
@@ -82,6 +82,26 @@ A capture waits for terrain and plants to finish loading unless `--live-streamin
 `flight::Player` is the game's own movement: plain simulation on world positions with no drawing in it. The window, the tests and `--played` all run that same code. It keeps its positions relative to the nearest body (`src/body.rs`) and changes over halfway between them, far from anything that could show it. Speed follows the distance to the nearest ground. Near a body the view is held level. In space it floats free and settles level again on the way down.
 
 On foot, a program can move the player from outside: `player.throw(velocity)` sends them through the air, in metres per second in planet space, and `player.pull` scales how fast they come down (1 is normal, less glides). Trees and steep ground stop them on the way.
+
+## Speed
+
+```
+cargo run --release -- bench                 frame times at every named shot and three moving stretches, pass by pass
+      --through 40-145                       fly a stretch twice in real time and list the long frames
+      --cold SHOT                            take the longest frames of a shot apart. With --through, names the passes
+      --steady MINUTES                       walk to and fro with the resolution drop working
+gh workflow run package -f job=bench         the same on a hosted Mac. `base` also times another commit there
+```
+
+What Metal on the hosted Mac taught us. A real Mac has not been measured.
+
+- **Memory that no frame has used for some seconds is put away.** The first pass that binds it again waits up to 0.3 s, even if it draws nothing. `Renderer::keep_at_hand` uses such things once in every frame. Anything big that can go undrawn for a while belongs there. Every mesh added to `props` is in it, listed or not. A program that draws with buffers or textures of its own has to use them in every frame itself.
+- **A long frame that comes back at the same moment on both flights of `--through` is ours.** One that does not is most likely the shared machine: there even an empty hand-in sometimes waits 40 to 80 ms.
+- **Only 16 bits of a draw's base vertex count.** Bind the buffer at an offset, or add the base to the indices. `examples/draw_offsets.rs` shows it.
+- **Each pipeline takes the driver a while.** Set them up side by side with `gpu::both`.
+- **An array indexed in a loop is slow in a fragment shader.** Vectors and a `switch` saved up to 1 ms on the ground.
+
+Medians there on `laptop`, in ms, December 2026: orbit 16, landing 26 and walking 25 in a 2880x1864 window. The ground is the dearest pass, 9 to 12. A start with planet and plants on disk takes about 4 s. Reading the ground textures from disk too would save 0.2 s of that for 19 MB, so they are still made at every start.
 
 ## Ownership
 
