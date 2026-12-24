@@ -90,7 +90,7 @@ impl RangeViews {
         let woods = spot(0.30);
         eyes.push(stand(walk_over(woods, skyline(woods), 9.0)));
         eyes.push((above(shore, 1.7), walk_over(shore, (ahead + 0.45 * water).normalize(), 1_500.0) * (PLANET_RADIUS + planet.height(shore, 0.0) + 170.0)));
-        // The horn's face as the lander sees it from 300 m, the wall over someone at its foot, and the ring across the valley.
+        // The horn's face as the lander sees it from 300 m, its foot from over the trees, and the ring across the valley.
         let site = planet.site();
         let steep = |d: DVec3, way: DVec3| (planet.height(walk_over(d, way, 20.0), 8.0) - planet.height(walk_over(d, -way, 20.0), 8.0)) / 40.0;
         let to = tangent(site.landmark, site.landing);
@@ -109,13 +109,12 @@ impl RangeViews {
             Some((walk_over(d, way, r), way, 2.5 * rise - 2.0 * trees - 1.5 * way.dot(sun) + 3.0 * lit as u32 as f64))
         };
         let ways = |n: i32| (0..n).map(move |k| (k as f64 * std::f64::consts::TAU / n as f64).sin_cos()).map(|(s, c)| east * c + north * s);
-        // Towards the horn from all around it.
-        let foot = ways(72).filter_map(|w| wall(walk_over(site.landmark, -w, 3_000.0), tangent(site.landmark, walk_over(site.landmark, -w, 3_000.0)), 0.0, 1.6));
+        let foot = wall(site.landing, to, 600.0, 1.3);
         let ring = ways(48).filter_map(|w| wall(site.valley, w, 1_000.0, 0.8)).filter(|(d, ..)| d.angle_between(site.landmark) * PLANET_RADIUS > 3_500.0);
         let best = |a: (DVec3, DVec3, f64), b: (DVec3, DVec3, f64)| if b.2 > a.2 { b } else { a };
-        for (found, back, up) in [(foot.reduce(best), 75.0, 1.7), (ring.reduce(best), 260.0, 90.0)] {
+        for (found, back, up) in [(foot, 20.0, 50.0), (ring.reduce(best), 260.0, 90.0)] {
             let (d, way, _) = found.expect("no wall by the horn");
-            eyes.push((above(walk_over(d, -way, back), up), above(walk_over(d, way, 60.0), 0.0)));
+            eyes.push((above(walk_over(d, -way, back), up), above(walk_over(d, way, 60.0), 0.3 * up)));
         }
         Self { planet, pass, sun, eyes }
     }
@@ -150,6 +149,6 @@ impl Script for RangeViews {
         eye.angle_between(self.pass) * PLANET_RADIUS
     }
     fn on_foot(&self, time: f64) -> bool {
-        (3.0..5.0).contains(&time) || (6.0..8.0).contains(&time) || time == 9.0
+        (3.0..5.0).contains(&time) || (6.0..8.0).contains(&time)
     }
 }

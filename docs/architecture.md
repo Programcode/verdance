@@ -90,7 +90,7 @@ cargo run --release -- capture --out DIR     fly the scripted trip without a win
       --shot NAME | --all-shots              named camera positions (see src/trip.rs)
       --moon, --ember                        the trip to the moon, or to the burning world, and back
       --ship                                 the trip to the ship, flown by hand, in, to its window and up its tower
-      --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake, over and in the belts of life below
+      --range                                still views of the snowy range: 100, 30 and 3 km up, on its saddle, by a lake, over and in the belts of life below, and three of the cliffs by the horn
       --at SECONDS, --from S --to S          one moment, or part of the trip
       --size 960x540 --samples 2 --fps 2    size, frames averaged and rate (these are the defaults)
       --played                               a stand-in player presses the real controls, hints included

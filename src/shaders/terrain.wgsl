@@ -50,7 +50,8 @@ struct Slabs {
 fn slabs(face: vec2f, grain: f32, grown: f32, gape: f32, ragged: f32) -> Slabs {
     var out = Slabs(0.0, 0.0, vec2f(0.0));
     var q = face;
-    let soft = max(step(0.5, gape), smoothstep(0.1, 0.4, grain));
+    let broad = step(0.5, gape);
+    let soft = max(broad, smoothstep(0.1, 0.4, grain));
     // Width and height of a slab, and how much its edges show.
     var sizes = array(vec3f(61.0, 230.0, 1.0), vec3f(18.0, 71.0, 0.8), vec3f(5.3, 17.0, 0.6), vec3f(1.6, 4.1, 0.45));
     for (var i = 0; i < 4; i++) {
@@ -72,7 +73,7 @@ fn slabs(face: vec2f, grain: f32, grown: f32, gape: f32, ragged: f32) -> Slabs {
         let open = vec2f(gap, 1.0 - gap);
         let edge = vec2f(min(fract(u), 1.0 - fract(u)) * size.x, min(fract(v), 1.0 - fract(v)) * size.y) + ragged;
         let wide = vec2f(min(size.x * 0.014, gape) + grain * 0.6);
-        let line = (1.0 - smoothstep(wide * mix(0.8, 0.4, soft), wide * mix(1.2, 1.6, soft), edge)) * smoothstep(vec2f(0.45, 0.45), vec2f(0.66, 0.62), open) * vec2f(1.0, 0.7);
+        let line = (1.0 - smoothstep(wide * mix(0.8, 0.4, soft), wide * mix(1.2, 1.6, soft), edge)) * smoothstep(vec2f(mix(0.51, 0.45, broad), 0.45), vec2f(mix(0.74, 0.66, broad), 0.62), open) * vec2f(1.0, 0.7);
         out.crack = max(out.crack, max(line.x, line.y) * sizes[i].z * much);
         let slab = vec2f(column, floor(v)) + o;
         let own = vec2f(hash12(slab), hash12(slab + 190.0)) - 0.5;
