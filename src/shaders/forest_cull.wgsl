@@ -61,7 +61,9 @@ fn pick(p: Plant) -> Pick {
     if d > range || reach < view.smallest * d || reach < view.toward.w {
         return out;
     }
-    let until = s.until * (scale * view.detail);
+    // Flat pictures of trees need their distance most.
+    let trees = select(vec3f(1.0), vec3f(view.trees.xx, mix(1.0, view.trees.x, 0.6)), s.impostor >= 0);
+    let until = s.until * trees * (scale * view.detail);
     var lod = 0u;
     while lod < 3u && d > until[lod] {
         lod++;

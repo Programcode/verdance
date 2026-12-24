@@ -2,7 +2,9 @@
 //!
 //! cargo run --profile fast --example wander -- OUT [walk0 walk45 ... | hill slope river ridge horn edge ...] [--far 600] [--size 640x360]
 //!
-//! `walk45` starts 45 degrees to the right of the horn. `at45-300` stands 300 m out that way at once, looking on. Without names it does everything. Walking and landing go through
+//! `walk45` starts 45 degrees to the right of the horn. `at45-300` stands 300 m out that way at once, looking on, and
+//! `back45` comes from the far end towards the landing. `hall2` is the second nearest such room of the forest behind the
+//! landing, also `gap`, `thicket`, `glade` and `old`, looking towards the horn. Without names it does everything. Walking and landing go through
 //! the real controls, so what stops the stand-in player stops a person too.
 
 use std::sync::Arc;
@@ -10,7 +12,7 @@ use std::sync::Arc;
 use glam::{DVec3, dvec2};
 use verdance::capture::{FORMAT, Readback, settle};
 use verdance::flight::{Player, World, arc, tangent, walk_over};
-use verdance::forest::Trees;
+use verdance::forest::{Trees, place::Kin};
 use verdance::gpu::Gpu;
 use verdance::input::Controls;
 use verdance::pilot::face;
@@ -58,6 +60,9 @@ fn spot(planet: &Planet, name: &str) -> DVec3 {
             let foot = (0..800).map(|k| walk_over(site.landing, to, 600.0 + k as f64 * 10.0)).find(|d| steep(planet, *d, 60.0) > 0.6).unwrap_or(site.landmark);
             best(around(foot, 0.0, 500.0).filter(woods).filter(|d| steep(planet, *d, 25.0) < 0.35).collect(), &|d| -arc(d, foot))
         }
+        // A way off from water that cannot be seen yet: the river, and a brook that is only a few metres across.
+        "shore" => best(around(at(-5_400.0, 3_700.0), 0.0, 900.0).filter(woods).collect(), &|d| -(planet.surface(d, 0.0).bank as f64 - 70.0).abs()),
+        "brook" => best(around(at(1_500.0, 8_000.0), 0.0, 900.0).filter(woods).filter(|d| steep(planet, *d, 20.0) < 0.3).collect(), &|d| -(planet.surface(d, 0.0).bank as f64 - 55.0).abs()),
         "edge" => {
             // Out through the gap and away until most of the trees are gone.
             let share = |d: DVec3| (0..12).map(|k| (k as f64 * 0.5236).sin_cos()).map(|(s, c)| planet.surface(walk_over(d, east * c + north * s, 150.0), 0.0).forest).sum::<f32>() / 12.0;
@@ -106,10 +111,11 @@ impl Scene {
         );
         println!("{line}");
         self.notes.push(line);
+        // Which kinds cost most.
         let mut kinds: Vec<_> = stats.triangles_by_kind.iter().map(|(k, n)| (n.iter().sum::<u64>() / 1000, k, n.map(|n| n / 1000))).collect();
         kinds.sort_by_key(|k| std::cmp::Reverse(k.0));
         let kinds: Vec<_> = kinds.iter().take(7).map(|(_, k, n)| format!("{k} {n:?}")).collect();
-        self.notes.push(format!("    {}; shadows {:?}", kinds.join(", "), stats.shadow_triangles.iter().map(|n| n / 1000).collect::<Vec<_>>()));
+        self.notes.push(format!("    crowd {:.1}, tree detail {:.2}, {}; shadows {:?}", stats.crowd, stats.tree_detail, kinds.join(", "), stats.shadow_triangles.iter().map(|n| n / 1000).collect::<Vec<_>>()));
     }
 
     /// Head for somewhere on foot and look where that leads, with a picture every `every` metres.
@@ -117,13 +123,13 @@ impl Scene {
         let start = p.eye().position.normalize();
         let goal = walk_over(start, tangent(heading, start), far + 400.0) * (PLANET_RADIUS + self.planet.height(start, 100.0));
         let (mut seconds, mut walked, mut stuck, mut stops) = (0.0, 0.0, 0.0, 0);
-        let (mut detour, mut side, mut next) = (0.0, 1.0, every);
+        let (mut detour, mut side, mut next, mut turned) = (0.0, 1.0, every, 1.25);
         let mut before = p.eye().position;
         while next < far + 1.0 && seconds < 60.0 + far {
             let at = p.eye().position;
             let up = p.up();
             let way = tangent(goal - at, up);
-            let way = if detour > 0.0 { glam::DQuat::from_axis_angle(up, side * 1.25) * way } else { way };
+            let way = if detour > 0.0 { glam::DQuat::from_axis_angle(up, side * turned) * way } else { way };
             // People look a little up in a forest.
             let turn = face(p, (way + up * 0.07).normalize());
             let c = Controls { travel: dvec2(0.0, 1.0), fast: true, look: (turn * 5.0).clamp_length_max(2.5) * DT, ..Default::default() };
@@ -137,6 +143,8 @@ impl Scene {
                 // Something is in the way: go round it, the other side each time, a bit further each time.
                 stops += 1;
                 side = -side;
+                // Out of a pocket the way leads back.
+                turned = if detour > 0.0 { if turned > 2.5 { 1.25 } else { turned + 0.45 } } else { 1.25 };
                 (stuck, detour) = (0.0, 1.5 + stops as f64 * 0.5);
             }
             let gone = arc(start, before.normalize());
@@ -181,6 +189,12 @@ impl Scene {
     }
 }
 
+fn room(name: &str) -> Option<(Kin, usize)> {
+    let kins = [("hall", Kin::Hall), ("gap", Kin::Gap), ("thicket", Kin::Thicket), ("glade", Kin::Glade), ("old", Kin::Old)];
+    let (kin, n) = kins.into_iter().find_map(|(k, kin)| Some((kin, name.strip_prefix(k)?)))?;
+    Some((kin, n.parse::<usize>().unwrap_or(1).max(1) - 1))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = std::path::PathBuf::from(args.next().expect("give an output folder"));
@@ -215,6 +229,24 @@ fn main() {
             let there = walk_over(site.landing, heading, away.parse().unwrap());
             let p = Player::on_foot(&planet, there, tangent(heading, there) + there * 0.07);
             scene.picture(&p, &name, "standing".into());
+        } else if name == "shore" || name == "brook" {
+            let from = spot(&planet, &name);
+            let (east, north, _) = east_north_up(from);
+            let bank = |v: DVec3| planet.surface(walk_over(from, v, 15.0), 0.0).bank as f64;
+            let down = (east * (bank(-east) - bank(east)) + north * (bank(-north) - bank(north))).normalize();
+            let mut p = Player::on_foot(&planet, from, down);
+            scene.walk(&mut p, &name, walk_over(from, down, 500.0), 90.0, 15.0);
+        } else if let Some((kin, n)) = room(&name) {
+            let behind = walk_over(site.landing, towards(200.0), 350.0);
+            let rooms = scene.renderer.forest.placement.rooms_about(behind, 250.0);
+            let r = rooms.iter().filter(|r| r.kin == kin).nth(n).expect("no such room near");
+            let there = walk_over(r.mid, r.sight, -16.0);
+            let p = Player::on_foot(&planet, there, r.sight + there * 0.12);
+            scene.picture(&p, &name, format!("{:.0} m from the landing", arc(there, site.landing)));
+        } else if let Some(degrees) = name.strip_prefix("back") {
+            let from = walk_over(site.landing, towards(degrees.parse().unwrap()), far + 150.0);
+            let mut p = Player::on_foot(&planet, from, tangent(site.landing, from));
+            scene.walk(&mut p, &name, site.landing, far, 100.0);
         } else if let Some(degrees) = name.strip_prefix("walk").and_then(|d| d.parse::<f64>().ok()) {
             let heading = towards(degrees);
             let mut p = Player::on_foot(&planet, site.landing, heading);

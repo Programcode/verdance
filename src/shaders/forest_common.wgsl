@@ -47,6 +47,8 @@ struct View {
     is_shadow: u32,
     // Towards the sun, for shadow views. w: skip plants that reach less than this many metres.
     toward: vec4f,
+    // x: multiplies the mesh distances of trees once more, less where they crowd round the eye.
+    trees: vec4f,
 };
 
 // Far trees go into rings, each twice as wide as the last, and the nearest ring is drawn first:

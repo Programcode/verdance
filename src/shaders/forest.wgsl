@@ -286,7 +286,9 @@ fn fs_leaf(in: Out) -> @location(0) vec4f {
     let albedo = textureSample(albedo_map, surface, in.uv, in.layer);
     let detail = textureSample(detail_map, surface, in.uv, in.layer);
     let n = bumped(normalize(in.normal.xyz), in.pos, in.uv, detail.xy * 2.0 - 1.0);
-    if albedo.a < 0.5 || faded(in.fade, in.clip.xy) {
+    // Someone who pushes through leaves does not get one flat across the eyes.
+    let brushed = dot(in.pos, in.pos) < 0.8 && screen_noise(floor(in.clip.xy)) > smoothstep(0.35, 0.9, length(in.pos));
+    if albedo.a < 0.5 || brushed || faded(in.fade, in.clip.xy) {
         discard;
     }
     // Leaves are too small for soft edges to show: one tap, a little towards the sun.
