@@ -264,9 +264,10 @@ fn main() {
         // Stand before the one that drinks until it looks, then look closer.
         let mut pair = Bowbacks::new(planet.clone(), renderer.forest.placement.clone());
         let (there, water) = pair.visit(site.landing).expect("a pair lives near the landing");
-        for (i, side) in [1.6, 0.7].into_iter().enumerate() {
+        // From several places, because leaves hang in the way of most.
+        for (i, side) in [1.6, 0.7, 0.2, -0.3, -0.8, -1.7].into_iter().enumerate() {
             let there = there.normalize();
-            let spot = walk_over(there, tangent(water * 0.25 + water.cross(there) * side, there), 16.0);
+            let spot = walk_over(there, tangent(water * 0.6 + water.cross(there) * side, there), 14.0);
             let ground = planet.surface(spot, 0.0);
             let eye = spot * (PLANET_RADIUS + ground.height.max(ground.water) + 1.7);
             for _ in 0..60 {
@@ -274,7 +275,7 @@ fn main() {
             }
             let (doing, head) = pair.both().unwrap()[0];
             println!("{doing:?}, {:.1} m away", head.distance(eye));
-            for (name, fov_y) in [("near", 0.95), ("close", 0.28)] {
+            for (name, fov_y) in [("near", 0.95), ("close", 0.25)] {
                 let v = View { eye, rotation: View::look_at(eye, head, spot), fov_y, sun_dir: sun.as_vec3(), time: 105.0 };
                 settle(&gpu, &mut renderer, &v);
                 camera.draw(&gpu, &mut renderer, &v, 4).save(out.join(format!("face_{name}_{i}.png"))).unwrap();
