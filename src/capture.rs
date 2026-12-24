@@ -21,6 +21,7 @@ use crate::planet::Planet;
 use crate::renderer::Renderer;
 use crate::storm;
 use crate::terrain::TerrainStats;
+use crate::anywhere;
 use crate::away_trip;
 use crate::jungle_views::{self, JungleViews};
 use crate::range_views::{self, RangeViews};
@@ -39,6 +40,7 @@ capture --out DIR
   --moon                 the moon trip instead of the planet trip
   --ember                the trip to the burning world instead
   --range                still views of the snowy range instead
+  --anywhere             twelve spots all over the planet, from 120 km, 2 km and the ground, instead
   --ship                 the trip to the ship
   --helm                 the trip with the ship to another world
   --storm                the flight through the great storm
@@ -61,6 +63,7 @@ struct Options {
     /// The trip to another body, by its place in `Bodies::list`, instead of the planet trip.
     away: Option<usize>,
     range: bool,
+    anywhere: bool,
     jungle: bool,
     storm: bool,
     from: f64,
@@ -144,6 +147,7 @@ fn parse(args: &[String]) -> Options {
         from: 0.0,
         away: None,
         range: false,
+        anywhere: false,
         jungle: false,
         storm: false,
         to: f64::INFINITY,
@@ -163,6 +167,8 @@ fn parse(args: &[String]) -> Options {
                 let name = value();
                 if let Some(body) = away_trip::body_of(&name) {
                     o.away = Some(body);
+                } else if anywhere::SHOTS.contains(&name.as_str()) {
+                    o.anywhere = true;
                 } else if storm::SHOTS.contains(&name.as_str()) {
                     o.storm = true;
                 } else if range_views::SHOTS.contains(&name.as_str()) {
@@ -170,7 +176,7 @@ fn parse(args: &[String]) -> Options {
                 } else if jungle_views::SHOTS.contains(&name.as_str()) {
                     o.jungle = true;
                 } else if !trip::SHOTS.contains(&name.as_str()) {
-                    let all = [trip::SHOTS.as_slice(), away_trip::shots(MOON), away_trip::shots(EMBER), away_trip::shots(SHIP), away_trip::shots(away_trip::HELM), &range_views::SHOTS, &jungle_views::SHOTS, &storm::SHOTS].concat().join(", ");
+                    let all = [trip::SHOTS.as_slice(), away_trip::shots(MOON), away_trip::shots(EMBER), away_trip::shots(SHIP), away_trip::shots(away_trip::HELM), &range_views::SHOTS, &jungle_views::SHOTS, &storm::SHOTS, &anywhere::SHOTS].concat().join(", ");
                     fail(&format!("no shot called {name}. Shots: {all}"));
                 }
                 o.moments.push((name, None));
@@ -201,12 +207,13 @@ fn parse(args: &[String]) -> Options {
             "--helm" => o.away = Some(away_trip::HELM),
             "--range" => o.range = true,
             "--storm" => o.storm = true,
+            "--anywhere" => o.anywhere = true,
             "--live-streaming" => o.live = true,
             other => fail(&format!("unknown option {other}")),
         }
     }
     if all {
-        let names = if o.storm { &storm::SHOTS[..] } else if o.range { &range_views::SHOTS } else { o.away.map_or(&trip::SHOTS[..], away_trip::shots) };
+        let names = if o.anywhere { &anywhere::SHOTS[..] } else if o.storm { &storm::SHOTS[..] } else if o.range { &range_views::SHOTS } else { o.away.map_or(&trip::SHOTS[..], away_trip::shots) };
         o.moments.extend(names.iter().map(|s| (s.to_string(), None)));
     }
     o
@@ -234,6 +241,8 @@ pub fn run(args: &[String]) {
     }
     let trip: Box<dyn Script> = if let Some(to) = o.away {
         away_trip::script(Sun::bodies(planet.clone()), to)
+    } else if o.anywhere {
+        Box::new(anywhere::Anywhere::new(planet.clone()))
     } else if o.storm {
         Box::new(storm::StormTrip::new(planet.clone()))
     } else if o.range {
@@ -599,7 +608,7 @@ pub fn compare(args: &[String]) {
     // Named shots always get a picture. So do the frames that changed most.
     let named = |f: &str| {
         let name = f.split('.').next().unwrap_or_default();
-        trip::SHOTS.contains(&name) || range_views::SHOTS.contains(&name) || jungle_views::SHOTS.contains(&name) || storm::SHOTS.contains(&name) || away_trip::body_of(name).is_some()
+        trip::SHOTS.contains(&name) || range_views::SHOTS.contains(&name) || jungle_views::SHOTS.contains(&name) || storm::SHOTS.contains(&name) || anywhere::SHOTS.contains(&name) || away_trip::body_of(name).is_some()
     };
     frames
         .iter()
