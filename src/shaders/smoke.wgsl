@@ -48,9 +48,58 @@ fn firelit(p: vec3f, high: f32) -> f32 {
     return 0.9 * exp(-max(away - frame.fire.w * 0.55, 0.0) / 9000.0) + 0.035 * exp(-high / 1200.0);
 }
 
+// Degrees round from the side you land on, and metres long. The same as RIFTS in ember.rs.
+const RIFTS = array(vec2f(39.0, 210e3), vec2f(84.0, 130e3), vec2f(133.0, 330e3), vec2f(188.0, 170e3), vec2f(237.0, 290e3), vec2f(298.0, 240e3));
+
+// A sheet of the smoke that hangs in long banks over the rifts, blown over to one side: how much light it takes away where
+// the ray passes it, and how much fire is under it there. `high` is metres above height 0.
+fn bank_at(dir: vec3f, end: f32, high: f32) -> vec2f {
+    let t = sphere(frame.ember.xyz, frame.ember.w + high, dir).x;
+    if t <= 0.0 || t > end { return vec2f(0.0); }
+    let lake = normalize(frame.fire.xyz - frame.ember.xyz);
+    let n = normalize(dir * t - frame.ember.xyz);
+    let from_lake = (n - lake) * frame.ember.w;
+    let away = length(from_lake);
+    if away > 340e3 { return vec2f(0.0); }
+    let home = normalize(frame.planet_center - frame.ember.xyz);
+    let onward = normalize(home - lake * dot(home, lake));
+    let x = dot(from_lake, cross(onward, lake));
+    let z = dot(from_lake, onward);
+    var thick = 0.0;
+    var under = 0.0;
+    var at = vec2f(0.0);
+    for (var i = 0; i < 6; i++) {
+        let rift = RIFTS[i];
+        let turn = vec2f(cos(radians(rift.x)), sin(radians(rift.x)));
+        let out = x * turn.y - z * turn.x;
+        if out < 8e3 || out > rift.y { continue; }
+        let straight = x * turn.x + z * turn.y;
+        if straight < -11e3 || straight > 20e3 { continue; }
+        // As `rift_at` in ember.rs.
+        let k = f32(i);
+        let aside = 5200.0 * sin(out / 19e3 + 2.1 * k) + 2100.0 * sin(out / 7.1e3 + 3.7 * k) + 600.0 * sin(out / 2.3e3 + k);
+        let open = 0.62 + 0.70 * sin(out / 11.3e3 + 1.3 * k) + 0.40 * sin(out / 4.7e3 + 2.9 * k);
+        let left = 1.0 - out / rift.y;
+        let d = straight + aside * smoothstep(0.0, 60e3, out);
+        // Sharp on the side the wind comes from, and a long way out on the other.
+        let lee = d / select(900.0, 3000.0 + high * 2.0, d > 0.0);
+        let here = exp(-lee * lee) * saturate(0.35 + 0.8 * open) * sqrt(left) * smoothstep(8e3, 20e3, out);
+        if here > thick {
+            thick = here;
+            under = exp(-abs(d) / 2300.0) * saturate(0.25 + 0.7 * open);
+            at = vec2f(d, out);
+        }
+    }
+    if thick < 0.01 { return vec2f(0.0); }
+    let drift = vec3f(at.x / 2600.0 - frame.time * 0.004, at.y / 5200.0, high * 0.01);
+    let billow = 0.55 * puff(drift) + 0.45 * puff(drift * vec3f(4.1, 5.2, 2.7) + 9.0);
+    let dense = thick * smoothstep(0.34, 0.70, billow) * 0.8;
+    return vec2f(1.0 - exp(-dense / max(abs(dot(dir, n)), 0.2)), under);
+}
+
 fn sunlit(p: vec3f, high: f32) -> f32 {
     let up = normalize(p - frame.ember.xyz);
-    return smoothstep(-0.015, 0.015, dot(up, frame.sun_dir) + sqrt(2.0 * max(high, 0.0) / frame.ember.w));
+    return smoothstep(-0.035, 0.03, dot(up, frame.sun_dir) + sqrt(2.0 * max(high, 0.0) / frame.ember.w));
 }
 
 @fragment
@@ -66,15 +115,27 @@ fn fs(in: Screen) -> @location(0) vec4f {
     let noise = grain(in.pos.xy);
     let mu = dot(dir, frame.sun_dir);
     let forward = 0.10 + 0.5 * pow(saturate(0.5 + 0.5 * mu), 10.0);
-    let sun = vec3f(1.0, 0.52, 0.22) * frame.sun_illuminance * 0.05 * forward;
-    let glow = ember_glow_color() * 1.1;
+    let sun = vec3f(1.0, 0.52, 0.22) * frame.sun_illuminance * 0.09 * forward;
+    // Looking down through it the lake itself should show.
+    let glow = ember_glow_color() * mix(1.1, 0.45, smoothstep(4e3, 25e3, length(frame.ember.xyz) - frame.ember.w));
 
     var light = vec3f(0.0);
     var through = 1.0;
+    // The banks, from above. Lower down the haze takes over from them.
+    let eye_up = length(frame.ember.xyz) - frame.ember.w;
+    for (var i = 0; i < 2; i++) {
+        let high = select(1500.0, 700.0, i == 1);
+        let seen = smoothstep(high + 300.0, high + 4000.0, eye_up);
+        if seen <= 0.0 { continue; }
+        let bank = bank_at(dir, end, high);
+        let lost = bank.x * seen;
+        light += through * lost * ember_glow_color() * (0.55 * bank.y + 0.02) * select(0.7, 1.0, i == 1);
+        through *= 1.0 - lost;
+    }
     // From inside, short steps near the eye. From above, short ones near the ground where it is thick.
     let high_eye = length(frame.ember.xyz) - frame.ember.w;
     let inside = high_eye < TOP;
-    let steps = 9.0;
+    let steps = select(7.0, 9.0, inside);
     var last = start;
     for (var i = 0.0; i < steps; i += 1.0) {
         let a = (i + 1.0) / steps;

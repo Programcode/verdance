@@ -24,11 +24,13 @@ fn ember_light(pos: vec3f, v: vec3f, ground: vec3f, n: vec3f, albedo: vec3f, ope
     var direct = vec3f(0.0);
     if s > 0.0 {
         // Reddened by the smoke when it is low.
-        direct = mix(vec3f(1.3, 0.42, 0.15), vec3f(0.42, 0.39, 0.35), smoothstep(-0.05, 0.45, dot(up, frame.sun_dir))) * frame.sun_illuminance * s * sunny * ember_sun(pos, up) * shadow_at(pos, ground);
+        direct = mix(vec3f(2.3, 0.80, 0.27), vec3f(0.42, 0.39, 0.35), smoothstep(-0.02, 0.38, dot(up, frame.sun_dir))) * frame.sun_illuminance * s * sunny * ember_sun(pos, up) * shadow_at(pos, ground);
     }
     // Slopes lean towards the crack they lead down to.
     let crack = exp(-max(near_fire, 0.0) / 70.0) * (0.35 + 0.9 * min(length(ground - up * dot(ground, up)), 0.8));
-    let fire = ember_glow(pos, n) + ember_glow_color() * crack * 2.2;
+    // From high up you also see it fill the country on both sides.
+    let wide = 0.8 * exp(-max(near_fire, 0.0) / 480.0) * smoothstep(1500.0, 12000.0, length(pos)) * (0.5 + 0.5 * dot(n, up));
+    let fire = ember_glow(pos, n) + ember_glow_color() * (crack + wide) * 2.2;
     // The planet's light is the only cool one. Really it is as faint as earthshine, here it draws the tops of things.
     let home = moon_shade(pos, n, up, 0.0) * frame.sun_illuminance * 5.0 * exp(-length(pos) / 60000.0);
     let around = (fire + home + glow_light(pos, n) + vec3f(0.012, 0.014, 0.022)) * open;
